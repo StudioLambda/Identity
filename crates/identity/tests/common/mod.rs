@@ -240,6 +240,82 @@ pub async fn code_for(
         .clone()
 }
 
+/// A login that has reached its code: the client, its secret, the user, and the code.
+pub struct Scene {
+    /// The client that asked for the login.
+    pub client: client::Client,
+
+    /// The secret of the client, or nothing for a public one.
+    pub secret: String,
+
+    /// The user who is signed in.
+    pub person: Person,
+
+    /// The browser of the user, with its session cookie.
+    pub browser: Browser,
+
+    /// The PKCE pair of the login.
+    pub pkce: Pkce,
+
+    /// The code the client got back.
+    pub code: String,
+}
+
+/// Registers a web client, signs a new user in, and brings a login to its code. `more`
+/// adds to the login request or replaces parts of it.
+pub async fn scene_with(app: &App, more: &[(&str, &str)]) -> Scene {
+    let created = web_client(&app.store).await;
+    let (mut browser, person) = signed_in_browser(app).await;
+    let pkce = pkce();
+    let code = code_for(&mut browser, &created.client.id, &pkce.challenge, more).await;
+
+    Scene {
+        client: created.client,
+        secret: created.secret.unwrap().expose().to_owned(),
+        person,
+        browser,
+        pkce,
+        code,
+    }
+}
+
+/// Sends a token request with the secret of the scene in the header.
+pub async fn token_request(
+    app: &App,
+    scene: &Scene,
+    fields: &[(&str, &str)],
+) -> http::Response<Body> {
+    let auth = ClientAuth::Basic(&scene.client.id, &scene.secret);
+
+    post_form(&app.router(), "/oauth/token", &auth, fields).await
+}
+
+/// Trades the code of a scene for tokens and returns the answer as JSON.
+pub async fn tokens_of(app: &App, scene: &Scene) -> serde_json::Value {
+    let fields = [
+        ("grant_type", "authorization_code"),
+        ("code", scene.code.as_str()),
+        ("redirect_uri", REDIRECT_URI),
+        ("code_verifier", scene.pkce.verifier.as_str()),
+    ];
+    let response = token_request(app, scene, &fields).await;
+
+    assert_eq!(response.status(), http::StatusCode::OK);
+
+    json(response).await
+}
+
+/// Returns the session of the browser of a scene.
+pub async fn session_in(app: &App, browser: &Browser) -> session::Session {
+    let settings = settings("unused").build().unwrap();
+    let cookie = browser.cookie("identity").unwrap();
+
+    session::find(&app.store, &settings, cookie, store::now())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
 /// Decodes the part of a JWT at `index`: 0 is the header, 1 the claims.
 pub fn jwt_part(token: &str, index: usize) -> serde_json::Value {
     use base64::Engine;

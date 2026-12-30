@@ -159,6 +159,11 @@ impl Failure {
         Self::bad_request("invalid_grant", description)
     }
 
+    /// A scope is unknown, not registered for the client, or more than was granted.
+    pub(crate) fn invalid_scope(description: &'static str) -> Self {
+        Self::bad_request("invalid_scope", description)
+    }
+
     /// The client is not registered for the grant.
     pub(crate) fn unauthorized_client(description: &'static str) -> Self {
         Self::bad_request("unauthorized_client", description)
