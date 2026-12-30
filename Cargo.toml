@@ -1,16 +1,17 @@
-[package]
-name = "identity"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
 version = "0.0.0"
 edition = "2024"
-description = "A small, API-first identity provider"
 license = "Apache-2.0"
 repository = "https://github.com/StudioLambda/Identity"
-publish = false
 
-[lints.rust]
+[workspace.lints.rust]
 missing_docs = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 missing_docs_in_private_items = "warn"
 unwrap_used = "warn"

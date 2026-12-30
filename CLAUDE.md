@@ -19,6 +19,16 @@ before settling one.
    [StudioLambda/Design](https://github.com/StudioLambda/Design) (`@studiolambda/design`), and no other
    design system.
 
+## Layout
+
+A Cargo workspace. Every crate lives in `crates/` and inherits its version, edition, licence and lints from
+the root `Cargo.toml`.
+
+- `crates/identity`: the server, a library plus a thin binary.
+
+A crate that others depend on, such as a Rust client, becomes its own crate here, and never pulls in the
+server's dependencies.
+
 ## Skills
 
 - `identity-rust`: load before writing or reviewing Rust.
@@ -29,8 +39,8 @@ the skill in the same change.
 ## Commands
 
 - `cargo run`
-- `cargo test`
-- `cargo clippy --all-targets -- -D warnings`
-- `cargo fmt`
+- `cargo test --workspace`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo fmt --all`
 
-Before calling work done, run `cargo fmt --check`, clippy and the tests, all with no findings.
+Before calling work done, run `cargo fmt --all --check`, clippy and the tests, all with no findings.

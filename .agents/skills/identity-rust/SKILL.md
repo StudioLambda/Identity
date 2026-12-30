@@ -9,7 +9,8 @@ description: >
 # Identity Rust rules
 
 These are Identity's choices on top of idiomatic Rust. rustfmt (default settings) and
-the lints in `Cargo.toml` (`[lints]`, plus `clippy.toml`)
+the lints in the workspace `Cargo.toml` (`[workspace.lints]`, plus `clippy.toml`),
+which every crate inherits with `[lints] workspace = true`,
 enforce formatting and most mechanical rules, so they are not repeated here.
 Fix a lint rather than silencing it; when an exception is justified, use
 `#[expect(lint, reason = "...")]` on the smallest item.
