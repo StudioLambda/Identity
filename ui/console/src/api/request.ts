@@ -66,14 +66,22 @@ export type Input<Path extends keyof paths, Verb extends Method> = Part<
   Part<'body', Body<Path, Verb>>
 
 /**
- * An answer of the API that is an error. Its message is for people.
+ * An error whose message is written for the person, so a page may show it.
+ *
+ * @example
+ * throw new ReadableError('No passkey was made. Try again.')
+ */
+export class ReadableError extends Error {}
+
+/**
+ * An answer of the API that is an error.
  *
  * @example
  * if (error instanceof ApiError && error.status === 404) {
  *   return
  * }
  */
-export class ApiError extends Error {
+export class ApiError extends ReadableError {
   /**
    * The HTTP status.
    */
