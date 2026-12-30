@@ -520,6 +520,9 @@ async fn manage_people(app: &common::App, identity: &Client) {
     let group = groups.create(&common::unique()).await.unwrap();
     let name = common::unique();
 
+    // A second user, so that a page of one is not the last.
+    common::person(&app.store).await;
+
     assert_eq!(users.get(&user.id).await.unwrap(), user);
     assert_eq!(
         users.search(&email, &page).await.unwrap().data,
