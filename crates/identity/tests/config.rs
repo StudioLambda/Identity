@@ -1,0 +1,336 @@
+//! Settings: what the builder and the environment reader accept and refuse.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use identity::config;
+
+/// The variables of a valid single node, to change one at a time.
+fn variables() -> HashMap<&'static str, String> {
+    HashMap::from([
+        (config::ISSUER, "https://id.example.com".to_owned()),
+        (config::MASTER_KEY, "ab".repeat(32)),
+    ])
+}
+
+/// The variables of a valid member of a cluster of three.
+fn cluster_variables() -> HashMap<&'static str, String> {
+    let mut variables = variables();
+    let nodes = "1 10.0.0.1:8100 10.0.0.1:8200\n2 10.0.0.2:8100 10.0.0.2:8200\n3 10.0.0.3:8100 10.0.0.3:8200";
+
+    variables.insert(config::NODE_ID, "2".to_owned());
+    variables.insert(config::NODES, nodes.to_owned());
+    variables.insert(config::SECRET_RAFT, "raft-secret-0123456789".to_owned());
+    variables.insert(config::SECRET_STORE, "store-secret-0123456789".to_owned());
+
+    variables
+}
+
+/// Reads settings from a map in place of the process environment.
+fn read(variables: &HashMap<&'static str, String>) -> config::Result<config::Settings> {
+    config::Settings::from_variables(|name| variables.get(name).cloned())
+}
+
+#[test]
+fn environment_with_only_required_variables_uses_defaults() {
+    let settings = read(&variables()).unwrap();
+
+    assert_eq!(settings.issuer, "https://id.example.com");
+    assert_eq!(settings.data_dir.to_str(), Some(config::DEFAULT_DATA_DIR));
+    assert_eq!(settings.listen, config::DEFAULT_LISTEN);
+    assert_eq!(settings.access_token_ttl, config::DEFAULT_ACCESS_TOKEN_TTL);
+    assert_eq!(
+        settings.authorization_code_ttl,
+        config::DEFAULT_AUTHORIZATION_CODE_TTL
+    );
+    assert_eq!(settings.session_ttl, config::DEFAULT_SESSION_TTL);
+    assert_eq!(settings.session_idle_ttl, config::DEFAULT_SESSION_IDLE_TTL);
+    assert_eq!(settings.trusted_proxies.len(), 0);
+    assert!(settings.cluster.is_none());
+}
+
+#[test]
+fn environment_reads_every_optional_variable() {
+    let mut variables = variables();
+
+    variables.insert(config::DATA_DIR, "/var/lib/identity".to_owned());
+    variables.insert(config::LISTEN, "127.0.0.1:9000".to_owned());
+    variables.insert(config::ACCESS_TOKEN_TTL, "0".to_owned());
+    variables.insert(config::AUTHORIZATION_CODE_TTL, "30".to_owned());
+    variables.insert(config::SESSION_TTL, "7200".to_owned());
+    variables.insert(config::SESSION_IDLE_TTL, "3600".to_owned());
+    variables.insert(config::TRUSTED_PROXIES, "10.0.0.0/8, fd00::/8".to_owned());
+
+    let settings = read(&variables).unwrap();
+
+    assert_eq!(settings.data_dir.to_str(), Some("/var/lib/identity"));
+    assert_eq!(settings.listen.port(), 9000);
+    assert_eq!(settings.access_token_ttl, Duration::ZERO);
+    assert_eq!(settings.authorization_code_ttl, Duration::from_secs(30));
+    assert_eq!(settings.session_ttl, Duration::from_hours(2));
+    assert_eq!(settings.session_idle_ttl, Duration::from_hours(1));
+    assert_eq!(settings.trusted_proxies.len(), 2);
+}
+
+#[test]
+fn environment_without_issuer_names_it() {
+    let mut variables = variables();
+    variables.remove(config::ISSUER);
+
+    let error = read(&variables).unwrap_err();
+
+    assert_eq!(
+        error,
+        config::MissingError {
+            setting: config::ISSUER
+        }
+        .into()
+    );
+}
+
+#[test]
+fn environment_without_master_key_names_it() {
+    let mut variables = variables();
+    variables.remove(config::MASTER_KEY);
+
+    let error = read(&variables).unwrap_err();
+
+    assert_eq!(
+        error,
+        config::MissingError {
+            setting: config::MASTER_KEY
+        }
+        .into()
+    );
+}
+
+#[test]
+fn environment_treats_an_empty_variable_as_missing() {
+    let mut variables = variables();
+    variables.insert(config::ISSUER, "  ".to_owned());
+
+    let error = read(&variables).unwrap_err();
+
+    assert!(matches!(error, config::Error::Missing(_)));
+}
+
+#[test]
+fn environment_rejects_malformed_values() {
+    let malformed = [
+        (config::LISTEN, "not-an-address"),
+        (config::ACCESS_TOKEN_TTL, "five"),
+        (config::AUTHORIZATION_CODE_TTL, "-1"),
+        (config::SESSION_TTL, "1h"),
+        (config::SESSION_IDLE_TTL, "1.5"),
+        (config::TRUSTED_PROXIES, "10.0.0.0/33"),
+        (config::TRUSTED_PROXIES, "proxy.internal"),
+        (config::MASTER_KEY, "abc"),
+        (config::MASTER_KEY, &"zz".repeat(32)),
+    ];
+
+    for (name, value) in malformed {
+        let mut variables = variables();
+        variables.insert(name, value.to_owned());
+
+        let error = read(&variables).unwrap_err();
+
+        assert!(matches!(error, config::Error::Invalid(_)), "{name}={value}");
+        assert_eq!(error.setting(), name, "{name}={value}");
+    }
+}
+
+#[test]
+fn issuer_accepts_https_and_loopback_http() {
+    let accepted = [
+        "https://id.example.com",
+        "https://id.example.com:8443",
+        "https://id.example.com/",
+        "http://localhost:8080",
+        "http://app.localhost",
+        "http://127.0.0.1:8080",
+        "http://[::1]:8080",
+    ];
+
+    for issuer in accepted {
+        let builder = config::Settings::builder("data", issuer);
+        let settings = builder.master_key(config::MasterKey::new([7; 32])).build();
+
+        assert!(settings.is_ok(), "{issuer}");
+    }
+}
+
+#[test]
+fn issuer_drops_its_trailing_slash() {
+    let builder = config::Settings::builder("data", "https://id.example.com/");
+    let settings = builder
+        .master_key(config::MasterKey::new([7; 32]))
+        .build()
+        .unwrap();
+
+    assert_eq!(settings.issuer, "https://id.example.com");
+}
+
+#[test]
+fn issuer_rejects_http_on_a_public_host() {
+    let mut variables = variables();
+    variables.insert(config::ISSUER, "http://id.example.com".to_owned());
+
+    let error = read(&variables).unwrap_err();
+
+    assert_eq!(error.setting(), config::ISSUER);
+    assert!(error.to_string().contains("https"));
+}
+
+#[test]
+fn issuer_rejects_everything_but_an_origin() {
+    let rejected = [
+        "id.example.com",
+        "ftp://id.example.com",
+        "https://id.example.com/tenant",
+        "https://id.example.com?x=1",
+        "https://id.example.com#x",
+        "https://user:password@id.example.com",
+        "https://",
+    ];
+
+    for issuer in rejected {
+        let builder = config::Settings::builder("data", issuer);
+        let error = builder
+            .master_key(config::MasterKey::new([7; 32]))
+            .build()
+            .unwrap_err();
+
+        assert_eq!(error.setting(), config::ISSUER, "{issuer}");
+    }
+}
+
+#[test]
+fn session_idle_limit_longer_than_its_life_is_rejected() {
+    let mut variables = variables();
+    variables.insert(config::SESSION_TTL, "60".to_owned());
+    variables.insert(config::SESSION_IDLE_TTL, "61".to_owned());
+
+    let error = read(&variables).unwrap_err();
+
+    assert_eq!(error.setting(), config::SESSION_IDLE_TTL);
+}
+
+#[test]
+fn cluster_reads_its_nodes_and_secrets() {
+    let settings = read(&cluster_variables()).unwrap();
+    let cluster = settings.cluster.unwrap();
+
+    assert_eq!(cluster.node_id, 2);
+    assert_eq!(cluster.nodes.len(), 3);
+    assert_eq!(
+        cluster.nodes[2],
+        config::Node::new(3, "10.0.0.3:8100", "10.0.0.3:8200")
+    );
+}
+
+#[test]
+fn cluster_takes_the_node_id_from_the_host_name_ordinal() {
+    let mut variables = cluster_variables();
+    variables.remove(config::NODE_ID);
+    variables.insert(config::HOSTNAME, "identity-2".to_owned());
+
+    let settings = read(&variables).unwrap();
+
+    assert_eq!(settings.cluster.unwrap().node_id, 3);
+}
+
+#[test]
+fn cluster_without_a_node_id_or_an_ordinal_names_the_node_id() {
+    let mut variables = cluster_variables();
+    variables.remove(config::NODE_ID);
+    variables.insert(config::HOSTNAME, "laptop".to_owned());
+
+    let error = read(&variables).unwrap_err();
+
+    assert_eq!(
+        error,
+        config::MissingError {
+            setting: config::NODE_ID
+        }
+        .into()
+    );
+}
+
+#[test]
+fn cluster_rejects_a_node_id_that_is_not_listed() {
+    let mut variables = cluster_variables();
+    variables.insert(config::NODE_ID, "4".to_owned());
+
+    let error = read(&variables).unwrap_err();
+
+    assert_eq!(error.setting(), config::NODE_ID);
+}
+
+#[test]
+fn cluster_rejects_a_short_secret() {
+    for name in [config::SECRET_RAFT, config::SECRET_STORE] {
+        let mut variables = cluster_variables();
+        variables.insert(name, "fifteen-chars-x".to_owned());
+
+        let error = read(&variables).unwrap_err();
+
+        assert_eq!(error.setting(), name);
+    }
+}
+
+#[test]
+fn cluster_rejects_one_secret_used_twice() {
+    let mut variables = cluster_variables();
+    variables.insert(config::SECRET_STORE, variables[config::SECRET_RAFT].clone());
+
+    let error = read(&variables).unwrap_err();
+
+    assert_eq!(error.setting(), config::SECRET_STORE);
+}
+
+#[test]
+fn cluster_without_a_secret_names_it() {
+    let mut variables = cluster_variables();
+    variables.remove(config::SECRET_RAFT);
+
+    let error = read(&variables).unwrap_err();
+
+    assert_eq!(
+        error,
+        config::MissingError {
+            setting: config::SECRET_RAFT
+        }
+        .into()
+    );
+}
+
+#[test]
+fn cluster_rejects_malformed_node_lists() {
+    let malformed = [
+        "1 10.0.0.1:8100",
+        "one 10.0.0.1:8100 10.0.0.1:8200",
+        "1 10.0.0.1:8100 10.0.0.1:8200 extra",
+        "2 10.0.0.2:8100 10.0.0.2:8200",
+        "1 a:1 a:2; 2 b:1 b:2; 2 c:1 c:2",
+        "0 a:1 a:2; 1 b:1 b:2; 2 c:1 c:2",
+    ];
+
+    for nodes in malformed {
+        let mut variables = cluster_variables();
+        variables.insert(config::NODES, nodes.to_owned());
+
+        let error = read(&variables).unwrap_err();
+
+        assert_eq!(error.setting(), config::NODES, "{nodes}");
+    }
+}
+
+#[test]
+fn settings_debug_output_hides_secrets() {
+    let settings = read(&cluster_variables()).unwrap();
+    let printed = format!("{settings:?}");
+
+    assert!(!printed.contains("raft-secret"));
+    assert!(!printed.contains("store-secret"));
+    assert!(!printed.contains("abab"));
+}
