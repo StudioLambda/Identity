@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
+use crate::backup;
 use crate::password;
 use crate::secret;
 use crate::user;
@@ -101,6 +102,31 @@ pub const SECRET_STORE: &str = "IDENTITY_SECRET_STORE";
 /// seconds.
 pub const STORE_DRAIN: &str = "IDENTITY_STORE_DRAIN";
 
+/// The variable that holds when a backup is taken, as the five fields of cron. See
+/// [`backup::Schedule`].
+pub const BACKUP_SCHEDULE: &str = "IDENTITY_BACKUP_SCHEDULE";
+
+/// The variable that holds how long a backup is kept, in seconds.
+pub const BACKUP_RETENTION: &str = "IDENTITY_BACKUP_RETENTION";
+
+/// The variable that holds the address of the S3 service that gets a copy of each backup.
+pub const BACKUP_S3_ENDPOINT: &str = "IDENTITY_BACKUP_S3_ENDPOINT";
+
+/// The variable that holds the name of the bucket.
+pub const BACKUP_S3_BUCKET: &str = "IDENTITY_BACKUP_S3_BUCKET";
+
+/// The variable that holds the region of the bucket.
+pub const BACKUP_S3_REGION: &str = "IDENTITY_BACKUP_S3_REGION";
+
+/// The variable that holds the public half of the key to the bucket.
+pub const BACKUP_S3_ACCESS_KEY: &str = "IDENTITY_BACKUP_S3_ACCESS_KEY";
+
+/// The variable that holds the secret half of the key to the bucket.
+pub const BACKUP_S3_SECRET_KEY: &str = "IDENTITY_BACKUP_S3_SECRET_KEY";
+
+/// The variable that names the backup to start from. See [`backup::Source`].
+pub const RESTORE: &str = "IDENTITY_RESTORE";
+
 /// The variable the operating system or Kubernetes sets to the host name.
 ///
 /// A `StatefulSet` names its pods `name-0`, `name-1` and so on. When [`NODE_ID`] is not
@@ -166,6 +192,13 @@ pub const DEFAULT_KEY_RETIREMENT_DELAY: Duration = Duration::from_hours(1);
 
 /// The longest a request may take when [`REQUEST_TIMEOUT`] is not set.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What is wrong with a [`BACKUP_SCHEDULE`] that does not parse.
+const SCHEDULE_REASON: &str = "must be five cron fields, such as `30 2 * * *`";
+
+/// What is wrong with a [`RESTORE`] that does not parse.
+const SOURCE_REASON: &str =
+    "must be `file:` and a path, or `s3:` and the name of an object in the bucket";
 
 /// How long a stopping cluster member waits before it leaves, unless told otherwise.
 pub const DEFAULT_STORE_DRAIN: Duration = Duration::from_millis(9500);
@@ -826,6 +859,13 @@ pub struct Settings {
     /// instance may sign with the old key until its next refresh.
     pub key_retirement_delay: Duration,
 
+    /// When backups are taken, how long they are kept and where a copy goes.
+    pub backup: backup::Plan,
+
+    /// The backup to start from, in place of what the data directory holds. An instance
+    /// restores one backup once, so the setting can stay until the next start.
+    pub restore: Option<backup::Source>,
+
     /// The cluster this instance belongs to, or `None` for a single node.
     pub cluster: Option<Cluster>,
 }
@@ -876,6 +916,8 @@ impl Settings {
             key_rotation_interval: DEFAULT_KEY_ROTATION_INTERVAL,
             key_promotion_delay: DEFAULT_KEY_PROMOTION_DELAY,
             key_retirement_delay: DEFAULT_KEY_RETIREMENT_DELAY,
+            backup: backup::Plan::default(),
+            restore: None,
             cluster: None,
         }
     }
@@ -1013,6 +1055,12 @@ impl Settings {
             builder = builder.cors_origin(origin);
         }
 
+        if let Some(source) = variables.parsed(RESTORE, SOURCE_REASON)? {
+            builder = builder.restore(source);
+        }
+
+        builder = builder.backup(variables.backup()?);
+
         if let Some(cluster) = variables.cluster()? {
             builder = builder.cluster(cluster);
         }
@@ -1072,6 +1120,35 @@ impl Variables<'_> {
             .filter(|item| !item.is_empty())
             .map(str::to_owned)
             .collect()
+    }
+
+    /// Reads when backups are taken, how long they are kept and where a copy goes.
+    fn backup(&self) -> Result<backup::Plan> {
+        let schedule = self.parsed(BACKUP_SCHEDULE, SCHEDULE_REASON)?;
+        let retention = self.seconds(BACKUP_RETENTION)?.map(backup::Retention);
+
+        Ok(backup::Plan {
+            schedule: schedule.unwrap_or_default(),
+            retention: retention.unwrap_or_default(),
+            bucket: self.bucket()?,
+        })
+    }
+
+    /// Reads the bucket of the backups, or `None` when [`BACKUP_S3_ENDPOINT`] is not set.
+    fn bucket(&self) -> Result<Option<backup::Bucket>> {
+        let Some(endpoint) = self.text(BACKUP_S3_ENDPOINT) else {
+            return Ok(None);
+        };
+
+        let name = self.required(BACKUP_S3_BUCKET)?;
+        let access_key = self.required(BACKUP_S3_ACCESS_KEY)?;
+        let secret_key = self.required(BACKUP_S3_SECRET_KEY)?;
+        let bucket = backup::Bucket::new(endpoint, name).with_key(access_key, secret_key);
+
+        Ok(Some(match self.text(BACKUP_S3_REGION) {
+            Some(region) => bucket.with_region(region),
+            None => bucket,
+        }))
     }
 
     /// Reads the cluster settings, or `None` when [`NODES`] is not set.
@@ -1210,6 +1287,12 @@ pub struct Builder {
 
     /// See [`Settings::key_retirement_delay`].
     key_retirement_delay: Duration,
+
+    /// See [`Settings::backup`].
+    backup: backup::Plan,
+
+    /// See [`Settings::restore`].
+    restore: Option<backup::Source>,
 
     /// See [`Settings::cluster`].
     cluster: Option<Cluster>,
@@ -1680,6 +1763,58 @@ impl Builder {
         self
     }
 
+    /// Sets when backups are taken, how long they are kept and where a copy goes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::backup;
+    /// use identity::config;
+    ///
+    /// let plan = backup::Plan {
+    ///     bucket: Some(backup::Bucket::new("http://minio:9000", "backups")),
+    ///     ..backup::Plan::default()
+    /// };
+    ///
+    /// let settings = config::Settings::builder("data", "https://id.example.com")
+    ///     .master_key(config::MasterKey::new([7; 32]))
+    ///     .backup(plan)
+    ///     .build()
+    ///     .unwrap();
+    ///
+    /// assert_eq!(settings.backup.bucket.unwrap().name, "backups");
+    /// ```
+    #[must_use]
+    pub fn backup(mut self, plan: backup::Plan) -> Self {
+        self.backup = plan;
+
+        self
+    }
+
+    /// Names the backup to start from. Without this call the instance starts from its data.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::backup;
+    /// use identity::config;
+    ///
+    /// let source = backup::Source::File("/restore/identity.sqlite".to_owned());
+    /// let settings = config::Settings::builder("data", "https://id.example.com")
+    ///     .master_key(config::MasterKey::new([7; 32]))
+    ///     .restore(source.clone())
+    ///     .build()
+    ///     .unwrap();
+    ///
+    /// assert_eq!(settings.restore, Some(source));
+    /// ```
+    #[must_use]
+    pub fn restore(mut self, source: backup::Source) -> Self {
+        self.restore = Some(source);
+
+        self
+    }
+
     /// Makes the instance a member of `cluster`. Without this call it is a single node.
     ///
     /// # Examples
@@ -1757,6 +1892,8 @@ impl Builder {
             validate_secret(BOOTSTRAP_CLIENT_SECRET, secret, MIN_CLIENT_SECRET_LENGTH)?;
         }
 
+        validate_backup(&self.backup, self.restore.as_ref())?;
+
         if let Some(wrong) = self.cors_origins.iter().find(|origin| !is_origin(origin)) {
             let reason = format!("`{wrong}` is not an origin such as https://admin.example.com");
 
@@ -1797,9 +1934,35 @@ impl Builder {
             key_rotation_interval: self.key_rotation_interval,
             key_promotion_delay: self.key_promotion_delay,
             key_retirement_delay: self.key_retirement_delay,
+            backup: self.backup,
+            restore: self.restore,
             cluster: self.cluster,
         })
     }
+}
+
+/// Checks that the bucket has a usable address, and that a restore from it has one at all.
+fn validate_backup(plan: &backup::Plan, restore: Option<&backup::Source>) -> Result<()> {
+    let is_address = |bucket: &backup::Bucket| {
+        url::Url::parse(&bucket.endpoint)
+            .is_ok_and(|url| url.has_host() && matches!(url.scheme(), "http" | "https"))
+    };
+
+    if plan
+        .bucket
+        .as_ref()
+        .is_some_and(|bucket| !is_address(bucket))
+    {
+        let reason = "is not an address such as https://s3.eu-west-1.amazonaws.com";
+
+        return Err(InvalidError::new(BACKUP_S3_ENDPOINT, reason).into());
+    }
+
+    if matches!(restore, Some(backup::Source::Object(_))) && plan.bucket.is_none() {
+        return Err(InvalidError::new(RESTORE, "names an object, but no bucket is set").into());
+    }
+
+    Ok(())
 }
 
 /// Checks the issuer and returns it in the one form tokens and discovery use.

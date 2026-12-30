@@ -9,6 +9,7 @@ mod common;
 mod account;
 mod api;
 mod authorize;
+mod backup;
 mod bootstrap;
 mod cleanup;
 mod client;
@@ -57,6 +58,7 @@ fn main() -> std::process::ExitCode {
         account::cases(),
         api::cases(),
         authorize::cases(),
+        backup::cases(),
         bootstrap::cases(),
         cleanup::cases(),
         client::cases(),
@@ -94,5 +96,10 @@ fn main() -> std::process::ExitCode {
         userinfo::cases(),
     ];
 
-    common::run(cases.into_iter().flatten().collect(), cluster::trials())
+    let clusters = [cluster::trials(), backup::trials()];
+
+    common::run(
+        cases.into_iter().flatten().collect(),
+        clusters.into_iter().flatten().collect(),
+    )
 }

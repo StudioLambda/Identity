@@ -68,6 +68,11 @@ An application that runs in the browser may read the answers of the token endpoi
 its origin is the one of a redirect address of a registered client. Name any other origin in
 `IDENTITY_CORS_ORIGINS`, separated by commas.
 
+### Backups
+
+Each instance backs its store up every night, and can send an encrypted copy to an S3 bucket.
+[Backups and recovery](docs/backup.md) has the settings and the steps to bring a cluster back.
+
 ## Management API
 
 Everything can be managed over `/api/v1`. The contract is [`api/openapi.yaml`](api/openapi.yaml), and every instance
