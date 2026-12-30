@@ -39,6 +39,7 @@ harness![
     event_names_the_address_of_the_request,
     events_are_filtered_and_paged,
     filter_that_cannot_be_read_is_a_problem,
+    names_are_the_ones_of_now_and_end_with_their_owner,
     failed_write_does_not_fail_a_login,
     old_events_are_removed,
     zero_keeps_events_for_good,
@@ -449,6 +450,32 @@ async fn events_are_filtered_and_paged(app: common::App) {
 
     assert_eq!(past["data"], json!([]));
     assert_eq!(present["data"], first["data"]);
+}
+
+async fn names_are_the_ones_of_now_and_end_with_their_owner(app: common::App) {
+    let api = common::manager(&app).await;
+    let (email, name) = (common::unique_email(), common::unique());
+    let user = done(&api, "POST", "/users", json!({ "email": email })).await;
+    let group = done(&api, "POST", "/groups", json!({ "name": common::unique() })).await;
+    let (user, group) = (user["id"].as_str().unwrap(), group["id"].as_str().unwrap());
+
+    done(
+        &api,
+        "PATCH",
+        &format!("/groups/{group}"),
+        json!({ "name": name }),
+    )
+    .await;
+
+    let created = &about(&api, user).await[0];
+
+    assert_eq!(created["actor_name"], "Provisioning");
+    assert_eq!(created["subject_name"], email);
+    assert_eq!(about(&api, group).await[0]["subject_name"], name);
+
+    done(&api, "DELETE", &format!("/users/{user}"), Value::Null).await;
+
+    assert_eq!(about(&api, user).await[0]["subject_name"], Value::Null);
 }
 
 async fn filter_that_cannot_be_read_is_a_problem(app: common::App) {

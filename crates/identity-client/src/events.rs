@@ -21,8 +21,15 @@ pub struct Event {
     /// The id of the user or the client who did it, when that is known.
     pub actor: Option<String>,
 
+    /// The email address of that user or the name of that client, as it is now. `None` when
+    /// they were deleted since.
+    pub actor_name: Option<String>,
+
     /// The id of the user, client, group or key it was done to.
     pub subject: Option<String>,
+
+    /// The same for the subject. A group has its name, and a key has none.
+    pub subject_name: Option<String>,
 
     /// The IP address of the request, or an empty text.
     pub address: String,
