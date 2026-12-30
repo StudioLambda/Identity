@@ -10,6 +10,7 @@
 //! - [`secret`]: random tokens, their digests, and sealing under the master key.
 //! - [`server`]: the HTTP server, its shared [`server::State`] and its routes.
 //! - [`store`]: the embedded, replicated SQLite every instance carries.
+//! - [`token`]: the claims of ID and access tokens, signing them and verifying our own.
 
 pub mod config;
 pub mod key;
@@ -17,3 +18,4 @@ pub mod oauth;
 pub mod secret;
 pub mod server;
 pub mod store;
+pub mod token;

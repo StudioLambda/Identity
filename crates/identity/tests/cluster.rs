@@ -420,14 +420,18 @@ fn promotions_started_on_two_nodes_leave_one_active_key(cluster: &mut common::cl
     // Two algorithms, one winner each: the node that lost reports nothing.
     assert_eq!(promoted, 2);
 
-    let states: Vec<identity::key::State> = table(cluster.node(2))
-        .into_iter()
-        .map(|(_, state)| state)
-        .collect();
+    // A node reads its own copy, which can trail the promotion another node won.
+    let node = cluster.node(2);
+    let states = common::poll("the promotions to replicate", REPLICATION_DEADLINE, || {
+        let states: Vec<identity::key::State> =
+            table(node).into_iter().map(|(_, state)| state).collect();
+
+        (!states.contains(&identity::key::State::Next)).then_some(states)
+    });
     let count = |wanted| states.iter().filter(|&&state| state == wanted).count();
 
     assert_eq!(count(identity::key::State::Active), 2);
-    assert_eq!(count(identity::key::State::Next), 0);
+    assert_eq!(count(identity::key::State::Retired), 2);
 
     // Leave the table as the other tests expect it: only active keys.
     rotate(cluster.node(1), start + 10 * 60 + 60 * 60);
