@@ -16,6 +16,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::config;
+use crate::key;
 use crate::store;
 
 pub mod middleware;
@@ -42,6 +43,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///         server::Error::Serve(_) => "the server stopped with an I/O failure",
 ///         server::Error::Signal(_) => "the signal handler could not be installed",
 ///         server::Error::Store(_) => "the store could not be opened or closed",
+///         server::Error::Key(_) => "the first signing keys could not be created",
 ///     }
 /// }
 /// # let _ = describe;
@@ -63,6 +65,10 @@ pub enum Error {
     /// The embedded store could not be opened or closed.
     #[error(transparent)]
     Store(#[from] store::Error),
+
+    /// The first signing keys could not be created.
+    #[error(transparent)]
+    Key(#[from] key::Error),
 }
 
 /// A listen address that could not be bound, and the reason the system gave.
@@ -213,7 +219,7 @@ async fn readyz(extract::State(state): extract::State<State>) -> (http::StatusCo
 /// Runs one instance from start to stop: opens the store, serves, then closes the store.
 ///
 /// The HTTP server listens at once, so the liveness probe answers while the store looks for
-/// its leader. The migrations run beside it, and the readiness probe turns 200 when they
+/// its leader. The migrations and the first signing keys are made beside it, and the readiness probe turns 200 when they
 /// are done. After a shutdown signal and the HTTP drain, the store hands leadership over
 /// and closes.
 ///
@@ -239,31 +245,37 @@ pub async fn run(settings: config::Settings) -> Result<()> {
     let started = std::time::Instant::now();
     let store = store::Store::open(&settings).await?;
     let state = State::new(settings, store.clone());
-    let migration = tokio::spawn(migrate(store.clone(), started));
+    let preparation = tokio::spawn(prepare(state.clone(), started));
     let served = serve(state).await;
 
-    migration.abort();
+    preparation.abort();
     store.close().await?;
 
     served
 }
 
-/// Applies the migrations, trying again until they succeed.
+/// Brings the store to what this binary needs, trying again until it succeeds: the
+/// migrations, then the first signing keys.
 ///
 /// A failure here is usually a leader change in the middle, which the next try survives.
 /// Until one succeeds the instance stays not ready, and the log says why.
-///
-/// The last line it logs, `ready`, carries the time since `started`, the start of the
-/// process. The container check reads it to hold the start-up target.
-async fn migrate(store: store::Store, started: std::time::Instant) {
-    while let Err(error) = store.migrate().await {
-        tracing::error!(error = %error, "migrations failed, trying again");
+async fn prepare(state: State, started: std::time::Instant) {
+    while let Err(error) = prepare_once(&state).await {
+        tracing::error!(error = %error, cause = ?std::error::Error::source(&error), "preparing the store failed, trying again");
         tokio::time::sleep(MIGRATION_RETRY_PAUSE).await;
     }
 
     let milliseconds = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     tracing::info!(milliseconds, "ready");
+}
+
+/// Applies the migrations and creates the first signing keys where none exist.
+async fn prepare_once(state: &State) -> Result<()> {
+    state.store.migrate().await?;
+    key::ensure(&state.store, &state.settings.master_key).await?;
+
+    Ok(())
 }
 
 /// Serves requests on the listen address until a shutdown signal arrives.

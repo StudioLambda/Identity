@@ -5,11 +5,13 @@
 //! `Error` together:
 //!
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
+//! - [`key`]: the signing keys, made once and stored sealed.
 //! - [`secret`]: random tokens, their digests, and sealing under the master key.
 //! - [`server`]: the HTTP server, its shared [`server::State`] and its routes.
 //! - [`store`]: the embedded, replicated SQLite every instance carries.
 
 pub mod config;
+pub mod key;
 pub mod secret;
 pub mod server;
 pub mod store;

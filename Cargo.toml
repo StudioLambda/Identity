@@ -26,3 +26,15 @@ missing_panics_doc = "warn"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Making an RSA key is prime search, which an unoptimized build stretches from a fraction
+# of a second to many. These crates do that arithmetic, so they are optimized in every
+# profile, and the tests that start on an empty store stay fast.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.crypto-primes]
+opt-level = 3
+
+[profile.dev.package.rsa]
+opt-level = 3

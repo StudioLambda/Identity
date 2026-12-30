@@ -256,6 +256,19 @@ impl Digest {
         Self(sha2::Sha256::digest(text.as_bytes()).into())
     }
 
+    /// Returns the 32 bytes of the digest.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::secret;
+    ///
+    /// assert_eq!(secret::Digest::of("x").as_bytes().len(), 32);
+    /// ```
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     /// Returns the digest as 64 lowercase hexadecimal characters, the form in the store.
     ///
     /// # Examples

@@ -98,14 +98,12 @@ async fn binary_older_than_the_schema_stays_not_ready_and_says_why() {
     let second = common::open_store(directory.path()).await;
     let reason = second.readiness().await.unwrap_err();
 
-    assert_eq!(
-        reason,
-        store::SchemaAhead {
-            applied: 900,
-            known: 1
-        }
-        .into()
-    );
+    let store::NotReady::SchemaAhead(ahead) = reason else {
+        panic!("not ready for another reason: {reason}");
+    };
+
+    assert_eq!(ahead.applied, 900);
+    assert!(ahead.known < 900);
 
     let response = common::get(&router(&second), "/readyz").await;
 
