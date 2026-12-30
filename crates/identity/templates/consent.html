@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Allow {{ client }}</title>
+<link rel="stylesheet" href="/assets/login.css?v=2d6c74d185a4">
+</head>
+<body><main class="yNvy-G_root" data-size="reading"><div class="RqYWfW_root gE2-oq_root" data-justify="start" data-style="0"><div></div><div class="Wwjwna_root gE2-oq_root" data-surface="card" data-corners="surface" data-size="small" data-style="1"><div class="RqYWfW_root gE2-oq_root" data-justify="start" data-style="2"><div class="RqYWfW_root gE2-oq_root" data-justify="start" data-style="3"><h1 class="eHA1ya_root" data-size="heading">{{ client }} wants to sign you in</h1><p class="mgYVYq_root" data-size="body" data-tone="soft">You are signed in as {{ email }}. It will be able to:</p></div><ul role="list" class="GyNlJa_root">{% for line in scopes %}<li>{{ line }}</li>{% endfor %}</ul><form action="/consent" method="post"><div class="RqYWfW_root gE2-oq_root" data-justify="start" data-style="3"><input type="hidden" name="csrf" value="{{ csrf }}"/><input type="hidden" name="return_to" value="{{ return_to }}"/><button value="approve" class="xdDjaq_root" data-variant="solid" data-size="medium" type="submit" aria-busy="false" name="decision"><span class="sgdD1G_label">Allow</span></button><button value="deny" class="xdDjaq_root" data-variant="soft" data-size="medium" type="submit" aria-busy="false" name="decision"><span class="sgdD1G_label">Deny</span></button></div></form></div></div></div></main></body>
+</html>

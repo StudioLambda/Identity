@@ -12,6 +12,8 @@
 //!    the request and our `iss` (RFC 9207).
 //! 3. A browser without a session, or with one that is too old for the request, goes to
 //!    the login page and comes back to the same request.
+//! 4. A client that is not trusted gets only what the person approved. When the request
+//!    asks for more than that, the browser goes to the consent page and comes back.
 //!
 //! Only the code flow exists: `response_type=code`, with PKCE and the `S256` method for
 //! every client. The endpoint never answers with CORS headers.
@@ -23,6 +25,7 @@ use axum::response::IntoResponse;
 use axum::routing;
 
 use crate::client;
+use crate::consent;
 use crate::grant;
 use crate::login;
 use crate::oauth;
@@ -39,12 +42,16 @@ const MAX_NONCE_LENGTH: usize = 512;
 /// page is about to do, and would ask for it again on the way back, forever.
 const SPENT_BY_LOGIN: [&str; 2] = ["prompt", "max_age"];
 
-/// Builds the address that brings the browser back to a request after a login.
-fn after_login(parameters: &oauth::Parameters) -> String {
+/// The parameter the consent page must not bring back, for the same reason.
+const SPENT_BY_CONSENT: [&str; 1] = ["prompt"];
+
+/// Builds the address that brings the browser back to a request after a page of ours,
+/// without the parameters that page has spent.
+fn way_back(parameters: &oauth::Parameters, spent: &[&str]) -> String {
     let kept = parameters
         .pairs()
         .iter()
-        .filter(|(key, _)| !SPENT_BY_LOGIN.contains(&key.as_str()));
+        .filter(|(key, _)| !spent.contains(&key.as_str()));
     let query = url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(kept)
         .finish();
@@ -64,21 +71,25 @@ struct Target {
 
 /// Provides sending the browser back to the client.
 impl Target {
-    /// Builds the redirect that carries `answer` to the client, with `state` and `iss`.
-    fn back(&self, issuer: &str, answer: &[(&str, &str)]) -> axum::response::Response {
+    /// Builds the address that carries `answer` to the client, with `state` and `iss`.
+    fn location(&self, issuer: &str, answer: &[(&str, &str)]) -> Option<String> {
         // The address matched a registered one, and those all parse.
-        let Ok(mut location) = url::Url::parse(&self.redirect_uri) else {
-            return invalid();
-        };
-
+        let mut location = url::Url::parse(&self.redirect_uri).ok()?;
         let state = self.state.as_deref().map(|state| ("state", state));
         let pairs = answer.iter().copied().chain(state).chain([("iss", issuer)]);
 
         location.query_pairs_mut().extend_pairs(pairs);
 
-        let headers = [(header::LOCATION, String::from(location))];
+        Some(String::from(location))
+    }
 
-        (http::StatusCode::FOUND, headers).into_response()
+    /// Builds the redirect that carries `answer` to the client.
+    fn back(&self, issuer: &str, answer: &[(&str, &str)]) -> axum::response::Response {
+        let Some(location) = self.location(issuer, answer) else {
+            return invalid();
+        };
+
+        (http::StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
     }
 
     /// Builds the redirect that tells the client why the request was refused.
@@ -130,6 +141,9 @@ struct Prompt {
 
     /// `login` or `select_account`: sign the person in again, whatever session there is.
     login: bool,
+
+    /// `consent`: ask the person again, whatever they approved before.
+    consent: bool,
 }
 
 /// A request that passed every check that needs no session.
@@ -305,6 +319,7 @@ fn read_prompt(parameters: &oauth::Parameters) -> Result<Prompt, Refusal> {
         none: values.contains(&"none"),
         // There is one account per browser, so choosing one means signing in again.
         login: values.contains(&"login") || values.contains(&"select_account"),
+        consent: values.contains(&"consent"),
     })
 }
 
@@ -323,7 +338,7 @@ fn read_max_age(parameters: &oauth::Parameters) -> Result<Option<i64>, Refusal> 
 
 /// Builds our own error page, for a request whose client or redirect address is wrong.
 /// The browser is not sent anywhere: an address we cannot trust gets no visitors from us.
-fn invalid() -> axum::response::Response {
+pub(crate) fn invalid() -> axum::response::Response {
     let message =
         "The application sent a request that cannot be trusted. Go back to it and try again.";
 
@@ -386,7 +401,7 @@ async fn find_target(
 }
 
 /// Returns the session of the browser and its user, when the user may still sign in.
-async fn signed_in(
+pub(crate) async fn signed_in(
     state: &server::State,
     headers: &http::HeaderMap,
     now: i64,
@@ -402,6 +417,83 @@ async fn signed_in(
     Ok(owner.filter(|owner| !owner.is_disabled()).map(|_| current))
 }
 
+/// A request that names a client we know and an address it registered, and that passed
+/// every check that needs no session.
+pub(crate) struct Pending {
+    /// The client that asks.
+    client: client::Client,
+
+    /// Where the answer goes.
+    target: Target,
+
+    /// What is asked.
+    request: Request,
+}
+
+/// Provides what the consent page needs from a pending request.
+impl Pending {
+    /// Returns the client that asks.
+    pub(crate) fn client(&self) -> &client::Client {
+        &self.client
+    }
+
+    /// Returns the scopes the request asks for.
+    pub(crate) fn scopes(&self) -> &[String] {
+        &self.request.scopes
+    }
+
+    /// Builds the address that tells the client that the person said no.
+    pub(crate) fn denied(&self, issuer: &str) -> Option<String> {
+        let answer = [
+            ("error", "access_denied"),
+            (
+                "error_description",
+                "the person did not approve the request",
+            ),
+        ];
+
+        self.target.location(issuer, &answer)
+    }
+}
+
+/// What the checks that need no session make of a request.
+pub(crate) enum Checked {
+    /// The client or the redirect address is wrong: the answer is our own error page.
+    Invalid,
+
+    /// The request breaks the profile: the answer is this redirect to the client.
+    Refused(axum::response::Response),
+
+    /// The request may go on.
+    Valid(Box<Pending>),
+}
+
+/// Holds the parameters of a request against the registration of its client and against
+/// the profile.
+pub(crate) async fn check(
+    state: &server::State,
+    parameters: &oauth::Parameters,
+) -> Result<Checked, page::Error> {
+    let Some((client, target)) = find_target(state, parameters).await? else {
+        return Ok(Checked::Invalid);
+    };
+
+    let request = match Request::read(parameters, &client) {
+        Ok(request) => request,
+        Err(refusal) => {
+            let issuer = state.settings().issuer.as_str();
+
+            return Ok(Checked::Refused(target.refuse(issuer, &refusal)));
+        }
+    };
+
+    Ok(Checked::Valid(Box::new(Pending {
+        client,
+        target,
+        request,
+    })))
+}
+
 /// Answers `GET` and `POST /oauth/authorize`.
 async fn authorize(
     extract::State(state): extract::State<server::State>,
@@ -411,21 +503,32 @@ async fn authorize(
     let parameters = oauth::Parameters::parse(&encoded);
     let issuer = state.settings().issuer.as_str();
 
-    let Some((client, target)) = find_target(&state, &parameters).await? else {
-        return Ok(invalid());
+    let pending = match check(&state, &parameters).await? {
+        Checked::Invalid => return Ok(invalid()),
+        Checked::Refused(response) => return Ok(response),
+        Checked::Valid(pending) => *pending,
     };
 
-    let request = match Request::read(&parameters, &client) {
-        Ok(request) => request,
-        Err(refusal) => return Ok(target.refuse(issuer, &refusal)),
-    };
-
+    let Pending {
+        client,
+        target,
+        request,
+    } = pending;
     let now = store::now();
     let current = signed_in(&state, &headers, now).await?;
 
     let Some(current) = current.filter(|current| request.accepts(current, now)) else {
         return Ok(ask_to_sign_in(&parameters, &target, issuer, request.prompt));
     };
+
+    if needs_consent(&state, &client, &current.user_id, &request).await? {
+        return Ok(ask_for_consent(
+            &parameters,
+            &target,
+            issuer,
+            request.prompt,
+        ));
+    }
 
     let approval = grant::Approval {
         client_id: client.id,
@@ -440,6 +543,52 @@ async fn authorize(
     let code = grant::issue_code(state.store(), state.settings(), &approval, now).await?;
 
     Ok(target.back(issuer, &[("code", code.expose())]))
+}
+
+/// Tells whether the person has to approve the request first. A trusted client never
+/// asks. Any other asks when the request says so, or wants more than was approved.
+async fn needs_consent(
+    state: &server::State,
+    client: &client::Client,
+    user_id: &str,
+    request: &Request,
+) -> Result<bool, page::Error> {
+    if client.trusted {
+        return Ok(false);
+    }
+
+    if request.prompt.consent {
+        return Ok(true);
+    }
+
+    let covered = consent::covers(state.store(), user_id, &client.id, &request.scopes).await?;
+
+    Ok(!covered)
+}
+
+/// Sends the browser to the consent page, to come back to the same request. A request
+/// with `prompt=none` may not show a page, so its client is told that consent is required.
+fn ask_for_consent(
+    parameters: &oauth::Parameters,
+    target: &Target,
+    issuer: &str,
+    prompt: Prompt,
+) -> axum::response::Response {
+    if prompt.none {
+        let refusal = Refusal {
+            error: "consent_required",
+            description: "the person has not approved what the request asks for",
+        };
+
+        return target.refuse(issuer, &refusal);
+    }
+
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("return_to", &way_back(parameters, &SPENT_BY_CONSENT))
+        .finish();
+    let location = format!("{}?{query}", consent::PATH);
+
+    (http::StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
 }
 
 /// Sends the browser to the login page, to come back to the same request. A request with
@@ -461,7 +610,7 @@ fn ask_to_sign_in(
 
     let query = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("reauth", "1")
-        .append_pair("return_to", &after_login(parameters))
+        .append_pair("return_to", &way_back(parameters, &SPENT_BY_LOGIN))
         .finish();
     let location = format!("{}?{query}", login::PATH);
 

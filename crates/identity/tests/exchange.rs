@@ -293,6 +293,7 @@ async fn secret_in_the_form_is_accepted(app: common::App) {
 /// Registers a public client and brings a login of it to its code.
 async fn public_scene(app: &common::App) -> common::Scene {
     let draft = client::Draft::new("Phone app", client::Kind::Public)
+        .trusted(true)
         .redirect_uri(common::REDIRECT_URI)
         .scope("openid")
         .grant(client::Grant::AuthorizationCode);

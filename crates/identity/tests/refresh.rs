@@ -457,6 +457,7 @@ async fn refresh_counts_as_a_use_of_the_session(app: common::App) {
 
 async fn public_client_refreshes_without_a_secret(app: common::App) {
     let draft = client::Draft::new("Phone app", client::Kind::Public)
+        .trusted(true)
         .redirect_uri(common::REDIRECT_URI)
         .scope("openid")
         .grant(client::Grant::AuthorizationCode)

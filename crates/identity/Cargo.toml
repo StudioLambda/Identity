@@ -102,3 +102,7 @@ harness = false
 [[test]]
 name = "refresh"
 harness = false
+
+[[test]]
+name = "consent"
+harness = false

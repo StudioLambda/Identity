@@ -74,7 +74,8 @@ pub async fn person(store: &store::Store) -> Person {
 pub const REDIRECT_URI: &str = "https://app.example.com/callback";
 
 /// Registers a confidential web app that may use every scope and the code and refresh
-/// grants, and returns it with its secret.
+/// grants, and returns it with its secret. It is trusted, so no login stops at the
+/// consent page.
 pub async fn web_client(store: &store::Store) -> client::Created {
     let draft = identity::oauth::SCOPES
         .iter()
@@ -84,7 +85,8 @@ pub async fn web_client(store: &store::Store) -> client::Created {
         )
         .redirect_uri(REDIRECT_URI)
         .grant(client::Grant::AuthorizationCode)
-        .grant(client::Grant::RefreshToken);
+        .grant(client::Grant::RefreshToken)
+        .trusted(true);
 
     client::create(store, &draft, store::now()).await.unwrap()
 }

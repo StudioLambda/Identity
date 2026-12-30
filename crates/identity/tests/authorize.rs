@@ -585,6 +585,7 @@ async fn endpoint_sends_no_cors_headers(app: common::App) {
 async fn redirect_keeps_the_query_of_the_registered_address(app: common::App) {
     let registered = "https://app.example.com/callback?tenant=a%20b";
     let draft = client::Draft::new("Tenant app", client::Kind::Public)
+        .trusted(true)
         .redirect_uri(registered)
         .scope("openid")
         .grant(client::Grant::AuthorizationCode);
