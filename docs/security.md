@@ -3,7 +3,7 @@
 ## What Identity protects against
 
 - **Stolen passwords and guessing.** Passwords are hashed with Argon2id. Failed logins are counted for each account across
-  the whole cluster, with growing delays and then a lock. An unknown address and a wrong password give the same answer in
+  the whole cluster, with growing delays and then a lock, and guesses that arrive together get no more tries than a queue. An unknown address and a wrong password give the same answer in
   the same time.
 - **A password that leaked.** A user can add a passkey, or an authenticator app with ten recovery codes. With an app, a
   password alone no longer signs in. A passkey only answers at the address of the issuer, so a copied login page gets
@@ -15,7 +15,7 @@
 - **Open redirects.** The browser is only sent to addresses that a client registered, compared exactly.
 - **A copy of the database.** Sessions, codes, tokens and client secrets are stored as digests, and signing keys and
   the secrets of authenticator apps are sealed with the master key. Names, email addresses and the audit log can be read in it.
-- **A listener between instances.** Their traffic is encrypted with TLS and both sides prove two shared secrets.
+- **A listener between instances.** Their traffic is encrypted with TLS, and no instance joins without two shared secrets.
 
 `crates/identity/tests/suite/security.rs` attacks the server the way RFC 9700 describes, and the conformance suite of the OpenID
 Foundation runs in CI.
@@ -28,6 +28,11 @@ Foundation runs in CI.
   Introspection does.
 - **A flood of requests.** The limit by address sheds a careless client. It is counted by each instance and is no
   protection from a distributed attack, which belongs in front of the proxy.
+- **Someone who controls the network between instances.** An instance does not check the certificate of the others, so whoever
+  can answer in the place of one can read the traffic and the secret of the store. Keep the two ports on a private network
+  that only the instances are on. The Kubernetes example has a network policy for it.
+- **Someone who locks an account on purpose.** Ten wrong passwords lock the password login of any address for 15 minutes.
+  Passkeys still work during that time.
 - **An open instance port.** Identity speaks plain HTTP and relies on a proxy for TLS. Never publish its port, nor the two
   ports the instances talk over.
 - **`/metrics` asks for no credentials.** It names no user, client or address, but do not let the proxy pass it on.

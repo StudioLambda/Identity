@@ -69,6 +69,8 @@ crate::harness![
     pages_are_never_cached,
     // User enumeration.
     failed_logins_all_look_the_same,
+    // Password guessing: many tries that arrive together.
+    burst_of_guesses_gets_no_more_tries_than_a_queue,
     // 4.11: open redirects. 4.12: a redirect that repeats a form. 4.4: mix-up.
     login_never_sends_the_browser_away,
     errors_for_an_unknown_client_never_redirect,
@@ -835,6 +837,36 @@ const AWAY: [&str; 9] = [
     "http:evil.example.com",
     " //evil.example.com",
 ];
+
+async fn burst_of_guesses_gets_no_more_tries_than_a_queue(app: common::App) {
+    let person = common::person(&app.store).await;
+    let router = app.router();
+    let guesses = (0..24).map(async |_| {
+        let mut browser = common::Browser::new(router.clone());
+        let page = common::text(browser.get("/login").await).await;
+        let csrf = common::hidden_field(&page, "csrf");
+        let fields = [
+            ("csrf", csrf.as_str()),
+            ("email", person.user.email.as_str()),
+            ("password", "not the password at all"),
+        ];
+
+        browser.post("/login", &fields).await.status()
+    });
+
+    for status in futures_util::future::join_all(guesses).await {
+        assert_eq!(status, http::StatusCode::UNAUTHORIZED);
+    }
+
+    // The gate was open for every one of them, and only the free ones were compared with the
+    // password. The first try that costs a wait may still have been the only one of its count.
+    let metrics = common::text(common::get(&router, "/metrics").await).await;
+    let failed = r#"identity_logins_total{outcome="failed"} "#;
+    let tried = metrics.lines().find_map(|line| line.strip_prefix(failed));
+    let tried: i64 = tried.unwrap().parse().unwrap();
+
+    assert!(tried <= throttle::FREE_FAILURES + 1, "{tried} tries");
+}
 
 async fn login_never_sends_the_browser_away(app: common::App) {
     let person = common::person(&app.store).await;

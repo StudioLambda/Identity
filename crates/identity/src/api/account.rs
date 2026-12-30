@@ -159,22 +159,23 @@ pub(crate) async fn reauthenticate(
         return Err(Problem::invalid("current_password", "is required"));
     };
 
-    let before = match throttle::check(store, email, now).await? {
-        throttle::Gate::Open(count) => count,
-        throttle::Gate::Blocked(until) => return Err(Problem::throttled(until - now)),
+    let ticket = match throttle::claim(store, email, now).await? {
+        throttle::Claim::Granted(ticket) => ticket,
+        throttle::Claim::Blocked(until) => return Err(Problem::throttled(until - now)),
+        throttle::Claim::Crowded(count) => {
+            login::record_failure_of(store, email, &person.address, count).await?;
+
+            return Err(Problem::throttled(count.blocked_until() - now));
+        }
     };
 
     if login::authenticate(state, email, password).await?.is_none() {
-        login::count_failure(state, email, &person.address).await?;
+        login::record_failure_of(store, email, &person.address, ticket.count).await?;
 
         return Err(Problem::invalid("current_password", "is not your password"));
     }
 
-    if before.failures > 0 {
-        throttle::clear(store, email).await?;
-    }
-
-    Ok(())
+    Ok(throttle::clear(store, email).await?)
 }
 
 /// The body of a password change.

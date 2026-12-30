@@ -33,6 +33,7 @@ crate::harness![
     unknown_and_missing_tokens_are_refused,
     revoked_session_ends_the_family,
     disabled_user_cannot_refresh,
+    scope_taken_from_the_client_is_gone_at_the_next_refresh,
     refresh_token_never_outlives_its_session,
     refresh_token_expires_after_the_idle_limit,
     refresh_counts_as_a_use_of_the_session,
@@ -340,6 +341,22 @@ async fn disabled_user_cannot_refresh(app: common::App) {
         "invalid_grant",
     )
     .await;
+}
+
+async fn scope_taken_from_the_client_is_gone_at_the_next_refresh(app: common::App) {
+    let (scene, first) = traded(&app).await;
+    let changes = client::Changes {
+        scopes: Some(vec!["openid".to_owned(), "profile".to_owned()]),
+        ..client::Changes::default()
+    };
+
+    client::update(&app.store, &scene.client.id, &changes, store::now())
+        .await
+        .unwrap();
+
+    let second = refreshed(&app, &scene, refresh_token(&first)).await;
+
+    assert_eq!(second["scope"], "openid profile");
 }
 
 /// Brings a login to its tokens with a session that was started with other settings.

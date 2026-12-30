@@ -137,6 +137,7 @@ async fn refresh_token(app: &Private, owner: &Owner, expires_at: i64) -> String 
 
     let issued = grant::issue_refresh(&app.store, &granted, expires_at, now)
         .await
+        .unwrap()
         .unwrap();
 
     issued.expose().to_owned()

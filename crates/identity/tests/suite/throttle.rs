@@ -22,6 +22,9 @@ crate::harness![
     old_count_starts_again_from_one,
     accounts_are_counted_apart,
     failures_counted_at_once_are_all_counted,
+    claims_made_at_once_get_no_more_tries_than_a_queue,
+    released_claim_leaves_the_failures_before_it,
+    claim_is_not_released_over_the_failure_of_another,
     login_counts_wrong_passwords,
     login_counts_unknown_addresses_too,
     waiting_account_gets_the_answer_of_a_wrong_password,
@@ -184,6 +187,56 @@ async fn failures_counted_at_once_are_all_counted(app: common::App) {
     seen.sort_unstable();
 
     assert_eq!(seen, [1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+async fn claims_made_at_once_get_no_more_tries_than_a_queue(app: common::App) {
+    let key = common::unique_email();
+    let racers = (0..16).map(|_| throttle::claim(&app.store, &key, START));
+    let claims = futures_util::future::join_all(racers).await;
+    let granted = claims
+        .into_iter()
+        .filter(|claim| matches!(claim, Ok(throttle::Claim::Granted(_))))
+        .count();
+
+    // The fifth is granted only to a claim that saw the four before it.
+    assert!((4..=5).contains(&granted), "{granted} granted");
+}
+
+/// Claims a try that must be granted.
+async fn claim(app: &common::App, key: &str, now: i64) -> throttle::Ticket {
+    let claim = throttle::claim(&app.store, key, now).await.unwrap();
+
+    let throttle::Claim::Granted(ticket) = claim else {
+        panic!("the try was refused: {claim:?}");
+    };
+
+    ticket
+}
+
+async fn released_claim_leaves_the_failures_before_it(app: common::App) {
+    let key = common::unique_email();
+    let before = fail(&app, &key, 5).await;
+    let later = before.blocked_until();
+    let ticket = claim(&app, &key, later).await;
+
+    throttle::release(&app.store, &key, &ticket).await.unwrap();
+
+    let gate = throttle::check(&app.store, &key, later).await.unwrap();
+
+    assert_eq!(ticket.count.failures, 6);
+    assert_eq!(gate, throttle::Gate::Open(before));
+}
+
+async fn claim_is_not_released_over_the_failure_of_another(app: common::App) {
+    let key = common::unique_email();
+    let ticket = claim(&app, &key, START).await;
+    let other = throttle::fail(&app.store, &key, START).await.unwrap();
+
+    throttle::release(&app.store, &key, &ticket).await.unwrap();
+
+    let gate = throttle::check(&app.store, &key, START).await.unwrap();
+
+    assert_eq!(gate, throttle::Gate::Open(other));
 }
 
 async fn login_counts_wrong_passwords(app: common::App) {

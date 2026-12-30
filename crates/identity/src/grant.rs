@@ -468,6 +468,9 @@ impl From<&mut hiqlite::Row<'_>> for Refresh {
 /// Makes the first refresh token of a family, for the grant of a code that was just
 /// redeemed. It works until `expires_at`.
 ///
+/// Returns `None` when [`revoke_family`] ended the login in the meantime, because the code
+/// was presented a second time.
+///
 /// # Errors
 ///
 /// Returns [`Error::Secret`] when the system has no randomness, and [`Error::Store`] when
@@ -481,7 +484,7 @@ impl From<&mut hiqlite::Row<'_>> for Refresh {
 /// let now = identity::store::now();
 /// let token = identity::grant::issue_refresh(store, granted, now + 86_400, now).await?;
 ///
-/// println!("{}", token.expose());
+/// println!("{}", token.is_some());
 /// # Ok(())
 /// # }
 /// ```
@@ -490,13 +493,14 @@ pub async fn issue_refresh(
     granted: &Grant,
     expires_at: i64,
     now: i64,
-) -> Result<secret::Token> {
+) -> Result<Option<secret::Token>> {
     let token = secret::Token::generate()?;
 
     let insert = sql!(
         "INSERT INTO refresh_tokens
             (token_digest, family_id, client_id, user_id, session_id, scope, created_at, expires_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+        WHERE EXISTS (SELECT 1 FROM authorization_codes WHERE grant_id = ?2)"
     );
 
     let parameters = params!(
@@ -510,13 +514,13 @@ pub async fn issue_refresh(
         expires_at
     );
 
-    store
+    let inserted = store
         .client()
         .execute(insert, parameters)
         .await
         .map_err(Error::Store)?;
 
-    Ok(token)
+    Ok((inserted == 1).then_some(token))
 }
 
 /// Returns the refresh token a client presented, used or not, when it was issued to that
@@ -655,6 +659,9 @@ pub async fn rotate_refresh(
 
 /// Ends every refresh token of one login, and returns how many there were.
 ///
+/// The code goes too, so that a request that redeemed it and has not made its refresh token
+/// yet does not make one after this.
+///
 /// # Errors
 ///
 /// Returns [`Error::Store`] when the write fails.
@@ -669,11 +676,17 @@ pub async fn rotate_refresh(
 /// # }
 /// ```
 pub async fn revoke_family(store: &store::Store, family_id: &str) -> Result<usize> {
-    let delete = sql!("DELETE FROM refresh_tokens WHERE family_id = ?1");
-    let deleted = store
-        .client()
-        .execute(delete, params!(family_id.to_owned()))
-        .await;
+    let tokens = sql!("DELETE FROM refresh_tokens WHERE family_id = ?1");
+    let code = sql!("DELETE FROM authorization_codes WHERE grant_id = ?1");
+    let batch = vec![
+        (tokens, params!(family_id.to_owned())),
+        (code, params!(family_id.to_owned())),
+    ];
+    let outcomes = store.client().txn(batch).await.map_err(Error::Store)?;
+    let deleted = outcomes
+        .into_iter()
+        .collect::<std::result::Result<Vec<usize>, _>>()
+        .map_err(Error::Store)?;
 
-    deleted.map_err(Error::Store)
+    Ok(deleted.first().copied().unwrap_or_default())
 }

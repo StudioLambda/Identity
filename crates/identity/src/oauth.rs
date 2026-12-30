@@ -6,6 +6,8 @@
 //! It also holds what the endpoints share: the paths, the scopes, the [`Parameters`] of a
 //! request, and the [`Failure`] that answers one in the format of RFC 6749.
 
+use std::collections::HashSet;
+
 use axum::extract;
 use axum::http;
 use axum::response::IntoResponse;
@@ -110,7 +112,10 @@ impl Parameters {
     /// Tells whether any parameter arrived more than once. A request may not repeat one,
     /// because two parties could then read two different requests.
     pub(crate) fn has_repeats(&self) -> bool {
-        self.pairs.iter().any(|(key, _)| self.count(key) > 1)
+        let mut seen = HashSet::with_capacity(self.pairs.len());
+
+        // One pass: a body holds thousands of names, and anyone may send one.
+        self.pairs.iter().any(|(key, _)| !seen.insert(key))
     }
 
     /// Returns every name and value, in order.

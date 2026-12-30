@@ -223,6 +223,9 @@ struct Pending {
 
     /// When the password was checked, in Unix seconds.
     checked_at: i64,
+
+    /// The digest of the password hash that matched, in hex.
+    password_digest: String,
 }
 
 /// Turns a pending login into its cookie and back.
@@ -239,7 +242,10 @@ impl Pending {
     /// Builds the `Set-Cookie` value that carries this login, sealed under the master key,
     /// so the browser can neither read nor change it and any instance can finish it.
     fn cookie(&self, settings: &config::Settings) -> secret::Result<String> {
-        let plain = format!("{} {}", self.checked_at, self.user_id);
+        let plain = format!(
+            "{} {} {}",
+            self.checked_at, self.user_id, self.password_digest
+        );
         let sealed = secret::seal(&settings.master_key, PENDING_CONTEXT, plain.as_bytes())?;
         let value = secret::encode(&sealed);
 
@@ -256,22 +262,54 @@ impl Pending {
         let sealed = secret::decode(value)?;
         let opened = secret::open(&settings.master_key, PENDING_CONTEXT, &sealed).ok()?;
         let plain = std::str::from_utf8(opened.expose()).ok()?;
-        let (checked_at, user_id) = plain.split_once(' ')?;
+        let (checked_at, rest) = plain.split_once(' ')?;
+        let (user_id, password_digest) = rest.split_once(' ')?;
         let checked_at: i64 = checked_at.parse().ok()?;
         let age = u64::try_from(now.saturating_sub(checked_at)).unwrap_or_default();
 
         (age < PENDING_TTL.as_secs()).then(|| Self {
             user_id: user_id.to_owned(),
             checked_at,
+            password_digest: password_digest.to_owned(),
         })
     }
 
-    /// Returns the user of this login, or `None` when the account was disabled or changed
-    /// after the password was checked: a password that was just replaced must not count.
-    async fn user(&self, store: &store::Store) -> user::Result<Option<user::User>> {
-        let found = user::find(store, &self.user_id).await?;
+    /// Returns the account of this login, or `None` when it was disabled or has another
+    /// password by now: one that was just replaced must not count.
+    async fn account(&self, store: &store::Store) -> user::Result<Option<Account>> {
+        let found = user::find_credentials_by_id(store, &self.user_id).await?;
+        let account = found.and_then(Account::of);
 
-        Ok(found.filter(|user| !user.is_disabled() && user.updated_at <= self.checked_at))
+        Ok(account.filter(|account| account.password_digest() == self.password_digest))
+    }
+}
+
+/// An account that may sign in with its password.
+pub(crate) struct Account {
+    /// Whose account it is.
+    user: user::User,
+
+    /// The hash of the password. The session starts only while the user still has it.
+    password_hash: String,
+}
+
+/// Provides the way in from the store, and what the pending login keeps of the password.
+impl Account {
+    /// Takes the account of these credentials, or `None` when it is disabled or has no
+    /// password.
+    fn of(credentials: user::Credentials) -> Option<Self> {
+        let user = credentials.user;
+        let password_hash = credentials.password_hash?;
+
+        (!user.is_disabled()).then_some(Self {
+            user,
+            password_hash,
+        })
+    }
+
+    /// Returns the digest of the password hash, in hex.
+    fn password_digest(&self) -> String {
+        secret::Digest::of(&self.password_hash).to_hex()
     }
 }
 
@@ -400,40 +438,41 @@ async fn submit(
         return page::show(http::StatusCode::UNAUTHORIZED, "login", &page);
     };
 
-    // The failures stay counted until the whole login is done. Otherwise someone who knows
-    // the password could sign in with it between two guesses of the code, and never wait.
-    if totp::is_required(state.store(), &passed.user.id).await? {
-        return ask_for_code(settings, passed.user.id, &form.return_to);
+    let Passed { account, ticket } = passed;
+    let email = &account.user.email;
+
+    // The failures before this try stay counted until the whole login is done. Otherwise
+    // someone who knows the password could sign in with it between two guesses of the code,
+    // and never wait.
+    if totp::is_required(state.store(), &account.user.id).await? {
+        throttle::release(state.store(), email, &ticket).await?;
+
+        return ask_for_code(settings, &account, &form.return_to);
     }
 
-    if passed.had_failures {
-        throttle::clear(state.store(), &passed.user.email).await?;
-    }
+    throttle::clear(state.store(), email).await?;
 
     let browser = Browser {
         headers: &headers,
         address: &address,
     };
 
-    finish(
-        &state,
-        &browser,
-        &passed.user.id,
-        PASSWORD_ONLY,
-        &form.return_to,
-    )
-    .await
+    let login = session::Login::new(account.user.id, PASSWORD_ONLY.iter().copied())
+        .password_hash(account.password_hash);
+
+    finish(&state, &browser, login, &form.return_to).await
 }
 
 /// Sends the browser on to the second page, with the pending login in a cookie.
 fn ask_for_code(
     settings: &config::Settings,
-    user_id: String,
+    account: &Account,
     return_to: &str,
 ) -> Result<axum::response::Response, page::Error> {
     let pending = Pending {
-        user_id,
+        user_id: account.user.id.clone(),
         checked_at: store::now(),
+        password_digest: account.password_digest(),
     };
     let cookie = pending.cookie(settings)?;
     let mut response = page::see_other(&with_destination(TOTP_PATH, return_to));
@@ -453,11 +492,13 @@ struct Browser<'a> {
 }
 
 /// Starts the session of a login that passed every check, and sends the browser on.
+///
+/// When the account was disabled or got another password during the login, there is no
+/// session, and the browser goes back to the first page.
 async fn finish(
     state: &server::State,
     browser: &Browser<'_>,
-    user_id: &str,
-    methods: &[&str],
+    login: session::Login,
     return_to: &str,
 ) -> Result<axum::response::Response, page::Error> {
     let settings = state.settings();
@@ -473,15 +514,26 @@ async fn finish(
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok());
+    let login = login
+        .user_agent(user_agent.unwrap_or_default())
+        .address(browser.address);
+
+    let started = match session::start(state.store(), settings, &login, now).await {
+        Ok(started) => started,
+        Err(session::Error::Outdated) => {
+            state.metrics().count_login(metric::Login::Failed);
+
+            return Ok(page::see_other(&with_destination(PATH, return_to)));
+        }
+        Err(error) => return Err(error.into()),
+    };
+
+    let user_id = started.session.user_id.as_str();
     let entry = event::Entry::new(event::Kind::LoginSucceeded)
         .actor(user_id)
         .subject(user_id)
-        .address(browser.address);
-    let login = session::Login::new(user_id, methods.iter().copied())
-        .user_agent(user_agent.unwrap_or_default())
-        .address(browser.address);
-    let started = session::start(state.store(), settings, &login, now).await?;
-    let entry = entry.detail("session_id", started.session.id.as_str());
+        .address(browser.address)
+        .detail("session_id", started.session.id.as_str());
 
     event::record(state.store(), entry).await;
 
@@ -512,8 +564,8 @@ async fn show_totp(
         return Ok(page::see_other(&with_destination(PATH, &query.return_to)));
     };
 
-    let user = pending.user(state.store()).await?;
-    let (name, email) = user.map_or_default(|user| (user.name, user.email));
+    let account = pending.account(state.store()).await?;
+    let (name, email) = account.map_or_default(|account| (account.user.name, account.user.email));
 
     let csrf = page::Csrf::issue(settings, &headers)?;
     let form = TotpPage {
@@ -541,12 +593,16 @@ async fn submit_totp(
         return Ok(refusal.into_response());
     }
 
-    let user = match Pending::from_headers(settings, &headers, store::now()) {
-        Some(pending) => pending.user(state.store()).await?,
+    let account = match Pending::from_headers(settings, &headers, store::now()) {
+        Some(pending) => pending.account(state.store()).await?,
         None => None,
     };
 
-    let Some(user) = user else {
+    let Some(Account {
+        user,
+        password_hash,
+    }) = account
+    else {
         return Ok(page::see_other(&with_destination(PATH, &form.return_to)));
     };
 
@@ -566,14 +622,9 @@ async fn submit_totp(
         headers: &headers,
         address: &address,
     };
-    let mut response = finish(
-        &state,
-        &browser,
-        &user.id,
-        PASSWORD_AND_CODE,
-        &form.return_to,
-    )
-    .await?;
+    let login = session::Login::new(user.id, PASSWORD_AND_CODE.iter().copied())
+        .password_hash(password_hash);
+    let mut response = finish(&state, &browser, login, &form.return_to).await?;
 
     append_cookie(&mut response, &set_cookie(settings, "", 0));
 
@@ -653,8 +704,9 @@ async fn submit_passkey(
         address: &address,
     };
     let methods = login.methods();
+    let login = session::Login::new(login.user_id, methods);
 
-    finish(&state, &browser, &login.user_id, &methods, &form.return_to).await
+    finish(&state, &browser, login, &form.return_to).await
 }
 
 /// Returns who the answer of a passkey signs in, or `None` when it is not right or the user
@@ -719,19 +771,20 @@ async fn attempt_code(
 
 /// A try whose password was right.
 struct Passed {
-    /// The user the password belongs to.
-    user: user::User,
+    /// The account the password belongs to.
+    account: Account,
 
-    /// Whether the account has failed logins to forget once the login is done.
-    had_failures: bool,
+    /// The try, which is counted as failed until the caller says otherwise.
+    ticket: throttle::Ticket,
 }
 
 /// Makes one try to sign in, under the limit on failed logins of the account, and
-/// returns the user, or `None`. The caller forgets the failures when the login is done.
+/// returns the account, or `None`. The try is counted before the password is looked at, and
+/// the caller takes it back or forgets every failure: see [`throttle::claim`].
 ///
 /// An account that has to wait is refused like a wrong password, with the same work and
-/// the same words, and the try is not counted. Every other failure is counted, also for
-/// an address nobody has, so the limit tells nothing about who has an account.
+/// the same words. Every failure is counted, also for an address nobody has, so the limit
+/// tells nothing about who has an account.
 async fn attempt(
     state: &server::State,
     email: &str,
@@ -746,37 +799,38 @@ async fn attempt(
         return Ok(None);
     };
 
-    let gate = throttle::check(state.store(), &account, store::now()).await?;
+    let claim = throttle::claim(state.store(), &account, store::now()).await?;
 
-    let throttle::Gate::Open(before) = gate else {
+    let throttle::Claim::Granted(ticket) = claim else {
         state.passwords().verify(password, None).await?;
         state.metrics().count_login(metric::Login::Locked);
 
+        if let throttle::Claim::Crowded(count) = claim {
+            record_failure_of(state.store(), &account, address, count).await?;
+        }
+
         return Ok(None);
     };
 
-    let Some(user) = authenticate(state, email, password).await? else {
+    let Some(account) = authenticate(state, email, password).await? else {
         state.metrics().count_login(metric::Login::Failed);
-        count_failure(state, &account, address).await?;
+        record_failure_of(state.store(), &account, address, ticket.count).await?;
 
         return Ok(None);
     };
 
-    Ok(Some(Passed {
-        user,
-        had_failures: before.failures > 0,
-    }))
+    Ok(Some(Passed { account, ticket }))
 }
 
-/// Counts a failed login of an account and records it. The event names the user, if the
-/// account has one, and not the address: it may be a password in the wrong field.
-pub(crate) async fn count_failure(
-    state: &server::State,
+/// Records a failed login that was counted, for an account that is known by its address. The
+/// event names the user, if the account has one, and not the address: it may be a password
+/// in the wrong field.
+pub(crate) async fn record_failure_of(
+    store: &store::Store,
     account: &str,
     address: &str,
+    count: throttle::Count,
 ) -> Result<(), page::Error> {
-    let store = state.store();
-    let count = throttle::fail(store, account, store::now()).await?;
     let user = user::find_by_email(store, account).await?;
     let user_id = user.as_ref().map(|user| user.id.as_str());
 
@@ -811,7 +865,7 @@ async fn record_failure(
     }
 }
 
-/// Returns the user an address and a password belong to, or `None`.
+/// Returns the account an address and a password belong to, or `None`.
 ///
 /// Whatever the outcome, one password hash is computed: against the hash of the user, or
 /// against a decoy when there is no such user or no password. A disabled user is refused
@@ -820,40 +874,51 @@ pub(crate) async fn authenticate(
     state: &server::State,
     email: &str,
     password: &str,
-) -> Result<Option<user::User>, page::Error> {
+) -> Result<Option<Account>, page::Error> {
     let found = user::find_credentials(state.store(), email).await?;
     let stored = found
         .as_ref()
         .and_then(|credentials| credentials.password_hash.as_deref());
     let verdict = state.passwords().verify(password, stored).await?;
-    let user = found
-        .map(|credentials| credentials.user)
-        .filter(|user| !user.is_disabled());
+    let account = found.and_then(Account::of);
 
-    let Some(user) = user.filter(|_| verdict.is_match()) else {
+    let Some(account) = account.filter(|_| verdict.is_match()) else {
         return Ok(None);
     };
 
     if verdict == password::Verdict::MatchNeedsRehash {
-        upgrade_hash(state, &user.id, password).await;
+        return Ok(Some(upgrade_hash(state, account, password).await));
     }
 
-    Ok(Some(user))
+    Ok(Some(account))
 }
 
-/// Stores the password again, hashed at the current cost. A failure only delays the
-/// upgrade to the next login, so it is logged and the login goes on.
-async fn upgrade_hash(state: &server::State, user_id: &str, password: &str) {
-    let hashed = state.passwords().hash(password).await;
+/// Stores the password again, hashed at the current cost, and returns the account with the
+/// hash it has now. A failure only delays the upgrade to the next login, so it is logged and
+/// the login goes on.
+async fn upgrade_hash(state: &server::State, account: Account, password: &str) -> Account {
+    let hash = match state.passwords().hash(password).await {
+        Ok(hash) => hash,
+        Err(error) => {
+            tracing::warn!(error = %error, "hashing a password again failed");
 
-    let stored = match hashed {
-        Ok(hash) => user::set_password_hash(state.store(), user_id, &hash, store::now())
-            .await
-            .map(|_| ()),
-        Err(error) => return tracing::warn!(error = %error, "hashing a password again failed"),
+            return account;
+        }
     };
 
-    if let Err(error) = stored {
-        tracing::warn!(error = %error, "storing an upgraded password hash failed");
+    let (id, old) = (&account.user.id, &account.password_hash);
+    let stored = user::upgrade_password_hash(state.store(), id, old, &hash, store::now()).await;
+
+    match stored {
+        Ok(true) => Account {
+            password_hash: hash,
+            ..account
+        },
+        Ok(false) => account,
+        Err(error) => {
+            tracing::warn!(error = %error, "storing an upgraded password hash failed");
+
+            account
+        }
     }
 }

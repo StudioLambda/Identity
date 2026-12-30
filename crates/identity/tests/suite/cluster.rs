@@ -693,7 +693,7 @@ fn refresh_token_rotated_on_every_node_at_once_has_one_successor(
     };
 
     let first = identity::grant::issue_refresh(setup.store(), &granted, now + 3600, now);
-    let mut current = setup.block_on(first).unwrap();
+    let mut current = setup.block_on(first).unwrap().unwrap();
 
     // A chain of rotations, each one raced by all three nodes.
     for round in 0..20 {

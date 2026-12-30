@@ -1,6 +1,7 @@
 # Identity as a cluster of three on Kubernetes.
 #
-# Before you apply it: replace the three secrets and the issuer. Each instance is stateful,
+# Before you apply it: replace the three secrets and the issuer. An instance does not start with
+# the secrets below. Each instance is stateful,
 # so this is a StatefulSet with one volume per pod. A Deployment with an autoscaler does not
 # fit: changing the number of instances is a planned change of IDENTITY_NODES.
 apiVersion: v1
@@ -10,10 +11,10 @@ metadata:
 type: Opaque
 stringData:
   # `openssl rand -hex 32`. It seals signing keys in the store, so keep a copy.
-  master-key: "0000000000000000000000000000000000000000000000000000000000000000"
+  master-key: "replace-me"
   # Two different values of 16 characters or more, such as `openssl rand -hex 24`.
-  secret-raft: "replace-this-raft-secret"
-  secret-store: "replace-this-store-secret"
+  secret-raft: "replace-me"
+  secret-store: "replace-me"
 ---
 # Gives every pod a stable name the others reach it by. It publishes pods that are not ready,
 # because a pod must find its peers before it can become ready.
@@ -45,6 +46,27 @@ spec:
       port: 80
       targetPort: http
 ---
+# Only the instances reach the two ports they talk over. The network plugin has to support it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: identity
+spec:
+  podSelector:
+    matchLabels:
+      app: identity
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - port: http
+    - from:
+        - podSelector:
+            matchLabels:
+              app: identity
+      ports:
+        - port: raft
+        - port: store
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -64,6 +86,8 @@ spec:
     spec:
       # A stopping instance drains for 9.5 seconds, then hands leadership over.
       terminationGracePeriodSeconds: 30
+      # Identity never calls the Kubernetes API.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
