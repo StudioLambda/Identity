@@ -139,7 +139,12 @@ fn cluster_accepts_writes_with_one_node_stopped_and_it_catches_up(
     create_table(cluster);
     cluster.node(3).stop();
 
-    let id = write(cluster.node(1)).unwrap();
+    // The stopped node can have been the leader, and there is no write during the election.
+    let id = common::poll(
+        "the two nodes to accept a write",
+        REPLICATION_DEADLINE,
+        || write(cluster.node(1)),
+    );
 
     wait_for_row(cluster.node(2), &id);
 
