@@ -1,0 +1,65 @@
+name: Conformance
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - Cargo.lock
+      - conformance/**
+      - crates/identity/**
+      - .github/workflows/conformance.yml
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  openid:
+    name: OpenID conformance suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # The suite is kept built, because it changes only with these two files.
+      - id: suite
+        uses: actions/cache@v4
+        with:
+          path: |
+            suite/scripts
+            suite/target/fapi-test-suite.jar
+          key: conformance-suite-${{ hashFiles('conformance/suite-commit', 'conformance/pkce.patch') }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Build the suite
+        if: steps.suite.outputs.cache-hit != 'true'
+        run: |
+          git init --quiet suite
+          cd suite
+          git fetch --quiet --depth 1 https://gitlab.com/openid/conformance-suite.git "$(cat ../conformance/suite-commit)"
+          git checkout --quiet FETCH_HEAD
+          git apply ../conformance/pkce.patch
+          mvn --batch-mode --quiet -DskipTests package
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the Config OP and Basic OP plans
+        run: |
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/pip" install --quiet -r suite/scripts/requirements.txt
+          PATH="$RUNNER_TEMP/python/bin:$PATH" conformance/run.sh suite conformance-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: conformance-results
+          path: conformance-results
