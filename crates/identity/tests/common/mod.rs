@@ -534,12 +534,18 @@ impl Drop for TempDir {
 }
 
 /// Returns text that differs on every call and in every process, for names tests own.
+///
+/// The clock alone is not enough: two threads can read the same instant. So each call
+/// also takes the next number of a counter, and the process adds its id.
 pub fn unique() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap();
+    let count = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-    format!("{:x}", now.as_nanos())
+    format!("{:x}-{:x}-{count:x}", now.as_nanos(), std::process::id())
 }
 
 /// A running `identity` binary that is killed when the test ends, even by a panic.
