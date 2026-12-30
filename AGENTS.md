@@ -7,7 +7,8 @@ ease of use.
 the HTTP server, the container image, key storage and rotation, JWKS, discovery, token signing, users and
 groups, passwords, sessions, the login page, one-time links, the first administrator, clients, the
 authorization code flow with PKCE, refresh tokens, client credentials, consent, UserInfo, revocation,
-introspection, logout and the cleanup of expired rows. The management API comes next. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
+introspection, logout, the cleanup of expired rows, scheduled key rotation, and limits on failed logins and
+on requests per address. The management API comes next. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
 the GitHub milestones have the order of the work.
 
 ## Principles
