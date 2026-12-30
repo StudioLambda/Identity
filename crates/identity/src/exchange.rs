@@ -7,7 +7,13 @@
 //!    itself with its secret, in the `Authorization` header (`client_secret_basic`) or in
 //!    the form (`client_secret_post`). A public client only names itself.
 //! 2. The `grant_type` decides what is traded. For `authorization_code` it is the code of
-//!    a login, with the PKCE verifier and the redirect address of that login.
+//!    a login, with the PKCE verifier and the redirect address of that login. For
+//!    `refresh_token` it is the refresh token of an earlier answer, which is used up and
+//!    replaced.
+//!
+//! A refresh token lives as long as its session: until the absolute end of the session,
+//! and no longer than the idle limit of the session after its last use. A token that is
+//! presented twice ends every token of its login.
 //!
 //! A failure is the JSON of RFC 6749, section 5.2. Nothing here is ever cached.
 
@@ -46,6 +52,10 @@ struct Tokens {
     /// The ID token, when a person signed in.
     #[serde(skip_serializing_if = "Option::is_none")]
     id_token: Option<String>,
+
+    /// The refresh token, when the client may refresh.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refresh_token: Option<String>,
 }
 
 /// What a client presented to say who it is.
@@ -228,9 +238,10 @@ async fn respond(
 
     match grant {
         client::Grant::AuthorizationCode => authorization_code(state, &client, parameters).await,
-        client::Grant::RefreshToken | client::Grant::ClientCredentials => Err(
-            Failure::unsupported_grant_type("this grant type is not available yet"),
-        ),
+        client::Grant::RefreshToken => refresh_token(state, &client, parameters).await,
+        client::Grant::ClientCredentials => Err(Failure::unsupported_grant_type(
+            "this grant type is not available yet",
+        )),
     }
 }
 
@@ -261,11 +272,10 @@ async fn authorization_code(
     let granted = match redeemed.map_err(|error| Failure::fault(&error))? {
         grant::Redemption::Redeemed(granted) => granted,
         grant::Redemption::Reused(granted) => {
-            tracing::warn!(
-                client = client.id,
-                grant = granted.id,
-                "an authorization code was presented twice"
-            );
+            // Whoever traded the code first may not be the client. Its refresh tokens end.
+            let reason = "an authorization code was presented twice";
+
+            end_family(state, client, &granted.id, reason).await?;
 
             return Err(Failure::invalid_grant("the code is not valid"));
         }
@@ -285,8 +295,101 @@ async fn authorization_code(
     }
 
     let login = Login::load(state, &granted.session_id, now).await?;
+    let mut tokens = login.tokens(state, client, &granted.scope, granted.nonce.clone(), now)?;
 
-    login.tokens(state, client, &granted.scope, granted.nonce, now)
+    if client.allows_grant(client::Grant::RefreshToken) {
+        let expires_at = login.refresh_expiry(state, now);
+        let issued = grant::issue_refresh(state.store(), &granted, expires_at, now).await;
+        let refresh = issued.map_err(|error| Failure::fault(&error))?;
+
+        tokens.refresh_token = Some(refresh.expose().to_owned());
+    }
+
+    Ok(tokens)
+}
+
+/// Ends every refresh token of a login after a sign of theft, and logs why.
+async fn end_family(
+    state: &server::State,
+    client: &client::Client,
+    family_id: &str,
+    reason: &'static str,
+) -> Result<(), Failure> {
+    let revoked = grant::revoke_family(state.store(), family_id).await;
+    let ended = revoked.map_err(|error| Failure::fault(&error))?;
+
+    tracing::warn!(client = client.id, family = family_id, ended, "{reason}");
+
+    Ok(())
+}
+
+/// Returns the scopes of a refresh request: the ones of the login, or the fewer ones the
+/// request asks for.
+fn narrowed_scope(parameters: &oauth::Parameters, granted: &str) -> Result<String, Failure> {
+    let Some(asked) = parameters.get("scope") else {
+        return Ok(granted.to_owned());
+    };
+
+    let has = |scope: &str| granted.split(' ').any(|held| held == scope);
+    let scopes: Vec<&str> = asked.split(' ').filter(|scope| !scope.is_empty()).collect();
+
+    if !scopes.iter().all(|scope| has(scope)) {
+        return Err(Failure::invalid_scope(
+            "scope asks for more than the login granted",
+        ));
+    }
+
+    Ok(scopes.join(" "))
+}
+
+/// Trades a refresh token for new tokens and its own successor.
+///
+/// A token that was used before is a sign of theft: the thief or the client is now
+/// presenting a copy. Nobody can tell which, so every token of that login ends, and the
+/// person signs in again.
+async fn refresh_token(
+    state: &server::State,
+    client: &client::Client,
+    parameters: &oauth::Parameters,
+) -> Result<Tokens, Failure> {
+    let refused = || Failure::invalid_grant("the refresh token is not valid");
+    let twice = "a refresh token was presented twice";
+    let presented = parameters
+        .get("refresh_token")
+        .ok_or(Failure::invalid_request("refresh_token is required"))?;
+    let now = store::now();
+    let found = grant::find_refresh(state.store(), presented, &client.id).await;
+    let held = found
+        .map_err(|error| Failure::fault(&error))?
+        .ok_or_else(refused)?;
+
+    if held.rotated_at.is_some() {
+        end_family(state, client, &held.family_id, twice).await?;
+
+        return Err(refused());
+    }
+
+    if now >= held.expires_at {
+        return Err(refused());
+    }
+
+    let scope = narrowed_scope(parameters, &held.scope)?;
+    let login = Login::load(state, &held.session_id, now).await?;
+    let expires_at = login.refresh_expiry(state, now);
+    let rotated = grant::rotate_refresh(state.store(), presented, expires_at, now).await;
+
+    // Another request used the token between our read and our write.
+    let Some(successor) = rotated.map_err(|error| Failure::fault(&error))? else {
+        end_family(state, client, &held.family_id, twice).await?;
+
+        return Err(refused());
+    };
+
+    let mut tokens = login.tokens(state, client, &scope, None, now)?;
+
+    tokens.refresh_token = Some(successor.expose().to_owned());
+
+    Ok(tokens)
 }
 
 /// A person who is signed in: the session and its user, both still good.
@@ -318,6 +421,15 @@ impl Login {
         }
 
         Ok(Self { session, user })
+    }
+
+    /// Returns when a refresh token issued now stops working: after the idle limit of the
+    /// session, and never after the session itself.
+    fn refresh_expiry(&self, state: &server::State, now: i64) -> i64 {
+        let idle = state.settings().session_idle_ttl.as_secs();
+        let idle_end = now.saturating_add(i64::try_from(idle).unwrap_or(i64::MAX));
+
+        idle_end.min(self.session.expires_at)
     }
 
     /// Signs an access token and an ID token for this login, with the algorithm the
@@ -374,6 +486,7 @@ impl Login {
             expires_in: lifetime,
             scope: scope.to_owned(),
             id_token: Some(id_token),
+            refresh_token: None,
         })
     }
 }

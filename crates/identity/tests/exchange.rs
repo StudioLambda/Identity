@@ -48,38 +48,16 @@ harness![
     endpoint_only_answers_post,
 ];
 
-/// A login that has reached its code: the client, its secret, the user, and the code.
-struct Scene {
-    client: client::Client,
-    secret: String,
-    person: common::Person,
-    browser: common::Browser,
-    pkce: common::Pkce,
-    code: String,
+async fn scene_with(app: &common::App, more: &[(&str, &str)]) -> common::Scene {
+    common::scene_with(app, more).await
 }
 
-async fn scene_with(app: &common::App, more: &[(&str, &str)]) -> Scene {
-    let created = common::web_client(&app.store).await;
-    let (mut browser, person) = common::signed_in_browser(app).await;
-    let pkce = common::pkce();
-    let code = common::code_for(&mut browser, &created.client.id, &pkce.challenge, more).await;
-
-    Scene {
-        client: created.client,
-        secret: created.secret.unwrap().expose().to_owned(),
-        person,
-        browser,
-        pkce,
-        code,
-    }
-}
-
-async fn scene(app: &common::App) -> Scene {
-    scene_with(app, &[]).await
+async fn scene(app: &common::App) -> common::Scene {
+    common::scene_with(app, &[]).await
 }
 
 /// The form of a correct token request for a scene.
-fn form(scene: &Scene) -> Vec<(&str, &str)> {
+fn form(scene: &common::Scene) -> Vec<(&str, &str)> {
     vec![
         ("grant_type", "authorization_code"),
         ("code", scene.code.as_str()),
@@ -91,12 +69,10 @@ fn form(scene: &Scene) -> Vec<(&str, &str)> {
 /// Sends a token request with the secret of the scene in the header.
 async fn trade(
     app: &common::App,
-    scene: &Scene,
+    scene: &common::Scene,
     fields: &[(&str, &str)],
 ) -> http::Response<axum::body::Body> {
-    let auth = common::ClientAuth::Basic(&scene.client.id, &scene.secret);
-
-    common::post_form(&app.router(), "/oauth/token", &auth, fields).await
+    common::token_request(app, scene, fields).await
 }
 
 /// Replaces or removes one field of a form. A value of `""` removes it.
@@ -146,7 +122,10 @@ async fn code_is_traded_for_an_access_token_and_an_id_token(app: common::App) {
     assert_eq!(body["scope"], "openid email");
     assert_eq!(body["access_token"].as_str().unwrap().split('.').count(), 3);
     assert_eq!(body["id_token"].as_str().unwrap().split('.').count(), 3);
-    assert!(body.get("refresh_token").is_none());
+    assert_eq!(
+        body["refresh_token"].as_str().unwrap().len(),
+        identity::secret::TOKEN_LENGTH
+    );
 }
 
 async fn access_token_follows_rfc_9068(app: common::App) {
@@ -306,7 +285,7 @@ async fn secret_in_the_form_is_accepted(app: common::App) {
 }
 
 /// Registers a public client and brings a login of it to its code.
-async fn public_scene(app: &common::App) -> Scene {
+async fn public_scene(app: &common::App) -> common::Scene {
     let draft = client::Draft::new("Phone app", client::Kind::Public)
         .redirect_uri(common::REDIRECT_URI)
         .scope("openid")
@@ -319,7 +298,7 @@ async fn public_scene(app: &common::App) -> Scene {
     let pkce = common::pkce();
     let code = common::code_for(&mut browser, &client.id, &pkce.challenge, &[]).await;
 
-    Scene {
+    common::Scene {
         client,
         secret: String::new(),
         person,

@@ -31,7 +31,7 @@ const CREATE: &str =
 type Case = (&'static str, fn(&mut common::cluster::Cluster));
 
 /// The tests, in the order they run.
-const CASES: [Case; 11] = [
+const CASES: [Case; 12] = [
     (
         "nodes_that_start_together_create_one_active_key_per_algorithm",
         nodes_that_start_together_create_one_active_key_per_algorithm,
@@ -67,6 +67,10 @@ const CASES: [Case; 11] = [
     (
         "code_redeemed_on_every_node_at_once_has_one_winner",
         code_redeemed_on_every_node_at_once_has_one_winner,
+    ),
+    (
+        "refresh_token_rotated_on_every_node_at_once_has_one_successor",
+        refresh_token_rotated_on_every_node_at_once_has_one_successor,
     ),
     (
         "link_used_on_two_nodes_at_once_sets_one_password",
@@ -695,4 +699,78 @@ fn code_redeemed_on_every_node_at_once_has_one_winner(cluster: &mut common::clus
             "round {round}: {outcomes:?}"
         );
     }
+}
+
+fn refresh_token_rotated_on_every_node_at_once_has_one_successor(
+    cluster: &mut common::cluster::Cluster,
+) {
+    let now = identity::store::now();
+    let setup = cluster.node(1);
+    let client = setup.block_on(common::web_client(setup.store())).client;
+    let person = setup.block_on(common::person(setup.store()));
+    let session = setup
+        .block_on(common::session_of(setup.store(), &person.user.id))
+        .session;
+
+    let approval = identity::grant::Approval {
+        client_id: client.id.clone(),
+        user_id: person.user.id,
+        session_id: session.id,
+        redirect_uri: common::REDIRECT_URI.to_owned(),
+        scope: "openid".to_owned(),
+        nonce: None,
+        code_challenge: common::pkce().challenge,
+    };
+
+    let issue = identity::grant::issue_code(setup.store(), setup.settings(), &approval, now);
+    let code = setup.block_on(issue).unwrap();
+    let redeem = identity::grant::redeem_code(setup.store(), code.expose(), &client.id, now);
+
+    let identity::grant::Redemption::Redeemed(granted) = setup.block_on(redeem).unwrap() else {
+        panic!("the code was not redeemed");
+    };
+
+    let first = identity::grant::issue_refresh(setup.store(), &granted, now + 3600, now);
+    let mut current = setup.block_on(first).unwrap();
+
+    // A chain of rotations, each one raced by all three nodes.
+    for round in 0..20 {
+        let presented = current.expose();
+
+        let successors: Vec<identity::secret::Token> = std::thread::scope(|scope| {
+            let racers: Vec<_> = cluster
+                .nodes
+                .iter()
+                .map(|node| {
+                    scope.spawn(move || {
+                        let rotate = identity::grant::rotate_refresh(
+                            node.store(),
+                            presented,
+                            now + 3600,
+                            now,
+                        );
+
+                        node.block_on(rotate).unwrap()
+                    })
+                })
+                .collect();
+
+            racers
+                .into_iter()
+                .filter_map(|racer| racer.join().unwrap())
+                .collect()
+        });
+
+        assert_eq!(successors.len(), 1, "round {round}");
+
+        current = successors.into_iter().next().unwrap();
+    }
+
+    // The last successor is a token any node finds, with the grant of the login.
+    let node = cluster.node(3);
+    let find = identity::grant::find_refresh(node.store(), current.expose(), &client.id);
+    let found = node.block_on(find).unwrap().unwrap();
+
+    assert_eq!(found.family_id, granted.id);
+    assert_eq!(found.rotated_at, None);
 }

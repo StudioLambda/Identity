@@ -1,4 +1,4 @@
-//! What a login grants a client, and the authorization code that carries it.
+//! What a login grants a client, and the code and the refresh tokens that carry it.
 //!
 //! After a person signs in and approves a client, the browser takes a code back to it.
 //! The client trades the code for tokens, away from the browser.
@@ -9,7 +9,15 @@
 //! - [`Grant::verifies`] checks the PKCE verifier of the token request against the
 //!   challenge of the login, and [`is_challenge`] says what a challenge looks like.
 //!
-//! The code is a secret, so only its digest is stored.
+//! A client that may refresh also gets a refresh token, which stands for the same grant
+//! for as long as the session lives:
+//!
+//! - [`issue_refresh`] makes the first token of a family, and [`rotate_refresh`] trades a
+//!   token for its successor, in one batch that only one request can win.
+//! - A token that is presented after it was used may be stolen. [`revoke_family`] then
+//!   ends every token of that login.
+//!
+//! The code and the refresh tokens are secrets, so only their digests are stored.
 
 use std::time::Duration;
 
@@ -398,4 +406,274 @@ pub async fn redeem_code(
         .into_iter()
         .next()
         .map_or(Redemption::Refused, Redemption::Reused))
+}
+
+/// A refresh token as the store holds it: the grant it stands for, and its life.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, token: &str) -> Result<(), identity::grant::Error> {
+/// let found = identity::grant::find_refresh(store, token, "wiki").await?;
+///
+/// if let Some(refresh) = found {
+///     println!("family {} until {}", refresh.family_id, refresh.expires_at);
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refresh {
+    /// The id of the grant every token of this login descends from.
+    pub family_id: String,
+
+    /// The client the token was issued to.
+    pub client_id: String,
+
+    /// The user who signed in.
+    pub user_id: String,
+
+    /// The session the login belongs to.
+    pub session_id: String,
+
+    /// The scopes of the login, separated by a space.
+    pub scope: String,
+
+    /// When the token was issued, in Unix seconds.
+    pub created_at: i64,
+
+    /// When the token stops working, in Unix seconds.
+    pub expires_at: i64,
+
+    /// When the token was used, or `None` while it can still be.
+    pub rotated_at: Option<i64>,
+}
+
+/// Reads a refresh token from a row with every column of `refresh_tokens` but the digests.
+impl From<&mut hiqlite::Row<'_>> for Refresh {
+    fn from(row: &mut hiqlite::Row<'_>) -> Self {
+        Self {
+            family_id: row.get("family_id"),
+            client_id: row.get("client_id"),
+            user_id: row.get("user_id"),
+            session_id: row.get("session_id"),
+            scope: row.get("scope"),
+            created_at: row.get("created_at"),
+            expires_at: row.get("expires_at"),
+            rotated_at: row.get("rotated_at"),
+        }
+    }
+}
+
+/// Makes the first refresh token of a family, for the grant of a code that was just
+/// redeemed. It works until `expires_at`.
+///
+/// # Errors
+///
+/// Returns [`Error::Secret`] when the system has no randomness, and [`Error::Store`] when
+/// the write fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, granted: &identity::grant::Grant)
+/// # -> Result<(), identity::grant::Error> {
+/// let now = identity::store::now();
+/// let token = identity::grant::issue_refresh(store, granted, now + 86_400, now).await?;
+///
+/// println!("{}", token.expose());
+/// # Ok(())
+/// # }
+/// ```
+pub async fn issue_refresh(
+    store: &store::Store,
+    granted: &Grant,
+    expires_at: i64,
+    now: i64,
+) -> Result<secret::Token> {
+    let token = secret::Token::generate()?;
+
+    let insert = sql!(
+        "INSERT INTO refresh_tokens
+            (token_digest, family_id, client_id, user_id, session_id, scope, created_at, expires_at)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+    );
+
+    let parameters = params!(
+        token.digest().to_hex(),
+        granted.id.clone(),
+        granted.client_id.clone(),
+        granted.user_id.clone(),
+        granted.session_id.clone(),
+        granted.scope.clone(),
+        now,
+        expires_at
+    );
+
+    store
+        .client()
+        .execute(insert, parameters)
+        .await
+        .map_err(Error::Store)?;
+
+    Ok(token)
+}
+
+/// Returns the refresh token a client presented, used or not, when it was issued to that
+/// client.
+///
+/// The local copy answers first. It can trail a token that another instance just issued,
+/// so a miss is asked again through the leader before the answer is no.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when a read fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store) -> Result<(), identity::grant::Error> {
+/// let found = identity::grant::find_refresh(store, "not a token", "wiki").await?;
+///
+/// assert_eq!(found, None);
+/// # Ok(())
+/// # }
+/// ```
+pub async fn find_refresh(
+    store: &store::Store,
+    token: &str,
+    client_id: &str,
+) -> Result<Option<Refresh>> {
+    // Every real token has this length. Anything else is not worth a read through the leader.
+    if token.len() != secret::TOKEN_LENGTH {
+        return Ok(None);
+    }
+
+    let digest = secret::Digest::of(token).to_hex();
+
+    let query = sql!(
+        "SELECT family_id, client_id, user_id, session_id, scope, created_at, expires_at, rotated_at
+        FROM refresh_tokens WHERE token_digest = ?1 AND client_id = ?2"
+    );
+
+    let local: Option<Refresh> = store
+        .client()
+        .query_map_optional(query, params!(digest.clone(), client_id.to_owned()))
+        .await
+        .map_err(Error::Store)?;
+
+    if local.is_some() {
+        return Ok(local);
+    }
+
+    let query = sql!(
+        "SELECT family_id, client_id, user_id, session_id, scope, created_at, expires_at, rotated_at
+        FROM refresh_tokens WHERE token_digest = ?1 AND client_id = ?2"
+    );
+
+    let policy = hiqlite::ReadPolicy::ReadIndex;
+    let read: Vec<Refresh> = store
+        .client()
+        .query_consistent_map(query, params!(digest, client_id.to_owned()), policy)
+        .await
+        .map_err(Error::Store)?;
+
+    Ok(read.into_iter().next())
+}
+
+/// Trades a refresh token for its successor, which works until `expires_at`. Returns the
+/// successor, or `None` when this request did not win: the token was used already, has
+/// expired, or is gone.
+///
+/// It is one batch in the Raft log. The first statement marks the token rotated, if it
+/// is not yet, and writes the digest of the successor into the mark. The second inserts
+/// the successor only if the mark carries that digest, so only if the mark is ours. The
+/// third counts the trade as a use of the session, which keeps a person signed in while
+/// their app is in use. Of any number of requests with one token, on any instances,
+/// exactly one gets a successor.
+///
+/// # Errors
+///
+/// Returns [`Error::Secret`] when the system has no randomness, and [`Error::Store`] when
+/// the write fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, presented: &str) -> Result<(), identity::grant::Error> {
+/// let now = identity::store::now();
+/// let successor = identity::grant::rotate_refresh(store, presented, now + 86_400, now).await?;
+///
+/// if successor.is_none() {
+///     println!("the token was used before: end its family");
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub async fn rotate_refresh(
+    store: &store::Store,
+    presented: &str,
+    expires_at: i64,
+    now: i64,
+) -> Result<Option<secret::Token>> {
+    let successor = secret::Token::generate()?;
+    let old = secret::Digest::of(presented).to_hex();
+    let new = successor.digest().to_hex();
+
+    let mark = sql!(
+        "UPDATE refresh_tokens SET rotated_at = ?1, successor = ?2
+        WHERE token_digest = ?3 AND rotated_at IS NULL AND expires_at > ?1"
+    );
+
+    let insert = sql!(
+        "INSERT INTO refresh_tokens
+            (token_digest, family_id, client_id, user_id, session_id, scope, created_at, expires_at)
+        SELECT ?1, family_id, client_id, user_id, session_id, scope, ?2, ?3
+        FROM refresh_tokens WHERE token_digest = ?4 AND successor = ?1"
+    );
+
+    let touch = sql!(
+        "UPDATE sessions SET last_seen_at = ?1
+        WHERE id = (SELECT session_id FROM refresh_tokens WHERE token_digest = ?2)"
+    );
+
+    let batch = vec![
+        (mark, params!(now, new.clone(), old.clone())),
+        (insert, params!(new.clone(), now, expires_at, old)),
+        (touch, params!(now, new)),
+    ];
+
+    let outcomes = store.client().txn(batch).await.map_err(Error::Store)?;
+    let inserted = outcomes
+        .into_iter()
+        .nth(1)
+        .transpose()
+        .map_err(Error::Store)?;
+
+    Ok((inserted == Some(1)).then_some(successor))
+}
+
+/// Ends every refresh token of one login, and returns how many there were.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the write fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, family_id: &str) -> Result<(), identity::grant::Error> {
+/// let ended = identity::grant::revoke_family(store, family_id).await?;
+/// # let _ = ended;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn revoke_family(store: &store::Store, family_id: &str) -> Result<usize> {
+    let delete = sql!("DELETE FROM refresh_tokens WHERE family_id = ?1");
+    let deleted = store
+        .client()
+        .execute(delete, params!(family_id.to_owned()))
+        .await;
+
+    deleted.map_err(Error::Store)
 }
