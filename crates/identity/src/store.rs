@@ -36,6 +36,9 @@ use crate::config;
 /// How often a node checks whether its local copy has caught up with the migrations.
 const LOCAL_SCHEMA_POLL: std::time::Duration = std::time::Duration::from_millis(5);
 
+/// The file in the data directory where a single node records its two loopback ports.
+const PORTS_FILE: &str = "store-ports";
+
 /// The loopback interface, where a single node keeps its two store ports out of reach.
 const LOOPBACK: &str = "127.0.0.1";
 
@@ -76,7 +79,7 @@ pub enum Error {
     #[error(transparent)]
     DataDir(#[from] DataDirError),
 
-    /// A single node could not reserve a loopback port for the store.
+    /// A single node could not reserve or record a loopback port for the store.
     #[error("reserving a local port for the store")]
     Port(#[source] std::io::Error),
 
@@ -281,8 +284,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Migrate`] when a migration fails or the embedded files are malformed,
-    /// and [`Error::Query`] when the schema version cannot be read back.
+    /// Returns [`Error::Migrate`] when a migration fails or the embedded files are malformed.
     ///
     /// # Examples
     ///
@@ -299,10 +301,8 @@ impl Store {
 
         migrated.map_err(Error::Migrate)?;
 
-        let applied = self.applied_schema().await?;
         let known = known_schema();
-
-        self.wait_for_local_schema(applied).await;
+        let applied = self.local_schema(known).await;
 
         // A second call finds the value already set, and the first one stands.
         let _ = self.schema.set(Schema { applied, known });
@@ -310,34 +310,15 @@ impl Store {
         Ok(())
     }
 
-    /// Reads the highest applied migration id from the leader.
+    /// Waits until the local copy has applied the migrations up to `known`, and returns the
+    /// highest migration id it then holds.
     ///
-    /// The read is consistent because a follower learns that the migrations are committed
-    /// before its own copy has applied them, so a local read could find no table at all.
-    async fn applied_schema(&self) -> Result<u32> {
-        let query = sql!("SELECT max(id) AS applied FROM _migrations");
-        let policy = hiqlite::ReadPolicy::ReadIndex;
-        let mut rows = self
-            .client
-            .query_consistent(query, params!(), policy)
-            .await?;
-
-        let Some(row) = rows.first_mut() else {
-            return Ok(0);
-        };
-
-        let applied: Option<i64> = row.try_get("applied")?;
-
-        Ok(applied
-            .and_then(|applied| u32::try_from(applied).ok())
-            .unwrap_or(0))
-    }
-
-    /// Waits until the local copy has applied the migrations up to `applied`.
-    ///
-    /// Until then a local read would not find the newest tables, so the instance must not
-    /// turn ready. The wait ends within milliseconds of the leader's commit.
-    async fn wait_for_local_schema(&self, applied: u32) {
+    /// A follower learns that the migrations are committed before its own copy has applied
+    /// them, so its first local reads may find fewer, or no table at all. Until that passes a
+    /// request would not find the newest tables, so the instance must not turn ready. The
+    /// wait ends within milliseconds of the commit. A result above `known` means the store
+    /// was migrated by a newer release.
+    async fn local_schema(&self, known: u32) -> u32 {
         let query = sql!("SELECT max(id) AS applied FROM _migrations");
 
         loop {
@@ -347,8 +328,10 @@ impl Store {
                 .await;
 
             // An error here is the table that is not replicated yet, which is what we wait for.
-            if local.is_ok_and(|row| row.applied.unwrap_or(0) >= applied) {
-                return;
+            let applied = local.ok().and_then(|row| row.applied).unwrap_or(0);
+
+            if applied >= known {
+                return applied;
             }
 
             tokio::time::sleep(LOCAL_SCHEMA_POLL).await;
@@ -495,10 +478,12 @@ fn member_node(settings: &config::Settings, cluster: &config::Cluster) -> hiqlit
 /// Hiqlite always opens its two ports, so a single node binds them to loopback, on ports
 /// the system picks, and guards them with secrets that live only as long as the process.
 fn single_node(settings: &config::Settings) -> Result<hiqlite::NodeConfig> {
+    let ports = LocalPorts::load(&settings.data_dir)?;
+
     let node = hiqlite::Node {
         id: 1,
-        addr_raft: format!("{LOOPBACK}:{}", free_port()?),
-        addr_api: format!("{LOOPBACK}:{}", free_port()?),
+        addr_raft: format!("{LOOPBACK}:{}", ports.raft),
+        addr_api: format!("{LOOPBACK}:{}", ports.api),
     };
 
     Ok(hiqlite::NodeConfig {
@@ -510,6 +495,64 @@ fn single_node(settings: &config::Settings) -> Result<hiqlite::NodeConfig> {
         secret_api: random_secret()?,
         ..base_node(settings)
     })
+}
+
+/// The two loopback ports of a single node.
+///
+/// The Raft log records the address of every member, the only one included. A node that came
+/// back on other ports would look for its leader at the old address, so the ports are picked
+/// once and kept in [`PORTS_FILE`] next to the data.
+struct LocalPorts {
+    /// The port of the Raft protocol.
+    raft: u16,
+
+    /// The port of the store API.
+    api: u16,
+}
+
+/// Provides the ports of a single node, kept between starts.
+impl LocalPorts {
+    /// Returns the ports recorded in `data_dir`, or picks two free ones and records them.
+    ///
+    /// Recorded ports that another process has taken since are replaced the same way.
+    fn load(data_dir: &std::path::Path) -> Result<Self> {
+        let path = data_dir.join(PORTS_FILE);
+        let recorded = std::fs::read_to_string(&path).ok();
+        let kept = recorded
+            .as_deref()
+            .and_then(Self::parse)
+            .filter(Self::is_free);
+
+        if let Some(ports) = kept {
+            return Ok(ports);
+        }
+
+        let ports = Self {
+            raft: free_port()?,
+            api: free_port()?,
+        };
+        let line = format!("{} {}\n", ports.raft, ports.api);
+
+        std::fs::write(&path, line).map_err(Error::Port)?;
+
+        Ok(ports)
+    }
+
+    /// Parses the two port numbers of a [`PORTS_FILE`].
+    fn parse(text: &str) -> Option<Self> {
+        let (raft, api) = text.trim().split_once(' ')?;
+        let raft = raft.parse().ok()?;
+        let api = api.parse().ok()?;
+
+        Some(Self { raft, api })
+    }
+
+    /// Returns whether both ports can be bound right now.
+    fn is_free(&self) -> bool {
+        [self.raft, self.api]
+            .into_iter()
+            .all(|port| std::net::TcpListener::bind((LOOPBACK, port)).is_ok())
+    }
 }
 
 /// Asks the system for a loopback port that is free right now.
