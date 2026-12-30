@@ -13,6 +13,7 @@ use std::time::Instant;
 use axum::body::Body;
 use axum::http;
 use identity::config;
+use identity::key;
 use identity::server;
 use identity::store;
 use tower::ServiceExt;
@@ -40,6 +41,9 @@ pub fn settings(data_dir: impl Into<std::path::PathBuf>) -> config::Builder {
 pub struct App {
     /// The migrated single-node store of this test target.
     pub store: store::Store,
+
+    /// The signing keys of that store, read once after the first ones were created.
+    pub keys: key::Cache,
 }
 
 impl App {
@@ -55,7 +59,12 @@ impl App {
     ) -> axum::Router {
         let settings = adjust(settings("unused")).build().unwrap();
 
-        server::router(server::State::new(settings, self.store.clone()))
+        server::router(self.state(settings))
+    }
+
+    /// Builds the state of a server over the shared store and its keys.
+    pub fn state(&self, settings: config::Settings) -> server::State {
+        server::State::new(settings, self.store.clone()).with_keys(self.keys.clone())
     }
 }
 
@@ -81,8 +90,10 @@ pub fn run(cases: Vec<Case>) -> std::process::ExitCode {
         .unwrap();
     let directory = TempDir::new();
     let store = runtime.block_on(open_store(directory.path()));
+    let keys = runtime.block_on(load_keys(&store));
     let app = App {
         store: store.clone(),
+        keys,
     };
 
     let trials = cases.into_iter().map(|case| {
@@ -121,6 +132,17 @@ macro_rules! harness {
             }),*])
         }
     };
+}
+
+/// Creates the first signing keys of `store` and returns a cache that holds them.
+pub async fn load_keys(store: &store::Store) -> key::Cache {
+    let master_key = config::MasterKey::new([7; 32]);
+    let keys = key::Cache::new();
+
+    key::ensure(store, &master_key).await.unwrap();
+    keys.refresh(store, &master_key).await.unwrap();
+
+    keys
 }
 
 /// Opens a migrated single-node store in `data_dir`.

@@ -9,8 +9,16 @@
 //! instances may try at once: each insert carries its own condition, so one wins and the
 //! others change nothing. [`load`] reads every key into [`Signing`] values ready to sign
 //! and verify.
+//!
+//! Requests never read the table. Each instance keeps a [`Cache`], the one cache Identity
+//! has: any instance can rebuild it from the store, and a copy that is a minute old is
+//! safe, because a key is published before it signs and long after it stops.
 
 use std::fmt;
+use std::sync::Arc;
+use std::sync::PoisonError;
+use std::sync::RwLock;
+use std::time::Duration;
 
 use hiqlite::macros::params;
 use hiqlite::macros::sql;
@@ -293,6 +301,32 @@ impl Pair {
     /// ```
     pub fn algorithm(&self) -> Algorithm {
         self.algorithm
+    }
+
+    /// Returns the private key sealed with `master_key` for the row of this pair, which is
+    /// the only form in which it leaves the pair.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Secret`] when sealing fails.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    /// use identity::key;
+    ///
+    /// let master_key = config::MasterKey::new([7; 32]);
+    /// let pair = key::Pair::generate(key::Algorithm::Es256)?;
+    /// let sealed = pair.seal(&master_key)?;
+    ///
+    /// assert!(sealed.len() > 100);
+    /// # Ok::<(), key::Error>(())
+    /// ```
+    pub fn seal(&self, master_key: &config::MasterKey) -> Result<Vec<u8>> {
+        let sealed = secret::seal(master_key, &seal_context(&self.id), &self.private_der)?;
+
+        Ok(sealed)
     }
 
     /// Returns the public key as the JWK that JWKS publishes.
@@ -618,7 +652,7 @@ async fn ensure_one(
         WHERE NOT EXISTS (SELECT 1 FROM signing_keys WHERE algorithm = $2)"
     );
 
-    let sealed = secret::seal(master_key, &seal_context(&pair.id), &pair.private_der)?;
+    let sealed = pair.seal(master_key)?;
     let parameters = params!(
         pair.id.clone(),
         algorithm.as_str(),
@@ -675,4 +709,241 @@ pub async fn load(store: &store::Store, master_key: &config::MasterKey) -> Resul
         .map_err(Error::Store)?;
 
     rows.into_iter().map(|row| row.open(master_key)).collect()
+}
+
+/// The signing keys as one instance last read them, and the JWKS document made from them.
+///
+/// # Examples
+///
+/// ```
+/// use identity::key;
+///
+/// let snapshot = key::Cache::new().snapshot();
+///
+/// assert!(snapshot.keys().is_empty());
+/// assert_eq!(snapshot.jwks(), r#"{"keys":[]}"#);
+/// assert!(!snapshot.is_complete());
+/// ```
+#[derive(Debug)]
+pub struct Snapshot {
+    /// Every key of the table, oldest first.
+    keys: Vec<Signing>,
+
+    /// The JWKS document, serialized once so that a request only copies it.
+    jwks: String,
+}
+
+/// Provides the lookups that signing, verifying and publishing need.
+impl Snapshot {
+    /// Builds a snapshot, and its JWKS document, from loaded keys.
+    fn new(keys: Vec<Signing>) -> Self {
+        let published: Vec<&serde_json::Value> = keys.iter().map(|key| &key.public_jwk).collect();
+        let jwks = serde_json::json!({ "keys": published }).to_string();
+
+        Self { keys, jwks }
+    }
+
+    /// Returns every key, in any state, oldest first.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert!(identity::key::Cache::new().snapshot().keys().is_empty());
+    /// ```
+    pub fn keys(&self) -> &[Signing] {
+        &self.keys
+    }
+
+    /// Returns the JWKS document: the public part of every key, whatever its state.
+    ///
+    /// A `next` key is in it so that clients learn it before it signs, and a `retired` one
+    /// so that the tokens it signed still verify.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert_eq!(identity::key::Cache::new().snapshot().jwks(), r#"{"keys":[]}"#);
+    /// ```
+    pub fn jwks(&self) -> &str {
+        &self.jwks
+    }
+
+    /// Returns the key that signs new tokens for `algorithm`, if the store has one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::key;
+    ///
+    /// assert!(key::Cache::new().snapshot().active(key::Algorithm::Es256).is_none());
+    /// ```
+    pub fn active(&self, algorithm: Algorithm) -> Option<&Signing> {
+        let wanted = |key: &&Signing| key.algorithm == algorithm && key.state == State::Active;
+
+        self.keys.iter().find(wanted)
+    }
+
+    /// Returns the key with this id, in any state, to verify a token that names it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert!(identity::key::Cache::new().snapshot().find("unknown").is_none());
+    /// ```
+    pub fn find(&self, id: &str) -> Option<&Signing> {
+        self.keys.iter().find(|key| key.id == id)
+    }
+
+    /// Tells whether every algorithm has a key to sign with, which an instance needs
+    /// before it is ready.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert!(!identity::key::Cache::new().snapshot().is_complete());
+    /// ```
+    pub fn is_complete(&self) -> bool {
+        Algorithm::ALL
+            .into_iter()
+            .all(|algorithm| self.active(algorithm).is_some())
+    }
+}
+
+/// The signing keys of one instance, in memory.
+///
+/// A clone shares the same keys. The cache starts empty, [`Cache::refresh`] fills it from
+/// the store, and [`Cache::keep_fresh`] repeats that for as long as the instance runs.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, master_key: &identity::config::MasterKey)
+/// # -> Result<(), identity::key::Error> {
+/// use identity::key;
+///
+/// let cache = key::Cache::new();
+///
+/// cache.refresh(store, master_key).await?;
+///
+/// let snapshot = cache.snapshot();
+/// let signing = snapshot.active(key::Algorithm::Es256);
+/// # let _ = signing;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+pub struct Cache {
+    /// The current snapshot. The lock is held only to copy or to replace the pointer.
+    current: Arc<RwLock<Arc<Snapshot>>>,
+}
+
+/// Provides the empty cache, which is the only way to start one.
+impl Default for Cache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Provides reading the cache and filling it from the store.
+impl Cache {
+    /// Creates an empty cache.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let cache = identity::key::Cache::new();
+    ///
+    /// assert!(cache.snapshot().keys().is_empty());
+    /// ```
+    pub fn new() -> Self {
+        let empty = Arc::new(Snapshot::new(Vec::new()));
+
+        Self {
+            current: Arc::new(RwLock::new(empty)),
+        }
+    }
+
+    /// Returns the keys as they were last read. A request takes one snapshot and uses it
+    /// to the end, so a refresh in the middle changes nothing for it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let cache = identity::key::Cache::new();
+    /// let snapshot = cache.snapshot();
+    ///
+    /// assert!(snapshot.find("unknown").is_none());
+    /// ```
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        // A writer that panicked left a whole snapshot behind: it only swaps a pointer.
+        let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
+
+        current.clone()
+    }
+
+    /// Reads the keys from the store and replaces the snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`load`] returns. The cache then keeps its previous snapshot.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run(store: &identity::store::Store, master_key: &identity::config::MasterKey)
+    /// # -> Result<(), identity::key::Error> {
+    /// let cache = identity::key::Cache::new();
+    ///
+    /// cache.refresh(store, master_key).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn refresh(
+        &self,
+        store: &store::Store,
+        master_key: &config::MasterKey,
+    ) -> Result<()> {
+        let keys = load(store, master_key).await?;
+        let snapshot = Arc::new(Snapshot::new(keys));
+        let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);
+
+        *current = snapshot;
+
+        Ok(())
+    }
+
+    /// Refreshes the cache every `interval`, forever. The instance runs it as a task and
+    /// aborts it at shutdown.
+    ///
+    /// A refresh that fails is logged and the cache keeps what it had: an instance that
+    /// cannot read its store for a moment still verifies and signs with the keys it knows.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run(store: identity::store::Store, master_key: identity::config::MasterKey) {
+    /// use std::time::Duration;
+    ///
+    /// let cache = identity::key::Cache::new();
+    /// let refreshing = cache.clone();
+    ///
+    /// tokio::spawn(async move {
+    ///     refreshing.keep_fresh(&store, &master_key, Duration::from_secs(60)).await;
+    /// });
+    /// # }
+    /// ```
+    pub async fn keep_fresh(
+        &self,
+        store: &store::Store,
+        master_key: &config::MasterKey,
+        interval: Duration,
+    ) {
+        loop {
+            tokio::time::sleep(interval).await;
+
+            if let Err(error) = self.refresh(store, master_key).await {
+                tracing::warn!(error = %error, "reading the signing keys failed, keeping the ones in memory");
+            }
+        }
+    }
 }
