@@ -250,9 +250,9 @@ pub struct IdClaims {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 
-    /// The name the user signs in with, with the `profile` scope.
+    /// When the user was last changed, in Unix seconds, with the `profile` scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preferred_username: Option<String>,
+    pub updated_at: Option<i64>,
 
     /// The email address of the user, with the `email` scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]

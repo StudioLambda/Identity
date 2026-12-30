@@ -36,6 +36,7 @@ use crate::session;
 use crate::store;
 use crate::token;
 use crate::user;
+use crate::userinfo;
 
 /// What a successful token request is answered with (RFC 6749, section 5.1).
 #[derive(Debug, serde::Serialize)]
@@ -296,7 +297,9 @@ async fn authorization_code(
     }
 
     let login = Login::load(state, &granted.session_id, now).await?;
-    let mut tokens = login.tokens(state, client, &granted.scope, granted.nonce.clone(), now)?;
+    let mut tokens = login
+        .tokens(state, client, &granted.scope, granted.nonce.clone(), now)
+        .await?;
 
     if client.allows_grant(client::Grant::RefreshToken) {
         let expires_at = login.refresh_expiry(state, now);
@@ -386,7 +389,7 @@ async fn refresh_token(
         return Err(refused());
     };
 
-    let mut tokens = login.tokens(state, client, &scope, None, now)?;
+    let mut tokens = login.tokens(state, client, &scope, None, now).await?;
 
     tokens.refresh_token = Some(successor.expose().to_owned());
 
@@ -434,8 +437,9 @@ impl Login {
     }
 
     /// Signs an access token and an ID token for this login, with the algorithm the
-    /// client is registered for.
-    fn tokens(
+    /// client is registered for. The ID token says about the user what the scopes
+    /// release, as `UserInfo` does.
+    async fn tokens(
         &self,
         state: &server::State,
         client: &client::Client,
@@ -451,10 +455,12 @@ impl Login {
         };
         let mut tokens = access_token(state, client, &subject, scope, now)?;
         let lifetime = i64::try_from(tokens.expires_in).unwrap_or(i64::MAX);
+        let released = userinfo::Claims::of(state.store(), &self.user, scope).await;
+        let about = released.map_err(|error| Failure::fault(&error))?;
 
         let id = token::IdClaims {
             iss: settings.issuer.clone(),
-            sub: self.user.id.clone(),
+            sub: about.sub,
             aud: client.id.clone(),
             iat: now,
             exp: now.saturating_add(lifetime),
@@ -463,7 +469,11 @@ impl Login {
             amr: self.session.amr.clone(),
             sid: Some(self.session.id.clone()),
             at_hash: Some(token::access_token_hash(&tokens.access_token)),
-            ..token::IdClaims::default()
+            name: about.name,
+            updated_at: about.updated_at,
+            email: about.email,
+            email_verified: about.email_verified,
+            groups: about.groups,
         };
 
         let id_token = token::sign_id(&keys, client.signing_algorithm, &id)

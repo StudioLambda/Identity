@@ -294,7 +294,7 @@ pub fn metadata(issuer: &str) -> serde_json::Value {
         "authorization_response_iss_parameter_supported": true,
         "claims_supported": [
             "sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "amr", "sid",
-            "name", "preferred_username", "email", "email_verified", "groups",
+            "name", "updated_at", "email", "email_verified", "groups",
         ],
     })
 }
