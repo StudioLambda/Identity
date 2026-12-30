@@ -50,6 +50,10 @@ pub const REQUEST_BODY_LIMIT: &str = "IDENTITY_REQUEST_BODY_LIMIT";
 /// The variable that holds the longest a request may take, in seconds.
 pub const REQUEST_TIMEOUT: &str = "IDENTITY_REQUEST_TIMEOUT";
 
+/// The variable that holds how long a signing key signs before a new one replaces it, in
+/// seconds.
+pub const KEY_ROTATION_INTERVAL: &str = "IDENTITY_KEY_ROTATION_INTERVAL";
+
 /// The variable that holds the id of this node in the cluster.
 pub const NODE_ID: &str = "IDENTITY_NODE_ID";
 
@@ -99,6 +103,18 @@ pub const DEFAULT_REQUEST_BODY_LIMIT: usize = 64 * 1024;
 /// The delays of a key rotation are built on it: a new key is published by every instance
 /// within this time.
 pub const DEFAULT_KEY_REFRESH_INTERVAL: Duration = Duration::from_mins(1);
+
+/// How long a signing key signs when [`KEY_ROTATION_INTERVAL`] is not set: 90 days.
+pub const DEFAULT_KEY_ROTATION_INTERVAL: Duration = Duration::from_hours(90 * 24);
+
+/// How long a new signing key is published before it signs, unless the builder says
+/// otherwise: ten minutes. It covers the five minutes a client may cache JWKS, the minute
+/// an instance may take to read the key, and a margin.
+pub const DEFAULT_KEY_PROMOTION_DELAY: Duration = Duration::from_mins(10);
+
+/// How long a signing key stays published after it stopped signing, unless the builder
+/// says otherwise: one hour, far beyond the life of the last token it signed.
+pub const DEFAULT_KEY_RETIREMENT_DELAY: Duration = Duration::from_hours(1);
 
 /// The longest a request may take when [`REQUEST_TIMEOUT`] is not set.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -714,6 +730,18 @@ pub struct Settings {
     /// reads it signs and publishes from memory.
     pub key_refresh_interval: Duration,
 
+    /// How long a signing key signs before a rotation prepares its successor.
+    pub key_rotation_interval: Duration,
+
+    /// How long a new signing key is published before it starts to sign. It must cover
+    /// the time a client caches JWKS plus [`Settings::key_refresh_interval`].
+    pub key_promotion_delay: Duration,
+
+    /// How long a signing key stays published after it stopped signing. It must cover the
+    /// longest life of a token plus [`Settings::key_refresh_interval`], because an
+    /// instance may sign with the old key until its next refresh.
+    pub key_retirement_delay: Duration,
+
     /// The cluster this instance belongs to, or `None` for a single node.
     pub cluster: Option<Cluster>,
 }
@@ -752,6 +780,9 @@ impl Settings {
             request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             key_refresh_interval: DEFAULT_KEY_REFRESH_INTERVAL,
+            key_rotation_interval: DEFAULT_KEY_ROTATION_INTERVAL,
+            key_promotion_delay: DEFAULT_KEY_PROMOTION_DELAY,
+            key_retirement_delay: DEFAULT_KEY_RETIREMENT_DELAY,
             cluster: None,
         }
     }
@@ -843,6 +874,10 @@ impl Settings {
 
         if let Some(timeout) = variables.seconds(REQUEST_TIMEOUT)? {
             builder = builder.request_timeout(timeout);
+        }
+
+        if let Some(interval) = variables.seconds(KEY_ROTATION_INTERVAL)? {
+            builder = builder.key_rotation_interval(interval);
         }
 
         for network in variables.list(TRUSTED_PROXIES) {
@@ -1009,6 +1044,15 @@ pub struct Builder {
 
     /// See [`Settings::key_refresh_interval`].
     key_refresh_interval: Duration,
+
+    /// See [`Settings::key_rotation_interval`].
+    key_rotation_interval: Duration,
+
+    /// See [`Settings::key_promotion_delay`].
+    key_promotion_delay: Duration,
+
+    /// See [`Settings::key_retirement_delay`].
+    key_retirement_delay: Duration,
 
     /// See [`Settings::cluster`].
     cluster: Option<Cluster>,
@@ -1219,6 +1263,71 @@ impl Builder {
         self
     }
 
+    /// Sets how long a signing key signs before its successor is prepared. The default is
+    /// [`DEFAULT_KEY_ROTATION_INTERVAL`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use identity::config;
+    ///
+    /// let builder = config::Settings::builder("data", "https://id.example.com")
+    ///     .key_rotation_interval(Duration::from_hours(30 * 24));
+    /// # let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn key_rotation_interval(mut self, interval: Duration) -> Self {
+        self.key_rotation_interval = interval;
+
+        self
+    }
+
+    /// Sets how long a new signing key is published before it signs. The default is
+    /// [`DEFAULT_KEY_PROMOTION_DELAY`], and the environment has no variable for it: a
+    /// shorter delay lets a token reach a client that has not seen its key.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use identity::config;
+    ///
+    /// let builder = config::Settings::builder("data", "https://id.example.com")
+    ///     .key_promotion_delay(Duration::from_mins(20));
+    /// # let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn key_promotion_delay(mut self, delay: Duration) -> Self {
+        self.key_promotion_delay = delay;
+
+        self
+    }
+
+    /// Sets how long a signing key stays published after it stopped signing. The default
+    /// is [`DEFAULT_KEY_RETIREMENT_DELAY`], and the environment has no variable for it: a
+    /// shorter delay makes valid tokens fail to verify.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use identity::config;
+    ///
+    /// let builder = config::Settings::builder("data", "https://id.example.com")
+    ///     .key_retirement_delay(Duration::from_hours(2));
+    /// # let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn key_retirement_delay(mut self, delay: Duration) -> Self {
+        self.key_retirement_delay = delay;
+
+        self
+    }
+
     /// Makes the instance a member of `cluster`. Without this call it is a single node.
     ///
     /// # Examples
@@ -1295,6 +1404,9 @@ impl Builder {
             request_body_limit: self.request_body_limit,
             request_timeout: self.request_timeout,
             key_refresh_interval: self.key_refresh_interval,
+            key_rotation_interval: self.key_rotation_interval,
+            key_promotion_delay: self.key_promotion_delay,
+            key_retirement_delay: self.key_retirement_delay,
             cluster: self.cluster,
         })
     }

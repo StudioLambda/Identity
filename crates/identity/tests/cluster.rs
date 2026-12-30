@@ -31,10 +31,18 @@ const CREATE: &str =
 type Case = (&'static str, fn(&mut common::cluster::Cluster));
 
 /// The tests, in the order they run.
-const CASES: [Case; 5] = [
+const CASES: [Case; 7] = [
     (
         "nodes_that_start_together_create_one_active_key_per_algorithm",
         nodes_that_start_together_create_one_active_key_per_algorithm,
+    ),
+    (
+        "token_signed_at_any_point_of_a_rotation_verifies_on_every_node",
+        token_signed_at_any_point_of_a_rotation_verifies_on_every_node,
+    ),
+    (
+        "promotions_started_on_two_nodes_leave_one_active_key",
+        promotions_started_on_two_nodes_leave_one_active_key,
     ),
     (
         "row_written_through_one_node_is_read_through_the_others",
@@ -243,4 +251,184 @@ fn active_keys(
             (key.id, key.algorithm)
         })
         .collect()
+}
+
+/// The key caches of the three nodes, each refreshed only when the test says so, as a
+/// running instance refreshes on its own clock.
+struct Caches([identity::key::Cache; 3]);
+
+impl Caches {
+    /// Creates three caches and fills them.
+    fn new(cluster: &mut common::cluster::Cluster) -> Self {
+        let caches = Self(std::array::from_fn(|_| identity::key::Cache::new()));
+
+        caches.refresh(cluster, &[1, 2, 3]);
+
+        caches
+    }
+
+    /// Makes the caches of `nodes` read the table again, once it holds what node 1 holds.
+    fn refresh(&self, cluster: &mut common::cluster::Cluster, nodes: &[usize]) {
+        let expected = table(cluster.node(1));
+
+        for &id in nodes {
+            let node = cluster.node(id);
+
+            common::poll("the keys to replicate", REPLICATION_DEADLINE, || {
+                (table(node) == expected).then_some(())
+            });
+
+            let master_key = &node.settings().master_key;
+
+            node.block_on(self.0[id - 1].refresh(node.store(), master_key))
+                .unwrap();
+        }
+    }
+
+    /// Signs a token on every node with the key it believes active, and verifies each
+    /// token with the keys every node publishes.
+    fn assert_every_token_verifies_everywhere(&self, moment: &str) {
+        for (signer, cache) in self.0.iter().enumerate() {
+            let snapshot = cache.snapshot();
+            let key = snapshot.active(identity::key::Algorithm::Es256).unwrap();
+            let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
+
+            header.kid = Some(key.id.clone());
+
+            let claims = serde_json::json!({ "sub": "someone", "exp": 4_000_000_000_u64 });
+            let token = jsonwebtoken::encode(&header, &claims, &key.encoding).unwrap();
+
+            for (verifier, cache) in self.0.iter().enumerate() {
+                let published = cache.snapshot();
+                let found = published.find(&key.id).unwrap_or_else(|| {
+                    panic!(
+                        "{moment}: node {} does not publish the key node {} signs with",
+                        verifier + 1,
+                        signer + 1
+                    )
+                });
+
+                let validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::ES256);
+                let verified =
+                    jsonwebtoken::decode::<serde_json::Value>(&token, &found.decoding, &validation);
+
+                assert!(verified.is_ok(), "{moment}: {verified:?}");
+            }
+        }
+    }
+}
+
+/// Returns the id and the state of every key in the local copy of `node`.
+fn table(node: &common::cluster::Node) -> Vec<(String, identity::key::State)> {
+    let master_key = &node.settings().master_key;
+    let keys = node
+        .block_on(identity::key::load(node.store(), master_key))
+        .unwrap();
+
+    keys.into_iter().map(|key| (key.id, key.state)).collect()
+}
+
+/// Performs what is due on `node` at `now` and returns the steps.
+fn rotate(node: &common::cluster::Node, now: i64) -> Vec<identity::key::Step> {
+    node.block_on(identity::key::rotate(node.store(), node.settings(), now))
+        .unwrap()
+}
+
+/// Returns a time at which every key of the cluster is old enough to be rotated.
+///
+/// An earlier test may have rotated at a time of its own, far from the clock, so the
+/// time is counted from the newest key in the table.
+fn rotation_time(cluster: &mut common::cluster::Cluster) -> i64 {
+    let node = cluster.node(1);
+    let master_key = &node.settings().master_key;
+
+    node.block_on(identity::key::ensure(node.store(), master_key))
+        .unwrap();
+
+    let keys = node
+        .block_on(identity::key::load(node.store(), master_key))
+        .unwrap();
+    let newest = keys
+        .iter()
+        .filter_map(|key| key.activated_at)
+        .max()
+        .unwrap();
+
+    newest + 91 * 24 * 60 * 60
+}
+
+fn token_signed_at_any_point_of_a_rotation_verifies_on_every_node(
+    cluster: &mut common::cluster::Cluster,
+) {
+    let start = rotation_time(cluster);
+    let caches = Caches::new(cluster);
+
+    caches.assert_every_token_verifies_everywhere("before the rotation");
+
+    // Step 1 on node 1: the successors are published. No cache has seen them yet.
+    assert_eq!(rotate(cluster.node(1), start).len(), 2);
+    caches.assert_every_token_verifies_everywhere("after the preparation, before any refresh");
+
+    // The promotion delay is longer than a refresh: every instance has read the new keys.
+    caches.refresh(cluster, &[1, 2, 3]);
+    caches.assert_every_token_verifies_everywhere("after the preparation");
+
+    // Step 2 on node 2. Only node 2 has refreshed: it signs with the new key, the others
+    // with the old one, and both are published everywhere.
+    assert_eq!(rotate(cluster.node(2), start + 10 * 60).len(), 2);
+    caches.refresh(cluster, &[2]);
+    caches.assert_every_token_verifies_everywhere("after the promotion, one node refreshed");
+
+    caches.refresh(cluster, &[1, 3]);
+    caches.assert_every_token_verifies_everywhere("after the promotion");
+
+    // Step 3 on node 3, once the last token of the old keys has expired.
+    assert_eq!(rotate(cluster.node(3), start + 10 * 60 + 60 * 60).len(), 2);
+    caches.refresh(cluster, &[1, 2, 3]);
+    caches.assert_every_token_verifies_everywhere("after the drop");
+
+    assert_eq!(table(cluster.node(1)).len(), 2);
+}
+
+fn promotions_started_on_two_nodes_leave_one_active_key(cluster: &mut common::cluster::Cluster) {
+    let start = rotation_time(cluster);
+
+    assert_eq!(rotate(cluster.node(1), start).len(), 2);
+
+    let expected = table(cluster.node(1));
+
+    for id in 2..=3 {
+        let node = cluster.node(id);
+
+        common::poll("the new keys to replicate", REPLICATION_DEADLINE, || {
+            (table(node) == expected).then_some(())
+        });
+    }
+
+    let promoted = std::thread::scope(|scope| {
+        let racers: Vec<_> = cluster.nodes[1..]
+            .iter()
+            .map(|node| scope.spawn(move || rotate(node, start + 10 * 60)))
+            .collect();
+
+        racers
+            .into_iter()
+            .flat_map(|racer| racer.join().unwrap())
+            .count()
+    });
+
+    // Two algorithms, one winner each: the node that lost reports nothing.
+    assert_eq!(promoted, 2);
+
+    let states: Vec<identity::key::State> = table(cluster.node(2))
+        .into_iter()
+        .map(|(_, state)| state)
+        .collect();
+    let count = |wanted| states.iter().filter(|&&state| state == wanted).count();
+
+    assert_eq!(count(identity::key::State::Active), 2);
+    assert_eq!(count(identity::key::State::Next), 0);
+
+    // Leave the table as the other tests expect it: only active keys.
+    rotate(cluster.node(1), start + 10 * 60 + 60 * 60);
 }
