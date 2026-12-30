@@ -637,7 +637,7 @@ async fn ensure_one(
     master_key: &config::MasterKey,
     algorithm: Algorithm,
 ) -> Result<()> {
-    let query = sql!("SELECT count(*) AS total FROM signing_keys WHERE algorithm = $1");
+    let query = sql!("SELECT count(*) AS total FROM signing_keys WHERE algorithm = ?1");
     let counted = store
         .client()
         .query_as_one::<CountRow, _>(query, params!(algorithm.as_str()))
@@ -679,13 +679,13 @@ async fn insert_new(
     let insert = match state {
         State::Next => sql!(
             "INSERT INTO signing_keys (id, algorithm, public_jwk, sealed_private_key, state, created_at, activated_at)
-            SELECT $1, $2, $3, $4, 'next', $5, $6
-            WHERE NOT EXISTS (SELECT 1 FROM signing_keys WHERE algorithm = $2 AND state = 'next')"
+            SELECT ?1, ?2, ?3, ?4, 'next', ?5, ?6
+            WHERE NOT EXISTS (SELECT 1 FROM signing_keys WHERE algorithm = ?2 AND state = 'next')"
         ),
         _ => sql!(
             "INSERT INTO signing_keys (id, algorithm, public_jwk, sealed_private_key, state, created_at, activated_at)
-            SELECT $1, $2, $3, $4, 'active', $5, $6
-            WHERE NOT EXISTS (SELECT 1 FROM signing_keys WHERE algorithm = $2)"
+            SELECT ?1, ?2, ?3, ?4, 'active', ?5, ?6
+            WHERE NOT EXISTS (SELECT 1 FROM signing_keys WHERE algorithm = ?2)"
         ),
     };
 
@@ -1183,7 +1183,7 @@ async fn drop_retired(
         return Ok(None);
     };
 
-    let delete = sql!("DELETE FROM signing_keys WHERE id = $1 AND state = 'retired'");
+    let delete = sql!("DELETE FROM signing_keys WHERE id = ?1 AND state = 'retired'");
     let deleted = store
         .client()
         .execute(delete, params!(key.id.clone()))
@@ -1241,14 +1241,14 @@ async fn promote(
     }
 
     let retire = sql!(
-        "UPDATE signing_keys SET state = 'retired', retired_at = $1
-        WHERE algorithm = $2 AND state = 'active'
-        AND EXISTS (SELECT 1 FROM signing_keys WHERE id = $3 AND state = 'next')"
+        "UPDATE signing_keys SET state = 'retired', retired_at = ?1
+        WHERE algorithm = ?2 AND state = 'active'
+        AND EXISTS (SELECT 1 FROM signing_keys WHERE id = ?3 AND state = 'next')"
     );
 
     let activate = sql!(
-        "UPDATE signing_keys SET state = 'active', activated_at = $1
-        WHERE id = $2 AND state = 'next'"
+        "UPDATE signing_keys SET state = 'active', activated_at = ?1
+        WHERE id = ?2 AND state = 'next'"
     );
 
     let batch = vec![

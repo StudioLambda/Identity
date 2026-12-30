@@ -11,6 +11,7 @@
 //! - [`server`]: the HTTP server, its shared [`server::State`] and its routes.
 //! - [`store`]: the embedded, replicated SQLite every instance carries.
 //! - [`token`]: the claims of ID and access tokens, signing them and verifying our own.
+//! - [`user`]: the people who sign in, and their groups.
 
 pub mod config;
 pub mod key;
@@ -19,3 +20,4 @@ pub mod secret;
 pub mod server;
 pub mod store;
 pub mod token;
+pub mod user;

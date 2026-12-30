@@ -257,6 +257,8 @@ runs them on `store.client()`.
   `crates/identity/migrations/` at compile time. `sql_map!` also checks the columns against
   the mapped type, and `sql_batch!` checks every statement of a transaction. Only SQL that
   is built at run time, and DDL in tests, is a plain string.
+- **Parameters are `?1`, `?2`**, never `$1`. SQLite treats `$1` as a name and numbers it by
+  where it first appears, so `SET a = $2 WHERE id = $1` binds the two the wrong way round.
 - **A writing statement never calls `now()` or `random()`**, or any other function whose
   result differs between instances: every instance replays the statement. The instance that
   takes the request binds its clock and its random values as parameters.
@@ -270,7 +272,7 @@ runs them on `store.client()`.
 - **A transaction is a batch** (`client.txn([...])`): several statements in one log entry,
   with no read in between. Each statement carries its own condition, such as
   `WHERE used_at IS NULL` or `WHERE changes() = 1` after the statement it depends on.
-- **Single use is one statement**: `UPDATE ... SET used_at = $1 WHERE used_at IS NULL
+- **Single use is one statement**: `UPDATE ... SET used_at = ?1 WHERE used_at IS NULL
   RETURNING ...`. The leader applies statements one at a time, so exactly one request wins.
 - **Reads are local** and can trail the leader by a few milliseconds. A read that finds no
   row for a credential it was just handed (a code, a token, a session id) is repeated with

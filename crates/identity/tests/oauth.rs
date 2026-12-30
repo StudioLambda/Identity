@@ -100,7 +100,7 @@ async fn key_inserted_in_the_table_appears_in_jwks_within_the_refresh_interval(a
     let pair = key::Pair::generate(key::Algorithm::Es256).unwrap();
     let sealed = pair.seal(&config::MasterKey::new([7; 32])).unwrap();
     let insert = "INSERT INTO signing_keys (id, algorithm, public_jwk, sealed_private_key, state, created_at)
-        VALUES ($1, 'ES256', $2, $3, 'retired', 1)";
+        VALUES (?1, 'ES256', ?2, ?3, 'retired', 1)";
     let values = params!(pair.id().to_owned(), pair.public_jwk().to_string(), sealed);
 
     app.store.client().execute(insert, values).await.unwrap();

@@ -60,3 +60,7 @@ harness = false
 [[test]]
 name = "token"
 harness = false
+
+[[test]]
+name = "user"
+harness = false
