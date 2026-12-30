@@ -111,6 +111,7 @@ pull request.
 
 - `cargo run -- serve`, with `IDENTITY_ISSUER` and `IDENTITY_MASTER_KEY` set
 - `cargo test --workspace`, or `cargo test -p identity --test suite consent::` for one file of the suite
+- `cargo test -p identity --features console --test suite console::`, after `npm run build` in `ui`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo fmt --all`
 - In `ui`: `npm run dev`, `format:check`, `lint`, `typecheck`, `test`, `build` and `render`. For `dev`, run Identity

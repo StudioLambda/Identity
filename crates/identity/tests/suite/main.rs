@@ -14,6 +14,8 @@ mod cleanup;
 mod client;
 mod cluster;
 mod consent;
+#[cfg(feature = "console")]
+mod console;
 mod contract;
 mod event;
 mod exchange;
@@ -55,6 +57,8 @@ fn main() -> std::process::ExitCode {
         cleanup::cases(),
         client::cases(),
         consent::cases(),
+        #[cfg(feature = "console")]
+        console::cases(),
         contract::cases(),
         event::cases(),
         exchange::cases(),

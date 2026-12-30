@@ -26,8 +26,14 @@ IDENTITY_ISSUER=http://localhost:8080 IDENTITY_MASTER_KEY=$(openssl rand -hex 32
 Set `IDENTITY_BOOTSTRAP_EMAIL` at the first start to get the first administrator. The log
 then carries a link that sets their password. It works once, for seven days.
 
-Set `IDENTITY_CONSOLE=true` to register `identity-console`, the client that the management console
-signs in with. To work on the console, run Identity with `IDENTITY_ISSUER=http://localhost:5173`, and
+The management console is opt-in. The image tagged `<version>-console` has it inside the same binary, and
+`IDENTITY_CONSOLE=true` turns it on at `/console/`. From source, run `npm ci && npm run build` in `ui/` and
+then `cargo run --features identity/console -- serve`. The plain image has no trace of it.
+
+The setting also registers `identity-console`, the client the console signs in with. So the plain image works
+with a console served as static files: put `ui/console/dist/client` at `/console/` of the same address.
+
+To work on the console, run Identity with `IDENTITY_ISSUER=http://localhost:5173`, and
 then `npm ci && npm run dev` in `ui/`, with Node 26. It opens at `http://localhost:5173/console/`.
 
 ## Container

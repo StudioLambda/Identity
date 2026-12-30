@@ -31,6 +31,17 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Check the size, the contents and the start time
         run: scripts/check-image.sh identity:ci
+      - name: Build the image with the console
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: console
+          load: true
+          tags: identity:ci-console
+          cache-from: type=gha,scope=console
+          cache-to: type=gha,mode=max,scope=console
+      - name: Check the image with the console
+        run: scripts/check-image.sh identity:ci-console console
       - name: Start a Kubernetes cluster
         uses: helm/kind-action@v1
         with:
@@ -82,3 +93,22 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
+      - id: console
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/studiolambda/identity
+          flavor: |
+            suffix=-console,onlatest=true
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - name: Build the image with the console for both, and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: console
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.console.outputs.tags }}
+          labels: ${{ steps.console.outputs.labels }}
+          cache-from: type=gha,scope=console
