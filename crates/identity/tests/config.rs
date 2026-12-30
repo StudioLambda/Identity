@@ -46,6 +46,11 @@ fn environment_with_only_required_variables_uses_defaults() {
     assert_eq!(settings.session_ttl, config::DEFAULT_SESSION_TTL);
     assert_eq!(settings.session_idle_ttl, config::DEFAULT_SESSION_IDLE_TTL);
     assert_eq!(settings.trusted_proxies.len(), 0);
+    assert_eq!(settings.cleanup_interval, config::DEFAULT_CLEANUP_INTERVAL);
+    assert_eq!(
+        settings.cleanup_batch_size,
+        config::DEFAULT_CLEANUP_BATCH_SIZE
+    );
     assert!(settings.cluster.is_none());
 }
 
@@ -60,8 +65,13 @@ fn environment_reads_every_optional_variable() {
     variables.insert(config::SESSION_TTL, "7200".to_owned());
     variables.insert(config::SESSION_IDLE_TTL, "3600".to_owned());
     variables.insert(config::TRUSTED_PROXIES, "10.0.0.0/8, fd00::/8".to_owned());
+    variables.insert(config::CLEANUP_INTERVAL, "30".to_owned());
+    variables.insert(config::CLEANUP_BATCH_SIZE, "50".to_owned());
 
     let settings = read(&variables).unwrap();
+
+    assert_eq!(settings.cleanup_interval, Duration::from_secs(30));
+    assert_eq!(settings.cleanup_batch_size, 50);
 
     assert_eq!(settings.data_dir.to_str(), Some("/var/lib/identity"));
     assert_eq!(settings.listen.port(), 9000);
@@ -122,6 +132,11 @@ fn environment_rejects_malformed_values() {
         (config::AUTHORIZATION_CODE_TTL, "-1"),
         (config::SESSION_TTL, "1h"),
         (config::SESSION_IDLE_TTL, "1.5"),
+        (config::CLEANUP_INTERVAL, "often"),
+        (config::CLEANUP_INTERVAL, "0"),
+        (config::CLEANUP_BATCH_SIZE, "0"),
+        (config::CLEANUP_BATCH_SIZE, "-5"),
+        (config::CLEANUP_BATCH_SIZE, "many"),
         (config::TRUSTED_PROXIES, "10.0.0.0/33"),
         (config::TRUSTED_PROXIES, "proxy.internal"),
         (config::MASTER_KEY, "abc"),

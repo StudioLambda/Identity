@@ -3,7 +3,9 @@
 An open source identity provider (IDP) built entirely in Rust. It aims to be simple, minimal and easy
 to use.
 
-**Status:** early. The server starts, stores data and answers its probes. It cannot log anyone in yet.
+**Status:** early. It signs people in and speaks OpenID Connect to apps: the authorization code flow
+with PKCE, refresh tokens, client credentials, UserInfo, revocation, introspection and logout. Apps and
+users are not yet managed through an API.
 
 ## Goals
 

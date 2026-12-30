@@ -6,6 +6,7 @@
 //!
 //! - [`authorize`]: the authorization endpoint, where a client sends a browser to sign in.
 //! - [`bootstrap`]: the first administrator, made at the first start.
+//! - [`cleanup`]: removing the rows that have expired.
 //! - [`client`]: the registered applications, their secrets and their redirect rules.
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
 //! - [`consent`]: what each user allowed each client to see, and the page that asks.
@@ -29,6 +30,7 @@
 
 pub mod authorize;
 pub mod bootstrap;
+pub mod cleanup;
 pub mod client;
 pub mod config;
 pub mod consent;

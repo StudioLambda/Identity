@@ -53,6 +53,12 @@ pub const REQUEST_BODY_LIMIT: &str = "IDENTITY_REQUEST_BODY_LIMIT";
 /// The variable that holds the longest a request may take, in seconds.
 pub const REQUEST_TIMEOUT: &str = "IDENTITY_REQUEST_TIMEOUT";
 
+/// The variable that holds how often expired rows are removed, in seconds.
+pub const CLEANUP_INTERVAL: &str = "IDENTITY_CLEANUP_INTERVAL";
+
+/// The variable that holds how many expired rows one statement of the cleanup removes.
+pub const CLEANUP_BATCH_SIZE: &str = "IDENTITY_CLEANUP_BATCH_SIZE";
+
 /// The variable that holds how long a signing key signs before a new one replaces it, in
 /// seconds.
 pub const KEY_ROTATION_INTERVAL: &str = "IDENTITY_KEY_ROTATION_INTERVAL";
@@ -109,6 +115,14 @@ pub const DEFAULT_REQUEST_BODY_LIMIT: usize = 64 * 1024;
 /// The delays of a key rotation are built on it: a new key is published by every instance
 /// within this time.
 pub const DEFAULT_KEY_REFRESH_INTERVAL: Duration = Duration::from_mins(1);
+
+/// How often expired rows are removed when [`CLEANUP_INTERVAL`] is not set.
+pub const DEFAULT_CLEANUP_INTERVAL: Duration = Duration::from_mins(5);
+
+/// How many expired rows one statement of the cleanup removes when
+/// [`CLEANUP_BATCH_SIZE`] is not set. Every statement is one entry of the Raft log, and a
+/// small one keeps the other writes moving.
+pub const DEFAULT_CLEANUP_BATCH_SIZE: u32 = 500;
 
 /// How long a signing key signs when [`KEY_ROTATION_INTERVAL`] is not set: 90 days.
 pub const DEFAULT_KEY_ROTATION_INTERVAL: Duration = Duration::from_hours(90 * 24);
@@ -736,6 +750,12 @@ pub struct Settings {
     /// reads it signs and publishes from memory.
     pub key_refresh_interval: Duration,
 
+    /// How often the instance that leads the cluster removes expired rows.
+    pub cleanup_interval: Duration,
+
+    /// How many expired rows one statement of the cleanup removes.
+    pub cleanup_batch_size: u32,
+
     /// How much work hashing one password is.
     pub password_cost: password::Cost,
 
@@ -793,6 +813,8 @@ impl Settings {
             request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             key_refresh_interval: DEFAULT_KEY_REFRESH_INTERVAL,
+            cleanup_interval: DEFAULT_CLEANUP_INTERVAL,
+            cleanup_batch_size: DEFAULT_CLEANUP_BATCH_SIZE,
             password_cost: password::Cost::default(),
             bootstrap_email: None,
             key_rotation_interval: DEFAULT_KEY_ROTATION_INTERVAL,
@@ -893,6 +915,16 @@ impl Settings {
 
         if let Some(interval) = variables.seconds(KEY_ROTATION_INTERVAL)? {
             builder = builder.key_rotation_interval(interval);
+        }
+
+        if let Some(interval) = variables.seconds(CLEANUP_INTERVAL)? {
+            builder = builder.cleanup_interval(interval);
+        }
+
+        if let Some(size) =
+            variables.parsed(CLEANUP_BATCH_SIZE, "must be a whole number of rows")?
+        {
+            builder = builder.cleanup_batch_size(size);
         }
 
         if let Some(email) = variables.text(BOOTSTRAP_EMAIL) {
@@ -1063,6 +1095,12 @@ pub struct Builder {
 
     /// See [`Settings::key_refresh_interval`].
     key_refresh_interval: Duration,
+
+    /// See [`Settings::cleanup_interval`].
+    cleanup_interval: Duration,
+
+    /// See [`Settings::cleanup_batch_size`].
+    cleanup_batch_size: u32,
 
     /// See [`Settings::password_cost`].
     password_cost: password::Cost,
@@ -1288,6 +1326,46 @@ impl Builder {
         self
     }
 
+    /// Sets how often expired rows are removed. The default is
+    /// [`DEFAULT_CLEANUP_INTERVAL`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use identity::config;
+    ///
+    /// let builder = config::Settings::builder("data", "https://id.example.com")
+    ///     .cleanup_interval(Duration::from_mins(1));
+    /// # let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn cleanup_interval(mut self, interval: Duration) -> Self {
+        self.cleanup_interval = interval;
+
+        self
+    }
+
+    /// Sets how many expired rows one statement of the cleanup removes. The default is
+    /// [`DEFAULT_CLEANUP_BATCH_SIZE`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let builder = config::Settings::builder("data", "https://id.example.com")
+    ///     .cleanup_batch_size(100);
+    /// # let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn cleanup_batch_size(mut self, size: u32) -> Self {
+        self.cleanup_batch_size = size;
+
+        self
+    }
+
     /// Names the first administrator. At its start, an instance that finds no
     /// administrator creates this user and logs a one-time link that sets their password.
     /// The default is to create none.
@@ -1429,7 +1507,8 @@ impl Builder {
     ///
     /// Returns [`Error::Missing`] when no master key was set. Returns [`Error::Invalid`]
     /// when the issuer is not a bare `https` origin (`http` is accepted only for a loopback
-    /// host), when the idle limit of a session is longer than its life, when the address of the
+    /// host), when the idle limit of a session is longer than its life, when the cleanup
+    /// interval or its batch size is zero, when the address of the
     /// first administrator is not one, or when the cluster
     /// has no node 1, repeats an id, does not list this node, or has a secret shorter than
     /// [`MIN_SECRET_LENGTH`] characters.
@@ -1458,6 +1537,14 @@ impl Builder {
             return Err(InvalidError::new(SESSION_IDLE_TTL, reason).into());
         }
 
+        if self.cleanup_interval.is_zero() {
+            return Err(InvalidError::new(CLEANUP_INTERVAL, "must be at least one second").into());
+        }
+
+        if self.cleanup_batch_size == 0 {
+            return Err(InvalidError::new(CLEANUP_BATCH_SIZE, "must be at least one row").into());
+        }
+
         if let Some(cluster) = &self.cluster {
             cluster.validate()?;
         }
@@ -1481,6 +1568,8 @@ impl Builder {
             request_body_limit: self.request_body_limit,
             request_timeout: self.request_timeout,
             key_refresh_interval: self.key_refresh_interval,
+            cleanup_interval: self.cleanup_interval,
+            cleanup_batch_size: self.cleanup_batch_size,
             password_cost: self.password_cost,
             bootstrap_email,
             key_rotation_interval: self.key_rotation_interval,

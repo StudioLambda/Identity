@@ -17,6 +17,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::authorize;
 use crate::bootstrap;
+use crate::cleanup;
 use crate::config;
 use crate::consent;
 use crate::exchange;
@@ -362,7 +363,7 @@ pub async fn run(settings: config::Settings) -> Result<()> {
 
 /// Brings the store to what this binary needs, trying again until it succeeds: the
 /// migrations, the first signing keys, then the first administrator when the settings name
-/// one. After that it keeps the key cache fresh, so it
+/// one. After that it keeps the key cache fresh and removes expired rows, so it
 /// only ends when [`run`] aborts it.
 ///
 /// A failure here is usually a leader change in the middle, which the next try survives.
@@ -384,7 +385,7 @@ async fn prepare(state: State, started: std::time::Instant) {
         settings.key_refresh_interval,
     );
 
-    refresh.await;
+    tokio::join!(refresh, cleanup::keep_clean(&state.store, settings));
 }
 
 /// Applies the migrations, creates the first signing keys where none exist, loads the

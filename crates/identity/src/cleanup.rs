@@ -1,0 +1,210 @@
+//! Removing the rows that have expired.
+//!
+//! Authorization codes, one-time links, sessions and refresh tokens all have an end.
+//! Nothing reads them after it, and nothing else removes them, so their tables would
+//! grow forever.
+//!
+//! [`keep_clean`] runs on every instance and wakes once per
+//! [`config::Settings::cleanup_interval`]. Only the instance that leads the cluster then
+//! does the work, with [`run_once`]: one small `DELETE` after the other, each an entry of
+//! its own in the Raft log, so that a login never waits behind a large one. When the
+//! leader stops in the middle, nothing is lost: the next leader finds the same rows at
+//! its next turn.
+//!
+//! A row is removed by the same rule that makes every reader refuse it, with the same
+//! clock. A row that a reader would still accept is never touched.
+
+use std::time::Duration;
+
+use hiqlite::macros::params;
+use hiqlite::macros::sql;
+
+use crate::config;
+use crate::store;
+
+/// Why a cleanup stopped early.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, settings: &identity::config::Settings) {
+/// use identity::cleanup;
+///
+/// let outcome = cleanup::run_once(store, settings, identity::store::now()).await;
+///
+/// if let Err(cleanup::Error::Store(cause)) = outcome {
+///     println!("the store refused a delete: {cause}");
+/// }
+/// # }
+/// ```
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The store refused a statement or could not be reached.
+    #[error("removing expired rows")]
+    Store(#[source] hiqlite::Error),
+}
+
+/// The result of a function of this module.
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// How many rows one cleanup removed from each table.
+///
+/// # Examples
+///
+/// ```
+/// use identity::cleanup;
+///
+/// let removed = cleanup::Removed { sessions: 2, links: 1, ..cleanup::Removed::default() };
+///
+/// assert_eq!(removed.total(), 3);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Removed {
+    /// Authorization codes past their expiry, used or not.
+    pub authorization_codes: usize,
+
+    /// One-time links past their expiry, used or not.
+    pub links: usize,
+
+    /// Sessions past their absolute end or their idle limit. The refresh tokens of a
+    /// session go with it and are not counted.
+    pub sessions: usize,
+
+    /// Refresh tokens past their expiry, used or not.
+    pub refresh_tokens: usize,
+}
+
+/// Provides the sum, for the log.
+impl Removed {
+    /// Returns how many rows were removed in all.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert_eq!(identity::cleanup::Removed::default().total(), 0);
+    /// ```
+    pub fn total(&self) -> usize {
+        self.authorization_codes + self.links + self.sessions + self.refresh_tokens
+    }
+}
+
+/// Removes every row that has expired at `now`, in statements of at most
+/// [`config::Settings::cleanup_batch_size`] rows.
+///
+/// It is safe on any instance and at any time: two instances that run it at once only
+/// find fewer rows each.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when a statement fails. What was removed before stays removed.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, settings: &identity::config::Settings)
+/// # -> Result<(), identity::cleanup::Error> {
+/// let removed = identity::cleanup::run_once(store, settings, identity::store::now()).await?;
+///
+/// println!("{} expired rows removed", removed.total());
+/// # Ok(())
+/// # }
+/// ```
+pub async fn run_once(
+    store: &store::Store,
+    settings: &config::Settings,
+    now: i64,
+) -> Result<Removed> {
+    let batch = i64::from(settings.cleanup_batch_size);
+    let idle = i64::try_from(settings.session_idle_ttl.as_secs()).unwrap_or(i64::MAX);
+    // A session is refused once it was last used this long ago: see `session`.
+    let idle_since = now.saturating_sub(idle);
+
+    let codes = sql!(
+        "DELETE FROM authorization_codes WHERE code_digest IN
+            (SELECT code_digest FROM authorization_codes WHERE expires_at <= ?1 LIMIT ?2)"
+    );
+
+    let links = sql!(
+        "DELETE FROM links WHERE token_digest IN
+            (SELECT token_digest FROM links WHERE expires_at <= ?1 LIMIT ?2)"
+    );
+
+    let refresh_tokens = sql!(
+        "DELETE FROM refresh_tokens WHERE token_digest IN
+            (SELECT token_digest FROM refresh_tokens WHERE expires_at <= ?1 LIMIT ?2)"
+    );
+
+    let sessions = sql!(
+        "DELETE FROM sessions WHERE id IN
+            (SELECT id FROM sessions WHERE expires_at <= ?1 OR last_seen_at <= ?3 LIMIT ?2)"
+    );
+
+    Ok(Removed {
+        authorization_codes: drain(store, codes, || params!(now, batch), batch).await?,
+        links: drain(store, links, || params!(now, batch), batch).await?,
+        // The tokens first: the sessions that go next take theirs along in one statement,
+        // and this keeps that statement small.
+        refresh_tokens: drain(store, refresh_tokens, || params!(now, batch), batch).await?,
+        sessions: drain(store, sessions, || params!(now, batch, idle_since), batch).await?,
+    })
+}
+
+/// Runs one `DELETE` again and again until it finds less than a full batch, and returns
+/// how many rows it removed in all.
+async fn drain(
+    store: &store::Store,
+    statement: &'static str,
+    parameters: impl Fn() -> hiqlite::Params,
+    batch: i64,
+) -> Result<usize> {
+    let full = usize::try_from(batch).unwrap_or(usize::MAX);
+    let mut total = 0;
+
+    loop {
+        let deleted = store.client().execute(statement, parameters()).await;
+        let removed = deleted.map_err(Error::Store)?;
+
+        total += removed;
+
+        if removed < full {
+            return Ok(total);
+        }
+    }
+}
+
+/// Removes expired rows once per [`config::Settings::cleanup_interval`], for as long as
+/// it is polled, on the instance that leads the cluster. It never returns: the caller
+/// drops it at shutdown.
+///
+/// A failure is logged and the next turn tries again. It is usually a leader change in
+/// the middle, after which another instance takes over.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: identity::store::Store, settings: identity::config::Settings) {
+/// tokio::spawn(async move { identity::cleanup::keep_clean(&store, &settings).await });
+/// # }
+/// ```
+pub async fn keep_clean(store: &store::Store, settings: &config::Settings) {
+    let mut turns = tokio::time::interval(settings.cleanup_interval.max(Duration::from_millis(1)));
+
+    // A turn that was missed is not made up for: the next one removes what it would have.
+    turns.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        turns.tick().await;
+
+        if !store.is_leader().await {
+            continue;
+        }
+
+        match run_once(store, settings, store::now()).await {
+            Ok(removed) if removed.total() > 0 => tracing::info!(?removed, "removed expired rows"),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(error = %error, cause = ?std::error::Error::source(&error), "removing expired rows failed, trying again later");
+            }
+        }
+    }
+}
