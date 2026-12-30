@@ -63,6 +63,10 @@ name = "event"
 harness = false
 
 [[test]]
+name = "contract"
+harness = false
+
+[[test]]
 name = "server"
 harness = false
 
