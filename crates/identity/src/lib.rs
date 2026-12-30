@@ -6,6 +6,8 @@
 //!
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
 //! - [`server`]: the HTTP server, its shared [`server::State`] and its routes.
+//! - [`store`]: the embedded, replicated SQLite every instance carries.
 
 pub mod config;
 pub mod server;
+pub mod store;

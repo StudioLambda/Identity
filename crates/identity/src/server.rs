@@ -3,20 +3,26 @@
 //! [`router`] builds every route from a [`State`], and is public so tests call it with no
 //! socket. [`serve`] binds the listen address, serves the router, and on SIGTERM or
 //! Ctrl-C stops accepting, lets requests in flight finish for up to [`DRAIN_TIMEOUT`], and
-//! returns. [`init_logs`] sends structured logs to standard output, one JSON object a line.
+//! returns. [`run`] wraps it with the life of the store. [`init_logs`] sends structured logs to standard output, one JSON object a line.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract;
+use axum::http;
 use axum::routing;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::config;
+use crate::store;
 
 /// How long requests in flight may take to finish after a shutdown signal.
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the server waits before it tries failed migrations again.
+const MIGRATION_RETRY_PAUSE: Duration = Duration::from_secs(1);
 
 /// The result of starting or running the server.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -33,6 +39,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///         server::Error::Bind(_) => "the listen address is taken or not allowed",
 ///         server::Error::Serve(_) => "the server stopped with an I/O failure",
 ///         server::Error::Signal(_) => "the signal handler could not be installed",
+///         server::Error::Store(_) => "the store could not be opened or closed",
 ///     }
 /// }
 /// # let _ = describe;
@@ -50,6 +57,10 @@ pub enum Error {
     /// The handler for SIGTERM could not be installed.
     #[error("installing the shutdown signal handler")]
     Signal(#[source] std::io::Error),
+
+    /// The embedded store could not be opened or closed.
+    #[error(transparent)]
+    Store(#[from] store::Error),
 }
 
 /// A listen address that could not be bound, and the reason the system gave.
@@ -75,100 +86,101 @@ pub struct BindError {
     pub source: std::io::Error,
 }
 
-/// What every request handler can reach: the settings, and later the store and the keys.
+/// What every request handler can reach: the settings and the store.
 ///
 /// It is created once at start and cloned per request, which only copies pointers. Nothing
 /// in it is a global, so two servers in one process, as in the tests, never share state.
 ///
 /// # Examples
 ///
-/// ```
+/// ```no_run
 /// use identity::config;
 /// use identity::server;
+/// use identity::store;
 ///
-/// let settings = config::Settings::builder("data", "https://id.example.com")
-///     .master_key(config::MasterKey::new([7; 32]))
-///     .build()
-///     .unwrap();
+/// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+/// let settings = config::Settings::from_env()?;
+/// let store = store::Store::open(&settings).await?;
+/// let state = server::State::new(settings, store);
 ///
-/// let state = server::State::new(settings);
-///
-/// assert_eq!(state.settings().issuer, "https://id.example.com");
+/// println!("issuer: {}", state.settings().issuer);
+/// # Ok(())
+/// # }
 /// ```
 #[derive(Debug, Clone)]
 pub struct State {
     /// The settings of this instance, shared by every clone.
     settings: Arc<config::Settings>,
+
+    /// The embedded store of this instance.
+    store: store::Store,
 }
 
 /// Provides construction of the state and access to its parts.
 impl State {
-    /// Creates the state of one server from its settings.
+    /// Creates the state of one server from its settings and its open store.
     ///
     /// # Examples
     ///
-    /// ```
-    /// use identity::config;
-    /// use identity::server;
-    ///
-    /// let settings = config::Settings::builder("data", "http://localhost:8080")
-    ///     .master_key(config::MasterKey::new([7; 32]))
-    ///     .build()
-    ///     .unwrap();
-    ///
-    /// let state = server::State::new(settings);
+    /// ```no_run
+    /// # async fn run(settings: identity::config::Settings) -> Result<(), identity::store::Error> {
+    /// let store = identity::store::Store::open(&settings).await?;
+    /// let state = identity::server::State::new(settings, store);
     /// # let _ = state;
+    /// # Ok(())
+    /// # }
     /// ```
-    pub fn new(settings: config::Settings) -> Self {
+    pub fn new(settings: config::Settings, store: store::Store) -> Self {
         let settings = Arc::new(settings);
 
-        Self { settings }
+        Self { settings, store }
     }
 
     /// Returns the settings this server was started with.
     ///
     /// # Examples
     ///
-    /// ```
-    /// use identity::config;
-    /// use identity::server;
-    ///
-    /// let settings = config::Settings::builder("data", "http://localhost:8080")
-    ///     .master_key(config::MasterKey::new([7; 32]))
-    ///     .build()
-    ///     .unwrap();
-    ///
-    /// let state = server::State::new(settings);
-    ///
-    /// assert_eq!(state.settings().listen, config::DEFAULT_LISTEN);
+    /// ```no_run
+    /// # fn run(state: &identity::server::State) {
+    /// println!("listening on {}", state.settings().listen);
+    /// # }
     /// ```
     pub fn settings(&self) -> &config::Settings {
         &self.settings
+    }
+
+    /// Returns the embedded store of this instance.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run(state: &identity::server::State) {
+    /// let ready = state.store().readiness().await.is_ok();
+    /// # let _ = ready;
+    /// # }
+    /// ```
+    pub fn store(&self) -> &store::Store {
+        &self.store
     }
 }
 
 /// Builds every route of the server.
 ///
 /// Tests send requests straight into the returned router with `tower::ServiceExt::oneshot`,
-/// so no socket is opened.
+/// so no HTTP socket is opened.
 ///
 /// # Examples
 ///
-/// ```
-/// use identity::config;
-/// use identity::server;
-///
-/// let settings = config::Settings::builder("data", "http://localhost:8080")
-///     .master_key(config::MasterKey::new([7; 32]))
-///     .build()
-///     .unwrap();
-///
-/// let router = server::router(server::State::new(settings));
+/// ```no_run
+/// # fn run(state: identity::server::State) {
+/// let router = identity::server::router(state);
 /// # let _ = router;
+/// # }
 /// ```
 pub fn router(state: State) -> axum::Router {
     axum::Router::new()
         .route("/healthz", routing::get(healthz))
+        .route("/readyz", routing::get(readyz))
         .with_state(state)
 }
 
@@ -178,6 +190,68 @@ pub fn router(state: State) -> axum::Router {
 /// process. Whether the instance can serve is the job of the readiness probe.
 async fn healthz() -> &'static str {
     "ok"
+}
+
+/// Answers `GET /readyz`: 200 while this instance can serve, 503 with the reason otherwise.
+///
+/// A platform sends requests only to instances that are ready, so an instance that is
+/// migrating, that runs an older binary than the schema, or that lost its leader is left
+/// alone until the reason clears.
+async fn readyz(extract::State(state): extract::State<State>) -> (http::StatusCode, String) {
+    match state.store().readiness().await {
+        Ok(()) => (http::StatusCode::OK, "ready".to_owned()),
+        Err(reason) => (http::StatusCode::SERVICE_UNAVAILABLE, reason.to_string()),
+    }
+}
+
+/// Runs one instance from start to stop: opens the store, serves, then closes the store.
+///
+/// The HTTP server listens at once, so the liveness probe answers while the store looks for
+/// its leader. The migrations run beside it, and the readiness probe turns 200 when they
+/// are done. After a shutdown signal and the HTTP drain, the store hands leadership over
+/// and closes.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the store cannot be opened or closed, and everything
+/// [`serve`] returns.
+///
+/// # Examples
+///
+/// ```no_run
+/// use identity::config;
+/// use identity::server;
+///
+/// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+/// let settings = config::Settings::from_env()?;
+///
+/// server::run(settings).await?;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn run(settings: config::Settings) -> Result<()> {
+    let store = store::Store::open(&settings).await?;
+    let state = State::new(settings, store.clone());
+    let migration = tokio::spawn(migrate(store.clone()));
+    let served = serve(state).await;
+
+    migration.abort();
+    store.close().await?;
+
+    served
+}
+
+/// Applies the migrations, trying again until they succeed.
+///
+/// A failure here is usually a leader change in the middle, which the next try survives.
+/// Until one succeeds the instance stays not ready, and the log says why.
+async fn migrate(store: store::Store) {
+    while let Err(error) = store.migrate().await {
+        tracing::error!(error = %error, "migrations failed, trying again");
+        tokio::time::sleep(MIGRATION_RETRY_PAUSE).await;
+    }
+
+    tracing::info!("migrations applied");
 }
 
 /// Serves requests on the listen address until a shutdown signal arrives.
@@ -200,8 +274,9 @@ async fn healthz() -> &'static str {
 ///
 /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// let settings = config::Settings::from_env()?;
+/// let store = identity::store::Store::open(&settings).await?;
 ///
-/// server::serve(server::State::new(settings)).await?;
+/// server::serve(server::State::new(settings, store)).await?;
 /// # Ok(())
 /// # }
 /// ```

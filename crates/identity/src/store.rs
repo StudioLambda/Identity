@@ -1,0 +1,488 @@
+//! The embedded store: SQLite inside this process, replicated between instances with Raft.
+//!
+//! Hiqlite is the only store Identity has, so there is no storage trait: other modules take a
+//! [`Store`] and write SQL against [`Store::client`]. Three steps bring a store up:
+//!
+//! 1. [`Store::open`] starts the node from the [`config::Settings`]. It returns as soon as
+//!    the node runs, before the cluster has a leader.
+//! 2. [`Store::migrate`] waits for a leader and applies the migrations embedded in the binary
+//!    through the Raft log, so they run once for the whole cluster.
+//! 3. [`Store::readiness`] tells the readiness probe whether this instance can serve.
+//!
+//! [`Store::close`] hands leadership over and stops the node.
+//!
+//! # Rules for queries
+//!
+//! - SQL is written with `hiqlite::macros::sql!`, which checks it against `migrations/` at
+//!   compile time.
+//! - A statement that writes never calls `now()` or `random()`: every instance replays it,
+//!   so times and random values are bound as parameters by the instance that took the request.
+//! - A transaction is a batch of statements with no read in between, so each statement
+//!   carries its own condition.
+//! - Reads are local and can trail the leader by a few milliseconds. A read that finds no
+//!   row for a credential it was just handed is repeated as a consistent read.
+
+use std::fmt::Write;
+use std::sync::Arc;
+use std::sync::OnceLock;
+
+use hiqlite::macros::embed::Embed;
+use hiqlite::macros::embed::rust_embed;
+use hiqlite::macros::params;
+use hiqlite::macros::sql;
+
+use crate::config;
+
+/// The loopback interface, where a single node keeps its two store ports out of reach.
+const LOOPBACK: &str = "127.0.0.1";
+
+/// Every interface, where a cluster member listens so the other members can reach it.
+const EVERY_INTERFACE: &str = "0.0.0.0";
+
+/// The migrations in `migrations/`, compiled into the binary.
+#[derive(Embed)]
+#[folder = "migrations"]
+struct Migrations;
+
+/// The result of a store operation.
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Why the store could not be opened, migrated or closed.
+///
+/// # Examples
+///
+/// ```
+/// use identity::store;
+///
+/// fn describe(error: &store::Error) -> &'static str {
+///     match error {
+///         store::Error::DataDir(_) => "the data directory cannot be created",
+///         store::Error::Port(_) => "no local port could be reserved",
+///         store::Error::Random(_) => "the system gave no random bytes",
+///         store::Error::Start(_) => "the node did not start",
+///         store::Error::Migrate(_) => "a migration failed",
+///         store::Error::Query(_) => "a query failed",
+///         store::Error::Close(_) => "the node did not stop cleanly",
+///     }
+/// }
+/// # let _ = describe;
+/// ```
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The data directory could not be created.
+    #[error(transparent)]
+    DataDir(#[from] DataDirError),
+
+    /// A single node could not reserve a loopback port for the store.
+    #[error("reserving a local port for the store")]
+    Port(#[source] std::io::Error),
+
+    /// The operating system returned no random bytes for the secrets of a single node.
+    #[error("reading random bytes: {0}")]
+    Random(String),
+
+    /// The Hiqlite node refused its configuration or could not open its files.
+    #[error("starting the store")]
+    Start(#[source] hiqlite::Error),
+
+    /// A migration could not be applied.
+    #[error("applying migrations")]
+    Migrate(#[source] hiqlite::Error),
+
+    /// A statement failed.
+    #[error("querying the store")]
+    Query(#[from] hiqlite::Error),
+
+    /// The node did not finish its graceful shutdown.
+    #[error("closing the store")]
+    Close(#[source] hiqlite::Error),
+}
+
+/// A data directory that could not be created, and the reason the system gave.
+///
+/// # Examples
+///
+/// ```
+/// use identity::store;
+///
+/// let source = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+/// let error = store::DataDirError { path: "/data".into(), source };
+///
+/// assert_eq!(error.to_string(), "creating the data directory /data");
+/// ```
+#[derive(Debug, thiserror::Error)]
+#[error("creating the data directory {path}")]
+pub struct DataDirError {
+    /// The directory from [`config::Settings::data_dir`].
+    pub path: std::path::PathBuf,
+
+    /// What the operating system reported.
+    #[source]
+    pub source: std::io::Error,
+}
+
+/// Why an instance must not receive requests yet. The readiness probe prints it.
+///
+/// # Examples
+///
+/// ```
+/// use identity::store;
+///
+/// let reason = store::NotReady::SchemaAhead(store::SchemaAhead { applied: 4, known: 3 });
+///
+/// assert_eq!(
+///     reason.to_string(),
+///     "the schema is at migration 4, and this binary knows only up to 3: update this instance",
+/// );
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotReady {
+    /// The migrations have not been applied or checked yet.
+    #[error("the migrations have not finished")]
+    Migrating,
+
+    /// The store holds a schema from a newer release than this binary.
+    #[error(transparent)]
+    SchemaAhead(#[from] SchemaAhead),
+
+    /// This node cannot reach a Raft leader, so it cannot write and its reads may be stale.
+    #[error("the store has no leader: {0}")]
+    NoLeader(String),
+}
+
+/// A schema that is newer than the binary reading it.
+///
+/// This happens when an old release starts against data a newer release already migrated.
+/// The instance stays not ready, because it cannot know what the newer schema changed.
+///
+/// # Examples
+///
+/// ```
+/// use identity::store;
+///
+/// let ahead = store::SchemaAhead { applied: 2, known: 1 };
+///
+/// assert!(ahead.to_string().contains("update this instance"));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the schema is at migration {applied}, and this binary knows only up to {known}: update this instance"
+)]
+pub struct SchemaAhead {
+    /// The highest migration id recorded in the store.
+    pub applied: u32,
+
+    /// The highest migration id embedded in this binary.
+    pub known: u32,
+}
+
+/// A running store node. Cloning it is cheap and gives another handle to the same node.
+///
+/// # Examples
+///
+/// ```no_run
+/// use identity::config;
+/// use identity::store;
+///
+/// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+/// let settings = config::Settings::from_env()?;
+/// let store = store::Store::open(&settings).await?;
+///
+/// store.migrate().await?;
+/// assert_eq!(store.readiness().await, Ok(()));
+/// store.close().await?;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct Store {
+    /// The Hiqlite client of the node in this process.
+    client: hiqlite::Client,
+
+    /// The schema found by [`Store::migrate`], empty until it has run.
+    schema: Arc<OnceLock<Schema>>,
+}
+
+/// The schema version of the store next to the one this binary was built with.
+#[derive(Debug, Clone, Copy)]
+struct Schema {
+    /// The highest migration id recorded in the store.
+    applied: u32,
+
+    /// The highest migration id embedded in this binary.
+    known: u32,
+}
+
+/// The one column of the query that reads the schema version.
+#[derive(serde::Deserialize)]
+struct AppliedRow {
+    /// The highest id in `_migrations`, or `None` when the table is empty.
+    applied: Option<u32>,
+}
+
+/// Provides the life cycle of the store and access to its client.
+impl Store {
+    /// Starts the store node of this instance.
+    ///
+    /// A single node listens on two loopback ports the system picks, with secrets made for
+    /// this run. A cluster member listens on its two configured addresses, encrypts traffic
+    /// with TLS, and authenticates the other members with the two shared secrets. Either way
+    /// an acknowledged write is on disk first.
+    ///
+    /// The call returns when the node runs. The cluster may not have a leader yet, so
+    /// [`Store::migrate`] is the step that waits for one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::DataDir`] when the data directory cannot be created, [`Error::Port`]
+    /// or [`Error::Random`] when a single node cannot prepare its local setup, and
+    /// [`Error::Start`] when Hiqlite refuses the configuration or cannot open its files.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use identity::config;
+    /// use identity::store;
+    ///
+    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    /// let settings = config::Settings::builder("data", "http://localhost:8080")
+    ///     .master_key(config::MasterKey::new([7; 32]))
+    ///     .build()?;
+    ///
+    /// let store = store::Store::open(&settings).await?;
+    /// # let _ = store;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn open(settings: &config::Settings) -> Result<Self> {
+        let path = settings.data_dir.clone();
+        let created = std::fs::create_dir_all(&path);
+
+        created.map_err(|source| DataDirError { path, source })?;
+
+        let node = match &settings.cluster {
+            Some(cluster) => member_node(settings, cluster),
+            None => single_node(settings)?,
+        };
+
+        let client = hiqlite::start_node(node).await.map_err(Error::Start)?;
+        let schema = Arc::new(OnceLock::new());
+
+        Ok(Self { client, schema })
+    }
+
+    /// Waits for a leader, applies the embedded migrations and records the schema version.
+    ///
+    /// Migrations go through the Raft log, so the first instance of a new release applies
+    /// them once for the cluster and the others find them done. Calling it again is safe.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Migrate`] when a migration fails or the embedded files are malformed,
+    /// and [`Error::Query`] when the schema version cannot be read back.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run(store: identity::store::Store) -> Result<(), identity::store::Error> {
+    /// store.migrate().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn migrate(&self) -> Result<()> {
+        self.client.wait_until_healthy_db().await;
+
+        let migrated = self.client.try_migrate::<Migrations>().await;
+
+        migrated.map_err(Error::Migrate)?;
+
+        let query = sql!("SELECT max(id) AS applied FROM _migrations");
+        let row: AppliedRow = self.client.query_as_one(query, params!()).await?;
+        let applied = row.applied.unwrap_or(0);
+        let known = known_schema();
+
+        // A second call finds the value already set, and the first one stands.
+        let _ = self.schema.set(Schema { applied, known });
+
+        Ok(())
+    }
+
+    /// Tells whether this instance can serve requests right now.
+    ///
+    /// It can when the migrations are done, the schema is not newer than this binary, and
+    /// the node reaches a Raft leader. A minority cut off from the rest fails the last
+    /// check, so a proxy stops sending it requests before its local reads go stale.
+    ///
+    /// The schema is compared once, by [`Store::migrate`]. A newer release that migrates
+    /// while this instance runs does not make it unready, because every migration must work
+    /// with the previous release.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`NotReady`] reason, which the probe prints in its body.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run(store: identity::store::Store) {
+    /// if let Err(reason) = store.readiness().await {
+    ///     println!("not ready: {reason}");
+    /// }
+    /// # }
+    /// ```
+    pub async fn readiness(&self) -> std::result::Result<(), NotReady> {
+        let Some(schema) = self.schema.get() else {
+            return Err(NotReady::Migrating);
+        };
+
+        if schema.applied > schema.known {
+            let ahead = SchemaAhead {
+                applied: schema.applied,
+                known: schema.known,
+            };
+
+            return Err(ahead.into());
+        }
+
+        let healthy = self.client.is_healthy_db().await;
+
+        healthy.map_err(|error| NotReady::NoLeader(error.to_string()))
+    }
+
+    /// Returns the Hiqlite client, which other modules run their SQL on.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use hiqlite::macros::params;
+    ///
+    /// # async fn run(store: identity::store::Store) -> Result<(), hiqlite::Error> {
+    /// let rows = store.client().query_raw("SELECT 1", params!()).await?;
+    ///
+    /// assert_eq!(rows.len(), 1);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn client(&self) -> &hiqlite::Client {
+        &self.client
+    }
+
+    /// Stops the node: hands leadership over when it leads, then closes its files.
+    ///
+    /// Call it after the HTTP server has drained. A node that is stopped without it rebuilds
+    /// its SQLite file from the Raft log at the next start, which is slower but loses nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Close`] when the shutdown does not finish in the time Hiqlite allows.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run(store: identity::store::Store) -> Result<(), identity::store::Error> {
+    /// store.close().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn close(&self) -> Result<()> {
+        self.client.shutdown().await.map_err(Error::Close)
+    }
+}
+
+/// Prints the store without its client, which holds the shared secrets.
+impl std::fmt::Debug for Store {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Store")
+            .field("schema", &self.schema.get())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Returns the highest migration id embedded in this binary.
+fn known_schema() -> u32 {
+    let ids = Migrations::iter().filter_map(|name| name.split_once('_')?.0.parse::<u32>().ok());
+
+    ids.max().unwrap_or(0)
+}
+
+/// Returns the settings every node shares, single or member.
+fn base_node(settings: &config::Settings) -> hiqlite::NodeConfig {
+    hiqlite::NodeConfig {
+        data_dir: settings.data_dir.to_string_lossy().into_owned().into(),
+        // An acknowledged write must survive a power loss on every node at once.
+        wal_sync: hiqlite::LogSync::Immediate,
+        ..Default::default()
+    }
+}
+
+/// Builds the configuration of a cluster member from the cluster settings.
+fn member_node(settings: &config::Settings, cluster: &config::Cluster) -> hiqlite::NodeConfig {
+    let nodes = cluster.nodes.iter().map(|node| hiqlite::Node {
+        id: node.id,
+        addr_raft: node.raft.clone(),
+        addr_api: node.store.clone(),
+    });
+
+    hiqlite::NodeConfig {
+        node_id: cluster.node_id,
+        nodes: nodes.collect(),
+        listen_addr_raft: EVERY_INTERFACE.into(),
+        listen_addr_api: EVERY_INTERFACE.into(),
+        secret_raft: cluster.secret_raft.clone(),
+        secret_api: cluster.secret_store.clone(),
+        // Self-signed certificates encrypt the traffic. The two secrets authenticate it.
+        tls_raft: Some(hiqlite::tls::ServerTlsConfig::TlsAutoCertificates),
+        tls_api: Some(hiqlite::tls::ServerTlsConfig::TlsAutoCertificates),
+        // Node 1 with an empty volume must wait for its peers. Alone, it would start a
+        // second, separate cluster and split off from the data the others still hold.
+        init_require_peers: cluster.nodes.len() > 1,
+        ..base_node(settings)
+    }
+}
+
+/// Builds the configuration of a single node, which needs no cluster setting.
+///
+/// Hiqlite always opens its two ports, so a single node binds them to loopback, on ports
+/// the system picks, and guards them with secrets that live only as long as the process.
+fn single_node(settings: &config::Settings) -> Result<hiqlite::NodeConfig> {
+    let node = hiqlite::Node {
+        id: 1,
+        addr_raft: format!("{LOOPBACK}:{}", free_port()?),
+        addr_api: format!("{LOOPBACK}:{}", free_port()?),
+    };
+
+    Ok(hiqlite::NodeConfig {
+        node_id: 1,
+        nodes: vec![node],
+        listen_addr_raft: LOOPBACK.into(),
+        listen_addr_api: LOOPBACK.into(),
+        secret_raft: random_secret()?,
+        secret_api: random_secret()?,
+        ..base_node(settings)
+    })
+}
+
+/// Asks the system for a loopback port that is free right now.
+fn free_port() -> Result<u16> {
+    let listener = std::net::TcpListener::bind((LOOPBACK, 0)).map_err(Error::Port)?;
+    let address = listener.local_addr().map_err(Error::Port)?;
+
+    Ok(address.port())
+}
+
+/// Returns 32 hexadecimal characters from 16 random bytes of the operating system.
+fn random_secret() -> Result<String> {
+    let mut bytes = [0_u8; 16];
+
+    getrandom::fill(&mut bytes).map_err(|error| Error::Random(error.to_string()))?;
+
+    let secret = bytes.iter().fold(String::new(), |mut secret, byte| {
+        // Writing to a `String` cannot fail.
+        let _ = write!(secret, "{byte:02x}");
+
+        secret
+    });
+
+    Ok(secret)
+}

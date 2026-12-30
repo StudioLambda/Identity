@@ -247,6 +247,31 @@ from instead.
 - Inline `//` comments explain why: the constraint, the trade-off, the
   invariant a step protects. Code says what.
 
+## Store
+
+The embedded store is Hiqlite: SQLite in every instance, replicated with Raft. There is no
+storage trait and no repository layer. A module keeps its queries next to its types and
+runs them on `store.client()`.
+
+- **SQL goes through `sql!`** (`hiqlite::macros::sql`), which prepares the statement against
+  `crates/identity/migrations/` at compile time. `sql_map!` also checks the columns against
+  the mapped type, and `sql_batch!` checks every statement of a transaction. Only SQL that
+  is built at run time, and DDL in tests, is a plain string.
+- **A writing statement never calls `now()` or `random()`**, or any other function whose
+  result differs between instances: every instance replays the statement. The instance that
+  takes the request binds its clock and its random values as parameters.
+- **A transaction is a batch** (`client.txn([...])`): several statements in one log entry,
+  with no read in between. Each statement carries its own condition, such as
+  `WHERE used_at IS NULL` or `WHERE changes() = 1` after the statement it depends on.
+- **Single use is one statement**: `UPDATE ... SET used_at = $1 WHERE used_at IS NULL
+  RETURNING ...`. The leader applies statements one at a time, so exactly one request wins.
+- **Reads are local** and can trail the leader by a few milliseconds. A read that finds no
+  row for a credential it was just handed (a code, a token, a session id) is repeated with
+  `query_consistent` before it answers no. Nothing else uses a consistent read.
+- **Migrations** are `migrations/<n>_<name>.sql`, forward only and never edited once merged.
+  Each one must work while the previous release still runs. Tables are `STRICT`, times are
+  Unix seconds, and ids are UUID version 7 as text.
+
 ## Tests
 
 - Black-box only: tests use the crate's public API or run the binary. They are
