@@ -16,6 +16,7 @@ use axum::response::IntoResponse;
 use axum::routing;
 
 use crate::config;
+use crate::link;
 use crate::password;
 use crate::secret;
 use crate::server;
@@ -74,6 +75,10 @@ pub enum Error {
     /// The system gave no random bytes.
     #[error(transparent)]
     Secret(#[from] secret::Error),
+
+    /// A one-time link could not be read or redeemed.
+    #[error(transparent)]
+    Link(#[from] link::Error),
 }
 
 /// Logs the fault and answers with a page that says nothing about it.
@@ -83,14 +88,15 @@ impl IntoResponse for Error {
 
         let status = http::StatusCode::INTERNAL_SERVER_ERROR;
 
-        problem(status, "Something went wrong", "Try again in a moment.")
+        notice(status, "Something went wrong", "Try again in a moment.")
     }
 }
 
-/// The page for a request that was refused or failed.
+/// A page with a few words and a way to the login page: for a request that was refused
+/// or failed, and for one that is done.
 #[derive(Template)]
-#[template(path = "problem.html")]
-struct ProblemPage<'a> {
+#[template(path = "notice.html")]
+struct NoticePage<'a> {
     /// What happened, in a few words.
     title: &'a str,
 
@@ -136,7 +142,8 @@ pub fn html(
     Ok((status, headers, body).into_response())
 }
 
-/// Builds the page that tells a person that a request was refused or failed.
+/// Builds a page of a few words with a button to the login page. It tells a person that
+/// a request was refused, that it failed, or that it is done.
 ///
 /// # Examples
 ///
@@ -144,14 +151,14 @@ pub fn html(
 /// use axum::http;
 /// use identity::page;
 ///
-/// let response = page::problem(http::StatusCode::FORBIDDEN, "This form has expired", "Open it again.");
+/// let response = page::notice(http::StatusCode::FORBIDDEN, "This form has expired", "Open it again.");
 ///
 /// assert_eq!(response.status(), http::StatusCode::FORBIDDEN);
 /// ```
-pub fn problem(status: http::StatusCode, title: &str, message: &str) -> axum::response::Response {
+pub fn notice(status: http::StatusCode, title: &str, message: &str) -> axum::response::Response {
     // The page has no value that can fail to format. If it fails anyway, the words alone
     // still tell the person what happened.
-    html(status, &ProblemPage { title, message })
+    html(status, &NoticePage { title, message })
         .unwrap_or_else(|_| (status, title.to_owned()).into_response())
 }
 
@@ -342,7 +349,7 @@ impl IntoResponse for Refusal {
     fn into_response(self) -> axum::response::Response {
         let message = "Open the page again and send the form from there.";
 
-        problem(
+        notice(
             http::StatusCode::FORBIDDEN,
             "This form could not be accepted",
             message,

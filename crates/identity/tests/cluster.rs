@@ -31,7 +31,7 @@ const CREATE: &str =
 type Case = (&'static str, fn(&mut common::cluster::Cluster));
 
 /// The tests, in the order they run.
-const CASES: [Case; 8] = [
+const CASES: [Case; 9] = [
     (
         "nodes_that_start_together_create_one_active_key_per_algorithm",
         nodes_that_start_together_create_one_active_key_per_algorithm,
@@ -59,6 +59,10 @@ const CASES: [Case; 8] = [
     (
         "cluster_refuses_writes_with_two_nodes_down",
         cluster_refuses_writes_with_two_nodes_down,
+    ),
+    (
+        "link_used_on_two_nodes_at_once_sets_one_password",
+        link_used_on_two_nodes_at_once_sets_one_password,
     ),
     (
         "node_started_on_an_empty_directory_copies_the_data",
@@ -481,6 +485,71 @@ fn session_started_on_one_node_is_accepted_by_the_others_at_once(
                 Some(&started.session),
                 "node {reader}, round {round}"
             );
+        }
+    }
+}
+
+fn link_used_on_two_nodes_at_once_sets_one_password(cluster: &mut common::cluster::Cluster) {
+    let now = identity::store::now();
+
+    // Many rounds, because one race proves little.
+    for round in 0..20 {
+        let writer = cluster.node(round % 3 + 1);
+        let draft = identity::user::Draft::new(common::unique_email());
+        let user = writer
+            .block_on(identity::user::create(writer.store(), &draft, now))
+            .unwrap();
+        let purpose = identity::link::Purpose::Invite;
+        let issued = writer
+            .block_on(identity::link::issue(
+                writer.store(),
+                &user.id,
+                purpose,
+                now,
+            ))
+            .unwrap();
+        let token = issued.token.expose();
+
+        let outcomes: Vec<(String, bool)> = std::thread::scope(|scope| {
+            let racers: Vec<_> = cluster
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(index, node)| {
+                    scope.spawn(move || {
+                        let hash = format!("hash of node {index}");
+                        let redeem = identity::link::redeem(node.store(), token, &hash, now);
+                        let won = node.block_on(redeem).unwrap();
+
+                        (hash, won)
+                    })
+                })
+                .collect();
+
+            racers
+                .into_iter()
+                .map(|racer| racer.join().unwrap())
+                .collect()
+        });
+
+        let winners: Vec<&String> = outcomes
+            .iter()
+            .filter_map(|(hash, won)| won.then_some(hash))
+            .collect();
+
+        assert_eq!(winners.len(), 1, "round {round}: {outcomes:?}");
+
+        // The password that is stored is the one of the winner, on every node.
+        for node in &cluster.nodes {
+            let stored = common::poll("the password to replicate", REPLICATION_DEADLINE, || {
+                let found = node
+                    .block_on(identity::user::find_credentials(node.store(), &user.email))
+                    .unwrap();
+
+                found.and_then(|credentials| credentials.password_hash)
+            });
+
+            assert_eq!(&stored, winners[0], "round {round}");
         }
     }
 }

@@ -6,6 +6,7 @@
 //!
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
 //! - [`key`]: the signing keys, made once and stored sealed.
+//! - [`link`]: one-time links that let a user set a password.
 //! - [`login`]: signing in with an email address and a password.
 //! - [`oauth`]: the protocol routes: JWKS and the discovery documents.
 //! - [`page`]: what the HTML pages share: their policy, CSRF protection and stylesheet.
@@ -19,6 +20,7 @@
 
 pub mod config;
 pub mod key;
+pub mod link;
 pub mod login;
 pub mod oauth;
 pub mod page;
