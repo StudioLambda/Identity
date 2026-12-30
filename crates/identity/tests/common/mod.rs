@@ -683,45 +683,29 @@ pub fn totp_code(secret: &str, now: i64) -> String {
     totp.generate(u64::try_from(now).unwrap()).to_string()
 }
 
+/// Returns the data the server put into a page, which the script of the pages draws. Its
+/// `page` says which one it is.
+pub fn page_data(page: &str) -> serde_json::Value {
+    let marker = r#"<script id="page" type="application/json">"#;
+    let start = page.find(marker).expect("not one of our pages") + marker.len();
+    let end = page[start..].find('<').unwrap();
+
+    serde_json::from_str(&page[start..start + end]).unwrap()
+}
+
 /// Returns the value of the hidden form field `name` in a page.
 pub fn hidden_field(page: &str, name: &str) -> String {
-    let marker = format!("name=\"{name}\" value=\"");
-    let start = page
-        .find(&marker)
+    page_data(page)[name]
+        .as_str()
         .unwrap_or_else(|| panic!("no field `{name}`"))
-        + marker.len();
-    let end = page[start..].find('"').unwrap();
-
-    unescape(&page[start..start + end])
+        .to_owned()
 }
 
-/// Returns where a page that sends the browser on sends it: the address of its refresh.
+/// Returns where a page that sends the browser on sends it.
 pub fn forward_target(page: &str) -> String {
-    let marker = r#"<meta http-equiv="refresh" content="0;url="#;
-    let start = page
-        .find(marker)
-        .expect("the page does not send the browser on")
-        + marker.len();
-    let end = page[start..].find('"').unwrap();
+    assert_eq!(page_data(page)["page"], "forward");
 
-    unescape(&page[start..start + end])
-}
-
-/// Decodes the character references the templates write, as a browser does.
-pub fn unescape(text: &str) -> String {
-    let references = [
-        ("&#60;", "<"),
-        ("&#62;", ">"),
-        ("&#34;", "\""),
-        ("&#39;", "'"),
-        ("&#38;", "&"),
-    ];
-
-    references
-        .iter()
-        .fold(text.to_owned(), |decoded, (reference, character)| {
-            decoded.replace(reference, character)
-        })
+    hidden_field(page, "location")
 }
 
 /// What a test of the suite receives: the store the tests share, and routers over it.

@@ -98,7 +98,10 @@ async fn assert_redirect_refused(app: &common::App, redirect_uri: &str) {
         response.headers().get("location").is_none(),
         "{redirect_uri}"
     );
-    assert!(!common::text(response).await.contains("http-equiv"));
+    assert_eq!(
+        common::page_data(&common::text(response).await)["page"],
+        "notice"
+    );
 }
 
 async fn redirect_uri_in_another_case_is_refused(app: common::App) {
@@ -697,8 +700,9 @@ async fn no_page_can_be_framed(app: common::App) {
             policy.contains("frame-ancestors 'none'"),
             "{name}: {policy}"
         );
-        // And nothing on it may run a script or post a form elsewhere.
+        // And nothing on it may run a script of someone else or post a form elsewhere.
         assert!(policy.contains("default-src 'none'"), "{name}: {policy}");
+        assert!(policy.contains("script-src 'self';"), "{name}: {policy}");
         assert!(policy.contains("form-action 'self'"), "{name}: {policy}");
         assert!(!policy.contains("unsafe"), "{name}: {policy}");
     }

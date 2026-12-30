@@ -1,11 +1,12 @@
 'use client'
 
 import { use, ViewTransition } from 'react'
-import { KeyRound, Smartphone } from 'lucide-react'
-import { Button, Item, LocalTime, Section, Stack, Text } from '@studiolambda/design'
+import { KeyRound, Lock, Smartphone } from 'lucide-react'
+import { Button, Item, LocalTime, Stack } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
-import { type Factor } from 'console:api/schema'
+import { type Factor, type User } from 'console:api/schema'
 import { ConfirmDialog } from 'console:components/ConfirmDialog'
+import { Panel } from 'console:components/Panel'
 
 function toName({ kind, name }: Factor) {
   if (kind === 'totp') {
@@ -15,31 +16,45 @@ function toName({ kind, name }: Factor) {
   return name === '' ? 'Passkey' : name
 }
 
+function describePassword({ has_password }: User, hasFactors: boolean) {
+  if (!has_password) {
+    return 'None yet. A link lets them set one.'
+  }
+
+  return hasFactors ? 'Set' : 'Set, and enough to sign in'
+}
+
 /**
  * Props for the UserFactors component.
  */
 interface UserFactorsProps {
-  readonly userId: string
+  readonly user: User
 }
 
 /**
- * Renders what a user proves who they are with, besides the password.
+ * Renders what a user proves who they are with.
  */
-export function UserFactors({ userId }: UserFactorsProps) {
+export function UserFactors({ user }: UserFactorsProps) {
   const { get, send, refresh } = useApi()
-  const { data: factors } = use(get('/users/{user_id}/factors', { path: { user_id: userId } }))
+  const { data: factors } = use(get('/users/{user_id}/factors', { path: { user_id: user.id } }))
 
   async function remove(factorId: string) {
     await send('delete', '/users/{user_id}/factors/{factor_id}', {
-      path: { user_id: userId, factor_id: factorId },
+      path: { user_id: user.id, factor_id: factorId },
     })
     refresh()
   }
 
   return (
-    <Section title="Second factors" titleSize="body">
-      {factors.length === 0 && <Text tone="soft">None. A password is enough to sign in.</Text>}
+    <Panel title="Sign-in">
       <Stack as="ul" gap="tiny">
+        <Item
+          as="li"
+          flush
+          media={<Lock size={18} />}
+          title="Password"
+          description={describePassword(user, factors.length > 0)}
+        />
         {factors.map((factor) => (
           <ViewTransition key={factor.id}>
             <Item
@@ -78,6 +93,6 @@ export function UserFactors({ userId }: UserFactorsProps) {
           </ViewTransition>
         ))}
       </Stack>
-    </Section>
+    </Panel>
   )
 }

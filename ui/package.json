@@ -8,13 +8,12 @@
   "type": "module",
   "scripts": {
     "dev": "npm run dev --workspace console",
-    "render": "npm run render --workspace login",
     "test": "npm run test --workspace console",
-    "typecheck": "npm run typecheck --workspace console",
+    "typecheck": "npm run typecheck --workspaces",
     "lint": "oxlint --deny-warnings",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
-    "build": "npm run build --workspace console"
+    "build": "npm run build --workspaces"
   },
   "devDependencies": {
     "oxfmt": "^0.84.0",

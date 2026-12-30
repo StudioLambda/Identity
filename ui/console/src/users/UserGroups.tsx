@@ -2,10 +2,11 @@
 
 import { use, ViewTransition } from 'react'
 import { Users } from 'lucide-react'
-import { Button, Field, Item, Link, Section, Select, Stack, Text } from '@studiolambda/design'
+import { Button, Field, Item, Link, Select, Stack, Text } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
 import { report } from 'console:api/attempt'
 import { FormDialog } from 'console:components/FormDialog'
+import { Panel } from 'console:components/Panel'
 
 /**
  * Props for the UserGroups component.
@@ -42,12 +43,11 @@ export function UserGroups({ userId }: UserGroupsProps) {
   }
 
   return (
-    <Section
+    <Panel
       title="Groups"
-      titleSize="body"
       actions={
         others.length > 0 && (
-          <Button command="show-modal" commandFor="add-group">
+          <Button size="small" command="show-modal" commandFor="add-group">
             Add to a group
           </Button>
         )
@@ -84,6 +84,6 @@ export function UserGroups({ userId }: UserGroupsProps) {
           </Select>
         </Field>
       </FormDialog>
-    </Section>
+    </Panel>
   )
 }

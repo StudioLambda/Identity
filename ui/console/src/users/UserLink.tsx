@@ -34,7 +34,7 @@ export function UserLink({ user }: UserLinkProps) {
 
   return (
     <>
-      <Button variant="solid" disabled={user.disabled} action={() => report(issue)}>
+      <Button disabled={user.disabled} action={() => report(issue)}>
         {purpose === 'invite' ? 'Invite' : 'Reset password'}
       </Button>
       <SecretDialog

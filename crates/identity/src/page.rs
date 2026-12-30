@@ -1,17 +1,17 @@
 //! What every HTML page of Identity shares: how it is served, and how its forms are
 //! protected.
 //!
-//! The pages are the few a browser needs to sign in. They come from `templates/`, which
-//! `ui/login` renders from Design components. They carry no script, except the login page
-//! where passkeys are possible: a browser hands one only to a script.
+//! The pages are the few a browser needs to sign in. `ui/login` draws them in the browser,
+//! with one script and one stylesheet. What the server sends is the data of the page, and
+//! every form posts back to it, so each decision is made here.
 //!
-//! - [`html`] renders a template under [`CONTENT_SECURITY_POLICY`].
-//! - [`html_with_script`] does the same under [`SCRIPT_CONTENT_SECURITY_POLICY`].
+//! - [`show`] answers with a page and its data, under [`CONTENT_SECURITY_POLICY`].
 //! - [`Csrf`] ties a form to the browser it was shown to, and [`check_post`] refuses a
 //!   form that fails that check or comes from another origin.
 //! - [`local_destination`] decides where a browser may be sent after a form.
 
-use askama::Template;
+use std::sync;
+
 use axum::http;
 use axum::http::header;
 use axum::response::IntoResponse;
@@ -31,26 +31,45 @@ use crate::throttle;
 use crate::totp;
 use crate::user;
 
-/// The content security policy of every HTML page: our stylesheet, the icons written into
-/// it, forms that post back to us, and nothing else. No script runs, inline or not, and no
-/// inline style applies.
-pub const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+/// The content security policy of every page: our script, our stylesheet, the icons written
+/// into it, and forms and requests that go back to us. Nothing inline applies, and nothing
+/// comes from elsewhere.
+pub const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
-/// The policy of a page with a script: a file of ours may run and may ask us, and still
-/// nothing inline and nothing from elsewhere.
-pub const SCRIPT_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+/// The path of the script that draws the pages.
+pub const SCRIPT_PATH: &str = "/assets/login.js";
 
 /// The path of the stylesheet of the pages.
 pub const STYLESHEET_PATH: &str = "/assets/login.css";
 
-/// The stylesheet, rendered by `ui/login` from the Design components the pages use.
+/// The script, built by `ui/login`.
+const SCRIPT: &str = include_str!("../assets/login.js");
+
+/// The stylesheet, built by `ui/login`.
 const STYLESHEET: &str = include_str!("../assets/login.css");
 
-/// The path of the script that signs in with a passkey.
-pub const PASSKEY_SCRIPT_PATH: &str = "/assets/passkey.js";
+/// The document of every page up to its data. The addresses carry a digest of the content,
+/// so a browser can keep both files.
+static HEAD: sync::LazyLock<String> = sync::LazyLock::new(|| {
+    let script = secret::Digest::of(SCRIPT).to_hex();
+    let stylesheet = secret::Digest::of(STYLESHEET).to_hex();
 
-/// The script, copied by `ui/login` from its source there.
-const PASSKEY_SCRIPT: &str = include_str!("../assets/passkey.js");
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="{STYLESHEET_PATH}?v={stylesheet}">
+<script defer src="{SCRIPT_PATH}?v={script}"></script>
+</head>
+<body>
+<div id="root"></div>
+<noscript>Turn on JavaScript to continue.</noscript>
+<script id="page" type="application/json">"#
+    )
+});
 
 /// The name of the cookie that holds the CSRF secret of a browser. See
 /// [`session::COOKIE`] for what the prefix does.
@@ -75,9 +94,9 @@ pub const INSECURE_CSRF_COOKIE: &str = "identity-csrf";
 /// ```
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A template failed to render.
-    #[error("rendering a page")]
-    Render(#[from] askama::Error),
+    /// The data of a page could not be written as JSON.
+    #[error("writing the data of a page")]
+    Data(#[from] serde_json::Error),
 
     /// A user could not be read or written.
     #[error(transparent)]
@@ -137,8 +156,7 @@ impl IntoResponse for Error {
 
 /// A page with a few words and a way to the login page: for a request that was refused
 /// or failed, and for one that is done.
-#[derive(Template)]
-#[template(path = "notice.html")]
+#[derive(serde::Serialize)]
 struct NoticePage<'a> {
     /// What happened, in a few words.
     title: &'a str,
@@ -150,12 +168,25 @@ struct NoticePage<'a> {
     is_done: bool,
 }
 
-/// Renders a template as an HTML response with the given status.
+/// The data of a page, with the name that tells the script which one to draw.
+#[derive(serde::Serialize)]
+struct Page<'a, T> {
+    /// The name of the page in `ui/login`.
+    page: &'a str,
+
+    /// What the page shows.
+    #[serde(flatten)]
+    data: &'a T,
+}
+
+/// Answers with the page that `ui/login` knows by `name`, and its data.
+///
+/// The data sits in the document as JSON, which the browser does not run. A `<` in it is
+/// escaped, so no value can end the element it is in.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Render`] when the template fails, which a compiled template only
-/// does when one of its values fails to format.
+/// Returns [`Error::Data`] when the data has no form in JSON.
 ///
 /// # Examples
 ///
@@ -163,64 +194,27 @@ struct NoticePage<'a> {
 /// use axum::http;
 /// use identity::page;
 ///
-/// #[derive(askama::Template)]
-/// #[template(source = "<p>{{ name }}</p>", ext = "html")]
+/// #[derive(serde::Serialize)]
 /// struct Hello<'a> {
 ///     name: &'a str,
 /// }
 ///
-/// let response = page::html(http::StatusCode::OK, &Hello { name: "<Ada>" })?;
+/// let response = page::show(http::StatusCode::OK, "hello", &Hello { name: "<Ada>" })?;
 ///
 /// assert_eq!(response.headers()["content-security-policy"], page::CONTENT_SECURITY_POLICY);
 /// # Ok::<(), page::Error>(())
 /// ```
-pub fn html(
+pub fn show(
     status: http::StatusCode,
-    template: &impl Template,
+    name: &str,
+    data: &impl serde::Serialize,
 ) -> Result<axum::response::Response, Error> {
-    html_under(CONTENT_SECURITY_POLICY, status, template)
-}
-
-/// Renders a template like [`html`], for a page that runs a script of ours.
-///
-/// # Errors
-///
-/// Returns [`Error::Render`] when the template fails.
-///
-/// # Examples
-///
-/// ```
-/// use axum::http;
-/// use identity::page;
-///
-/// #[derive(askama::Template)]
-/// #[template(source = "<p>Hello</p>", ext = "html")]
-/// struct Hello;
-///
-/// let response = page::html_with_script(http::StatusCode::OK, &Hello)?;
-/// let policy = &response.headers()["content-security-policy"];
-///
-/// assert_eq!(policy, page::SCRIPT_CONTENT_SECURITY_POLICY);
-/// # Ok::<(), page::Error>(())
-/// ```
-pub fn html_with_script(
-    status: http::StatusCode,
-    template: &impl Template,
-) -> Result<axum::response::Response, Error> {
-    html_under(SCRIPT_CONTENT_SECURITY_POLICY, status, template)
-}
-
-/// Renders a template as an HTML response under a content security policy.
-fn html_under(
-    policy: &'static str,
-    status: http::StatusCode,
-    template: &impl Template,
-) -> Result<axum::response::Response, Error> {
-    let body = template.render()?;
+    let json = serde_json::to_string(&Page { page: name, data })?.replace('<', "\\u003c");
+    let body = format!("{}{json}</script>\n</body>\n</html>\n", *HEAD);
 
     let headers = [
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-        (header::CONTENT_SECURITY_POLICY, policy),
+        (header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY),
     ];
 
     Ok((status, headers, body).into_response())
@@ -240,27 +234,25 @@ fn html_under(
 /// assert_eq!(response.status(), http::StatusCode::FORBIDDEN);
 /// ```
 pub fn notice(status: http::StatusCode, title: &str, message: &str) -> axum::response::Response {
-    // The page has no value that can fail to format. If it fails anyway, the words alone
-    // still tell the person what happened.
+    // Words always have a form in JSON. If it fails anyway, the title alone
+    // still tells the person what happened.
     let page = NoticePage {
         title,
         message,
         is_done: status.is_success(),
     };
 
-    html(status, &page).unwrap_or_else(|_| (status, title.to_owned()).into_response())
+    show(status, "notice", &page).unwrap_or_else(|_| (status, title.to_owned()).into_response())
 }
 
 /// The page that sends a browser on after a form, when the way may end at a client.
-#[derive(Template)]
-#[template(path = "forward.html")]
+#[derive(serde::Serialize)]
 struct ForwardPage<'a> {
     /// Where the browser goes next.
     location: &'a str,
 }
 
-/// Builds a page that sends the browser on to `location` at once, with a link for a
-/// browser that does not.
+/// Builds a page that says to wait a moment, and then sends the browser on to `location`.
 ///
 /// A form whose answer is a redirect makes the browser hold every hop of the chain
 /// against `form-action` of the page the form was on. A chain that ends at a client,
@@ -278,12 +270,12 @@ struct ForwardPage<'a> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Render`] when the template fails.
+/// Returns [`Error::Data`] when the data has no form in JSON.
 pub fn forward(location: &str) -> Result<axum::response::Response, Error> {
-    html(http::StatusCode::OK, &ForwardPage { location })
+    show(http::StatusCode::OK, "forward", &ForwardPage { location })
 }
 
-/// Returns the routes the pages need: the stylesheet and the script.
+/// Returns the routes the pages need: the script and the stylesheet.
 ///
 /// # Examples
 ///
@@ -293,19 +285,19 @@ pub fn forward(location: &str) -> Result<axum::response::Response, Error> {
 /// ```
 pub fn routes() -> axum::Router<server::State> {
     axum::Router::new()
+        .route(SCRIPT_PATH, routing::get(script))
         .route(STYLESHEET_PATH, routing::get(stylesheet))
-        .route(PASSKEY_SCRIPT_PATH, routing::get(passkey_script))
 }
 
-/// Answers `GET /assets/login.css`. The pages link it with a hash of its content in the
+/// Answers `GET /assets/login.js`. The pages link it with a digest of its content in the
 /// query, so a browser may keep it for good.
+async fn script() -> impl IntoResponse {
+    asset("text/javascript; charset=utf-8", SCRIPT)
+}
+
+/// Answers `GET /assets/login.css`, linked in the same way.
 async fn stylesheet() -> impl IntoResponse {
     asset("text/css; charset=utf-8", STYLESHEET)
-}
-
-/// Answers `GET /assets/passkey.js`, linked in the same way.
-async fn passkey_script() -> impl IntoResponse {
-    asset("text/javascript; charset=utf-8", PASSKEY_SCRIPT)
 }
 
 /// Builds the answer with a file whose address changes with its content.

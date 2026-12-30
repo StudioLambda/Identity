@@ -117,19 +117,17 @@ async fn page_names_the_client_and_the_scopes_in_plain_words(app: common::App) {
     let mut scene = scene(&app).await;
     let (page, _) = open(&mut scene, &[("scope", "openid email groups")]).await;
 
-    assert!(page.contains("Wiki of the team wants to sign you in"));
-    assert!(page.contains(&format!(
-        "You are signed in as {}.",
-        scene.person.user.email
-    )));
-    assert!(page.contains("<li>Know that it is you</li>"));
-    assert!(page.contains("<li>See your email address</li>"));
-    assert!(page.contains("<li>See which groups you are in</li>"));
-    assert!(!page.contains("See your name"));
-    assert!(page.contains(r#"<form action="/consent" method="post">"#));
-    assert!(page.contains(r#"value="approve""#));
-    assert!(page.contains(r#"value="deny""#));
-    assert!(!page.contains("<script"));
+    let data = common::page_data(&page);
+    let scopes = [
+        "Know that it is you",
+        "See your email address",
+        "See which groups you are in",
+    ];
+
+    assert_eq!(data["page"], "consent");
+    assert_eq!(data["client"], "Wiki of the team");
+    assert_eq!(data["email"], scene.person.user.email);
+    assert_eq!(data["scopes"], serde_json::json!(scopes));
 }
 
 async fn approval_goes_back_to_the_request_and_gets_a_code(app: common::App) {

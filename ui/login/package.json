@@ -3,12 +3,22 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "render": "node render.mjs"
+    "typecheck": "tsc",
+    "build": "vite build"
   },
   "dependencies": {
-    "@studiolambda/design": "2.3.0",
+    "@studiolambda/design": "2.4.0",
     "lucide-react": "^1.96.0",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0"
+    "motion": "^15.0.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "oxc-transform-react": "^0.164.0",
+    "vite": "^8.4.5"
   }
 }

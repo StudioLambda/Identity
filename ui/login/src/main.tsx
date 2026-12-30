@@ -1,0 +1,31 @@
+import { type ComponentType } from 'react'
+import { createRoot } from 'react-dom/client'
+import { ConsentPage } from 'login:pages/ConsentPage'
+import { ForwardPage } from 'login:pages/ForwardPage'
+import { LoginPage } from 'login:pages/LoginPage'
+import { NoticePage } from 'login:pages/NoticePage'
+import { SetPasswordPage } from 'login:pages/SetPasswordPage'
+import { SignedInPage } from 'login:pages/SignedInPage'
+import { SignOutPage } from 'login:pages/SignOutPage'
+import { TotpPage } from 'login:pages/TotpPage'
+import '@studiolambda/design/styles.css'
+
+/**
+ * Every page, by the name that the server knows it by.
+ */
+const pages = {
+  'consent': ConsentPage,
+  'forward': ForwardPage,
+  'login': LoginPage,
+  'notice': NoticePage,
+  'set-password': SetPasswordPage,
+  'sign-out': SignOutPage,
+  'signed-in': SignedInPage,
+  'totp': TotpPage,
+}
+
+// The server writes the name of the page and its data into the document.
+const { page, ...data } = JSON.parse(document.getElementById('page')!.textContent)
+const Page = pages[page as keyof typeof pages] as ComponentType
+
+createRoot(document.getElementById('root')!).render(<Page {...data} />)

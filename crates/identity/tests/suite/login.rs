@@ -18,7 +18,7 @@ use identity::user;
 use crate::common;
 
 crate::harness![
-    login_page_is_a_form,
+    login_page_has_no_error_at_first,
     login_page_sets_the_policy_for_html,
     right_password_starts_a_session,
     login_returns_to_a_local_destination,
@@ -36,7 +36,7 @@ crate::harness![
     new_login_ends_the_session_the_browser_had,
     signed_in_browser_is_sent_on_from_the_login_page,
     weaker_hash_is_upgraded_at_login,
-    stylesheet_is_served_for_good,
+    script_and_stylesheet_are_served_for_good,
 ];
 
 /// A browser that has opened the login page, and the CSRF field of its form.
@@ -68,15 +68,14 @@ async fn sign_in(
     (browser, response)
 }
 
-async fn login_page_is_a_form(app: common::App) {
+async fn login_page_has_no_error_at_first(app: common::App) {
     let mut browser = common::Browser::new(app.router());
     let page = common::text(browser.get("/login").await).await;
 
-    assert!(page.contains(r#"<form action="/login" method="post">"#));
-    assert!(page.contains(r#"name="email""#));
-    assert!(page.contains(r#"type="password""#));
-    assert!(!page.contains(" style="));
-    assert!(!page.contains(login::FAILED));
+    let data = common::page_data(&page);
+
+    assert_eq!(data["page"], "login");
+    assert_eq!(data["error"], serde_json::Value::Null);
     assert_eq!(common::hidden_field(&page, "csrf").len(), 64);
     assert!(browser.cookie("identity-csrf").is_some());
 }
@@ -88,7 +87,7 @@ async fn login_page_sets_the_policy_for_html(app: common::App) {
 
     assert_eq!(
         headers["content-security-policy"],
-        page::SCRIPT_CONTENT_SECURITY_POLICY
+        page::CONTENT_SECURITY_POLICY
     );
     assert_eq!(headers["content-type"], "text/html; charset=utf-8");
     assert_eq!(headers["x-frame-options"], "DENY");
@@ -123,7 +122,8 @@ async fn right_password_starts_a_session(app: common::App) {
 
     let page = common::text(browser.get("/login").await).await;
 
-    assert!(page.contains(&format!("You are signed in as {}.", person.user.email)));
+    assert_eq!(common::page_data(&page)["page"], "signed-in");
+    assert_eq!(common::hidden_field(&page, "email"), person.user.email);
 }
 
 async fn login_returns_to_a_local_destination(app: common::App) {
@@ -159,7 +159,6 @@ async fn login_returns_to_a_local_destination(app: common::App) {
         common::forward_target(&page),
         "/oauth/authorize?client_id=app&state=x"
     );
-    assert!(page.contains(r#"href="/oauth/authorize?client_id=app&#38;state=x""#));
 }
 
 async fn login_never_leaves_the_origin(app: common::App) {
@@ -205,7 +204,7 @@ async fn wrong_password_is_refused_with_the_form_again(app: common::App) {
     let page = common::text(response).await;
 
     assert!(page.contains(login::FAILED));
-    assert!(page.contains(&format!(r#"value="{}""#, person.user.email)));
+    assert_eq!(common::hidden_field(&page, "email"), person.user.email);
     assert!(!page.contains("not the password at all"));
 }
 
@@ -339,7 +338,7 @@ async fn typed_email_is_escaped_in_the_page(app: common::App) {
     let page = common::text(response).await;
 
     assert!(!page.contains("<script>"));
-    assert!(page.contains("&#60;script&#62;"));
+    assert_eq!(common::hidden_field(&page, "email"), typed);
 }
 
 async fn new_login_ends_the_session_the_browser_had(app: common::App) {
@@ -431,20 +430,22 @@ async fn weaker_hash_is_upgraded_at_login(app: common::App) {
     );
 }
 
-async fn stylesheet_is_served_for_good(app: common::App) {
+async fn script_and_stylesheet_are_served_for_good(app: common::App) {
     let page = common::text(common::get(&app.router(), "/login").await).await;
-    let start = page.find("/assets/login.css?v=").unwrap();
-    let end = page[start..].find('"').unwrap();
-    let response = common::get(&app.router(), &page[start..start + end]).await;
 
-    assert_eq!(response.status(), http::StatusCode::OK);
-    assert_eq!(
-        response.headers()["content-type"],
-        "text/css; charset=utf-8"
-    );
-    assert_eq!(
-        response.headers()["cache-control"],
-        "public, max-age=31536000, immutable"
-    );
-    assert!(common::text(response).await.starts_with("@layer"));
+    for (path, content_type) in [
+        (page::SCRIPT_PATH, "text/javascript; charset=utf-8"),
+        (page::STYLESHEET_PATH, "text/css; charset=utf-8"),
+    ] {
+        let start = page.find(&format!("{path}?v=")).unwrap();
+        let end = page[start..].find('"').unwrap();
+        let response = common::get(&app.router(), &page[start..start + end]).await;
+
+        assert_eq!(response.status(), http::StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], content_type);
+        assert_eq!(
+            response.headers()["cache-control"],
+            "public, max-age=31536000, immutable"
+        );
+    }
 }

@@ -1,11 +1,23 @@
 'use client'
 
 import { use } from 'react'
-import { Pencil, Trash2, Users } from 'lucide-react'
-import { Button, Field, Input, Item, Section, Stack, toast } from '@studiolambda/design'
+import { Users } from 'lucide-react'
+import {
+  Button,
+  DescriptionItem,
+  Field,
+  Input,
+  LocalTime,
+  Menu,
+  MenuItem,
+  toast,
+} from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
 import { ConfirmDialog } from 'console:components/ConfirmDialog'
 import { FormDialog } from 'console:components/FormDialog'
+import { openDialog } from 'console:components/openDialog'
+import { Panel } from 'console:components/Panel'
+import { ProfileLayout } from 'console:components/ProfileLayout'
 import { Members } from 'console:groups/Members'
 import { type PageProps } from 'console:pages/pages'
 
@@ -35,53 +47,41 @@ export function GroupPage({ id }: PageProps) {
   }
 
   return (
-    <Section
-      level={1}
-      titleSize="heading"
+    <ProfileLayout
       media={<Users size={26} />}
       title={group.name}
       description={isFixed ? 'Its members manage this Identity.' : undefined}
-      gap="huge"
+      facts={
+        <>
+          <DescriptionItem term="Created">
+            <LocalTime value={group.created_at} format={{ dateStyle: 'medium' }} />
+          </DescriptionItem>
+          <DescriptionItem term="Id">{group.id}</DescriptionItem>
+        </>
+      }
       actions={
-        <Button variant="solid" command="show-modal" commandFor="add-member">
-          Add a member
-        </Button>
-      }>
-      <Members groupId={id} groupName={group.name} />
-      {!isFixed && (
-        <Section title="Group" titleSize="body">
-          <Stack as="ul" gap="tiny">
-            <Item
-              as="li"
-              flush
-              media={<Pencil size={18} />}
-              title="Rename"
-              description="Apps that look for the old name stop finding it."
-              actions={
-                <Button size="small" command="show-modal" commandFor="rename-group">
-                  Rename
-                </Button>
-              }
-            />
-            <Item
-              as="li"
-              flush
-              media={<Trash2 size={18} />}
-              title="Delete"
-              description="Its members stay as users."
-              actions={
-                <Button
-                  size="small"
-                  variant="danger"
-                  command="show-modal"
-                  commandFor="delete-group">
+        <>
+          <Button variant="solid" command="show-modal" commandFor="add-member">
+            Add a member
+          </Button>
+          {!isFixed && (
+            <>
+              <Button popoverTarget="group-actions" aria-haspopup="menu">
+                More
+              </Button>
+              <Menu id="group-actions" label="More">
+                <MenuItem action={() => openDialog('rename-group')}>Rename</MenuItem>
+                <MenuItem variant="danger" action={() => openDialog('delete-group')}>
                   Delete
-                </Button>
-              }
-            />
-          </Stack>
-        </Section>
-      )}
+                </MenuItem>
+              </Menu>
+            </>
+          )}
+        </>
+      }>
+      <Panel title="Members">
+        <Members groupId={id} groupName={group.name} />
+      </Panel>
       <FormDialog id="rename-group" title="Rename the group" submitLabel="Rename" action={rename}>
         <Field
           label="Name"
@@ -98,6 +98,6 @@ export function GroupPage({ id }: PageProps) {
         action={remove}>
         Its members stay as users. This cannot be undone.
       </ConfirmDialog>
-    </Section>
+    </ProfileLayout>
   )
 }

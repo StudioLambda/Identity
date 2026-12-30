@@ -9,7 +9,6 @@ import {
   Input,
   Item,
   LocalTime,
-  Section,
   Stack,
   Text,
 } from '@studiolambda/design'
@@ -19,6 +18,7 @@ import { createPasskey } from 'console:account/createPasskey'
 import { Reauthentication, toReauthentication } from 'console:account/Reauthentication'
 import { ConfirmDialog } from 'console:components/ConfirmDialog'
 import { FormDialog } from 'console:components/FormDialog'
+import { Panel } from 'console:components/Panel'
 
 /**
  * Props for the Passkeys component.
@@ -64,12 +64,11 @@ export function Passkeys({ hasPassword }: PasskeysProps) {
   }
 
   return (
-    <Section
+    <Panel
       title="Passkeys"
-      titleSize="body"
-      description="Sign in with your fingerprint, your face or the lock of your device."
+      description="Sign in with your fingerprint or your face."
       actions={
-        <Button command="show-modal" commandFor="add-passkey">
+        <Button size="small" command="show-modal" commandFor="add-passkey">
           Add a passkey
         </Button>
       }>
@@ -132,6 +131,6 @@ export function Passkeys({ hasPassword }: PasskeysProps) {
         </Field>
         <Reauthentication hasPassword={hasPassword} />
       </FormDialog>
-    </Section>
+    </Panel>
   )
 }

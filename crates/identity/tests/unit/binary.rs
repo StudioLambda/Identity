@@ -106,9 +106,9 @@ fn binary_logs_the_link_of_the_first_administrator_once() {
 
     assert!(path.starts_with("/link/"));
     assert_eq!(page.status, 200);
-    assert!(
-        page.body
-            .contains("Choose a password for admin@example.com.")
+    assert_eq!(
+        common::hidden_field(&page.body, "email"),
+        "admin@example.com"
     );
 
     common::signal(&first.process, "KILL");

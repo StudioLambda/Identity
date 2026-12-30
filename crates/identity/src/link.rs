@@ -13,7 +13,6 @@
 
 use std::time::Duration;
 
-use askama::Template;
 use axum::extract;
 use axum::http;
 use axum::routing;
@@ -418,11 +417,10 @@ pub async fn redeem(
 }
 
 /// The form that sets a password.
-#[derive(Template)]
-#[template(path = "set-password.html")]
+#[derive(serde::Serialize)]
 struct SetPasswordPage<'a> {
-    /// The initials of the person, shown until there is a picture.
-    initials: &'a str,
+    /// The name of the person, or nothing.
+    name: &'a str,
 
     /// What is wrong with the password of the last try, if anything.
     error: Option<&'a str>,
@@ -502,7 +500,7 @@ async fn show(
     let csrf = page::Csrf::issue(state.settings(), &headers)?;
     let action = format!("{PATH_PREFIX}{token}");
     let form = SetPasswordPage {
-        initials: &user.initials(),
+        name: &user.name,
         error: None,
         csrf: csrf.field(),
         action: &action,
@@ -510,7 +508,7 @@ async fn show(
         email: &user.email,
     };
 
-    Ok(csrf.attach(page::html(http::StatusCode::OK, &form)?))
+    Ok(csrf.attach(page::show(http::StatusCode::OK, "set-password", &form)?))
 }
 
 /// Answers `POST /link/{token}`: checks the form and the new password, sets it and uses
@@ -538,7 +536,7 @@ async fn submit(
         let error = sentence(&weakness.to_string());
         let action = format!("{PATH_PREFIX}{token}");
         let page = SetPasswordPage {
-            initials: &user.initials(),
+            name: &user.name,
             error: Some(&error),
             csrf: &form.csrf,
             action: &action,
@@ -546,7 +544,11 @@ async fn submit(
             email: &user.email,
         };
 
-        return page::html(http::StatusCode::UNPROCESSABLE_ENTITY, &page);
+        return page::show(
+            http::StatusCode::UNPROCESSABLE_ENTITY,
+            "set-password",
+            &page,
+        );
     }
 
     let hash = state.passwords().hash(&form.password).await?;
