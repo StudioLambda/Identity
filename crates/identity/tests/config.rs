@@ -350,3 +350,29 @@ fn cluster_reads_its_drain_and_rejects_one_that_is_too_short() {
 
     assert_eq!(error.setting(), config::STORE_DRAIN);
 }
+
+#[test]
+fn environment_reads_the_first_administrator() {
+    let mut variables = variables();
+
+    variables.insert(config::BOOTSTRAP_EMAIL, " Ada@Example.com ".to_owned());
+
+    let settings = read(&variables).unwrap();
+
+    assert_eq!(settings.bootstrap_email.as_deref(), Some("ada@example.com"));
+}
+
+#[test]
+fn environment_with_a_first_administrator_that_is_no_address_names_it() {
+    let mut variables = variables();
+
+    variables.insert(config::BOOTSTRAP_EMAIL, "not an address".to_owned());
+
+    let error = read(&variables).unwrap_err();
+
+    assert_eq!(error.setting(), config::BOOTSTRAP_EMAIL);
+    assert_eq!(
+        error.to_string(),
+        "IDENTITY_BOOTSTRAP_EMAIL must be an email address"
+    );
+}

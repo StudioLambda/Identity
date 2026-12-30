@@ -18,6 +18,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use crate::password;
+use crate::user;
 
 /// The variable that holds the directory of the embedded store.
 pub const DATA_DIR: &str = "IDENTITY_DATA_DIR";
@@ -58,6 +59,9 @@ pub const KEY_ROTATION_INTERVAL: &str = "IDENTITY_KEY_ROTATION_INTERVAL";
 
 /// The variable that holds the id of this node in the cluster.
 pub const NODE_ID: &str = "IDENTITY_NODE_ID";
+
+/// The variable that holds the email address of the first administrator.
+pub const BOOTSTRAP_EMAIL: &str = "IDENTITY_BOOTSTRAP_EMAIL";
 
 /// The variable that holds the list of cluster nodes.
 pub const NODES: &str = "IDENTITY_NODES";
@@ -735,6 +739,10 @@ pub struct Settings {
     /// How much work hashing one password is.
     pub password_cost: password::Cost,
 
+    /// The address of the first administrator, trimmed and lowercased, or `None` to
+    /// create none. It only matters while there is no administrator.
+    pub bootstrap_email: Option<String>,
+
     /// How long a signing key signs before a rotation prepares its successor.
     pub key_rotation_interval: Duration,
 
@@ -786,6 +794,7 @@ impl Settings {
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             key_refresh_interval: DEFAULT_KEY_REFRESH_INTERVAL,
             password_cost: password::Cost::default(),
+            bootstrap_email: None,
             key_rotation_interval: DEFAULT_KEY_ROTATION_INTERVAL,
             key_promotion_delay: DEFAULT_KEY_PROMOTION_DELAY,
             key_retirement_delay: DEFAULT_KEY_RETIREMENT_DELAY,
@@ -884,6 +893,10 @@ impl Settings {
 
         if let Some(interval) = variables.seconds(KEY_ROTATION_INTERVAL)? {
             builder = builder.key_rotation_interval(interval);
+        }
+
+        if let Some(email) = variables.text(BOOTSTRAP_EMAIL) {
+            builder = builder.bootstrap_email(email);
         }
 
         for network in variables.list(TRUSTED_PROXIES) {
@@ -1053,6 +1066,9 @@ pub struct Builder {
 
     /// See [`Settings::password_cost`].
     password_cost: password::Cost,
+
+    /// See [`Settings::bootstrap_email`].
+    bootstrap_email: Option<String>,
 
     /// See [`Settings::key_rotation_interval`].
     key_rotation_interval: Duration,
@@ -1272,6 +1288,30 @@ impl Builder {
         self
     }
 
+    /// Names the first administrator. At its start, an instance that finds no
+    /// administrator creates this user and logs a one-time link that sets their password.
+    /// The default is to create none.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let settings = config::Settings::builder("data", "https://id.example.com")
+    ///     .master_key(config::MasterKey::new([7; 32]))
+    ///     .bootstrap_email(" Ada@Example.com ")
+    ///     .build()?;
+    ///
+    /// assert_eq!(settings.bootstrap_email.as_deref(), Some("ada@example.com"));
+    /// # Ok::<(), config::Error>(())
+    /// ```
+    #[must_use]
+    pub fn bootstrap_email(mut self, email: impl Into<String>) -> Self {
+        self.bootstrap_email = Some(email.into());
+
+        self
+    }
+
     /// Sets how much work hashing one password is. The default is the OWASP minimum,
     /// [`password::Cost::default`]. Raising it upgrades each user at their next login.
     ///
@@ -1389,7 +1429,8 @@ impl Builder {
     ///
     /// Returns [`Error::Missing`] when no master key was set. Returns [`Error::Invalid`]
     /// when the issuer is not a bare `https` origin (`http` is accepted only for a loopback
-    /// host), when the idle limit of a session is longer than its life, or when the cluster
+    /// host), when the idle limit of a session is longer than its life, when the address of the
+    /// first administrator is not one, or when the cluster
     /// has no node 1, repeats an id, does not list this node, or has a secret shorter than
     /// [`MIN_SECRET_LENGTH`] characters.
     ///
@@ -1421,6 +1462,12 @@ impl Builder {
             cluster.validate()?;
         }
 
+        let bootstrap_email = self
+            .bootstrap_email
+            .map(|email| user::normalize_email(&email))
+            .transpose()
+            .map_err(|_| InvalidError::new(BOOTSTRAP_EMAIL, "must be an email address"))?;
+
         Ok(Settings {
             data_dir: self.data_dir,
             issuer,
@@ -1435,6 +1482,7 @@ impl Builder {
             request_timeout: self.request_timeout,
             key_refresh_interval: self.key_refresh_interval,
             password_cost: self.password_cost,
+            bootstrap_email,
             key_rotation_interval: self.key_rotation_interval,
             key_promotion_delay: self.key_promotion_delay,
             key_retirement_delay: self.key_retirement_delay,

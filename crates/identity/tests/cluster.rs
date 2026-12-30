@@ -31,7 +31,7 @@ const CREATE: &str =
 type Case = (&'static str, fn(&mut common::cluster::Cluster));
 
 /// The tests, in the order they run.
-const CASES: [Case; 9] = [
+const CASES: [Case; 10] = [
     (
         "nodes_that_start_together_create_one_active_key_per_algorithm",
         nodes_that_start_together_create_one_active_key_per_algorithm,
@@ -59,6 +59,10 @@ const CASES: [Case; 9] = [
     (
         "cluster_refuses_writes_with_two_nodes_down",
         cluster_refuses_writes_with_two_nodes_down,
+    ),
+    (
+        "nodes_that_start_together_create_one_administrator_and_one_link",
+        nodes_that_start_together_create_one_administrator_and_one_link,
     ),
     (
         "link_used_on_two_nodes_at_once_sets_one_password",
@@ -552,4 +556,70 @@ fn link_used_on_two_nodes_at_once_sets_one_password(cluster: &mut common::cluste
             assert_eq!(&stored, winners[0], "round {round}");
         }
     }
+}
+
+/// Returns the one number a counting query finds in the copy of a node.
+fn count(node: &common::cluster::Node, query: &'static str) -> i64 {
+    let rows = node
+        .block_on(node.store().client().query_raw(query, hiqlite::params!()))
+        .unwrap();
+
+    rows.into_iter().next().unwrap().get("count")
+}
+
+fn nodes_that_start_together_create_one_administrator_and_one_link(
+    cluster: &mut common::cluster::Cluster,
+) {
+    let now = identity::store::now();
+
+    // What every instance does at its start, on all three at once.
+    let invites: Vec<identity::bootstrap::Invite> = std::thread::scope(|scope| {
+        let starters: Vec<_> = cluster
+            .nodes
+            .iter()
+            .map(|node| {
+                scope.spawn(move || {
+                    let run = identity::bootstrap::run(node.store(), node.settings(), now);
+
+                    node.block_on(run).unwrap()
+                })
+            })
+            .collect();
+
+        starters
+            .into_iter()
+            .filter_map(|starter| starter.join().unwrap())
+            .collect()
+    });
+
+    assert_eq!(invites.len(), 1, "{invites:?}");
+    assert_eq!(invites[0].email, common::cluster::BOOTSTRAP_EMAIL);
+
+    let members = "SELECT COUNT(*) AS count FROM group_members
+        JOIN groups ON groups.id = group_members.group_id WHERE groups.name = 'admins'";
+    let users = "SELECT COUNT(*) AS count FROM users WHERE email = 'first-admin@example.com'";
+    let links = "SELECT COUNT(*) AS count FROM links
+        JOIN users ON users.id = links.user_id
+        WHERE users.email = 'first-admin@example.com' AND links.used_at IS NULL";
+
+    for node in &cluster.nodes {
+        common::poll(
+            "the administrator to replicate",
+            REPLICATION_DEADLINE,
+            || (count(node, members) == 1).then_some(()),
+        );
+
+        assert_eq!(count(node, users), 1);
+        assert_eq!(count(node, links), 1);
+    }
+
+    // The link that was logged is the one in the store, and a later start makes nothing.
+    let node = cluster.node(2);
+    let token = invites[0].link.rsplit('/').next().unwrap();
+    let found = node.block_on(identity::link::find(node.store(), token, now));
+    let again = node.block_on(identity::bootstrap::run(node.store(), node.settings(), now));
+
+    assert!(found.unwrap().is_some());
+    assert_eq!(again.unwrap(), None);
+    assert_eq!(count(node, links), 1);
 }

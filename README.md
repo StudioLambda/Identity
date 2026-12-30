@@ -21,6 +21,9 @@ It needs a stable [Rust](https://rustup.rs) toolchain.
 IDENTITY_ISSUER=http://localhost:8080 IDENTITY_MASTER_KEY=$(openssl rand -hex 32) cargo run -- serve
 ```
 
+Set `IDENTITY_BOOTSTRAP_EMAIL` at the first start to get the first administrator. The log
+then carries a link that sets their password. It works once, for seven days.
+
 ## Container
 
 The image is one static binary on an empty file system. It runs as a non-root user, needs

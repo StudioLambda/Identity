@@ -78,3 +78,7 @@ harness = false
 [[test]]
 name = "link"
 harness = false
+
+[[test]]
+name = "bootstrap"
+harness = false

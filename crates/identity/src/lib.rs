@@ -4,6 +4,7 @@
 //! tests reach the same public API. Each module is one idea and keeps its types and its
 //! `Error` together:
 //!
+//! - [`bootstrap`]: the first administrator, made at the first start.
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
 //! - [`key`]: the signing keys, made once and stored sealed.
 //! - [`link`]: one-time links that let a user set a password.
@@ -18,6 +19,7 @@
 //! - [`token`]: the claims of ID and access tokens, signing them and verifying our own.
 //! - [`user`]: the people who sign in, and their groups.
 
+pub mod bootstrap;
 pub mod config;
 pub mod key;
 pub mod link;
