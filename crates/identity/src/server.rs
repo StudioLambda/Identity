@@ -17,6 +17,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::config;
 use crate::key;
+use crate::oauth;
 use crate::store;
 
 pub mod middleware;
@@ -122,6 +123,9 @@ pub struct State {
 
     /// The embedded store of this instance.
     store: store::Store,
+
+    /// The signing keys in memory, shared by every clone.
+    keys: key::Cache,
 }
 
 /// Provides construction of the state and access to its parts.
@@ -140,8 +144,42 @@ impl State {
     /// ```
     pub fn new(settings: config::Settings, store: store::Store) -> Self {
         let settings = Arc::new(settings);
+        let keys = key::Cache::new();
 
-        Self { settings, store }
+        Self {
+            settings,
+            store,
+            keys,
+        }
+    }
+
+    /// Replaces the key cache with one that is shared or already filled.
+    ///
+    /// A new state starts with an empty cache, which [`run`] fills. A test that builds
+    /// many routers over one store passes the cache it filled once.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run(settings: identity::config::Settings) -> Result<(), Box<dyn std::error::Error>> {
+    /// use identity::key;
+    /// use identity::server;
+    ///
+    /// let store = identity::store::Store::open(&settings).await?;
+    /// let keys = key::Cache::new();
+    ///
+    /// keys.refresh(&store, &settings.master_key).await?;
+    ///
+    /// let state = server::State::new(settings, store).with_keys(keys);
+    /// # let _ = state;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_keys(mut self, keys: key::Cache) -> Self {
+        self.keys = keys;
+
+        self
     }
 
     /// Returns the settings this server was started with.
@@ -170,6 +208,21 @@ impl State {
     pub fn store(&self) -> &store::Store {
         &self.store
     }
+
+    /// Returns the signing keys this instance holds in memory.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(state: &identity::server::State) {
+    /// let snapshot = state.keys().snapshot();
+    ///
+    /// println!("{} signing keys", snapshot.keys().len());
+    /// # }
+    /// ```
+    pub fn keys(&self) -> &key::Cache {
+        &self.keys
+    }
 }
 
 /// Builds every route of the server.
@@ -191,6 +244,7 @@ pub fn router(state: State) -> axum::Router {
     let routes = axum::Router::new()
         .route("/healthz", routing::get(healthz))
         .route("/readyz", routing::get(readyz))
+        .merge(oauth::routes())
         .with_state(state);
 
     middleware::apply(routes, &settings)
@@ -210,10 +264,17 @@ async fn healthz() -> &'static str {
 /// migrating, that runs an older binary than the schema, or that lost its leader is left
 /// alone until the reason clears.
 async fn readyz(extract::State(state): extract::State<State>) -> (http::StatusCode, String) {
-    match state.store().readiness().await {
-        Ok(()) => (http::StatusCode::OK, "ready".to_owned()),
-        Err(reason) => (http::StatusCode::SERVICE_UNAVAILABLE, reason.to_string()),
+    if let Err(reason) = state.store().readiness().await {
+        return (http::StatusCode::SERVICE_UNAVAILABLE, reason.to_string());
     }
+
+    if !state.keys().snapshot().is_complete() {
+        let reason = "the signing keys are not loaded yet".to_owned();
+
+        return (http::StatusCode::SERVICE_UNAVAILABLE, reason);
+    }
+
+    (http::StatusCode::OK, "ready".to_owned())
 }
 
 /// Runs one instance from start to stop: opens the store, serves, then closes the store.
@@ -255,7 +316,8 @@ pub async fn run(settings: config::Settings) -> Result<()> {
 }
 
 /// Brings the store to what this binary needs, trying again until it succeeds: the
-/// migrations, then the first signing keys.
+/// migrations, then the first signing keys. After that it keeps the key cache fresh, so it
+/// only ends when [`run`] aborts it.
 ///
 /// A failure here is usually a leader change in the middle, which the next try survives.
 /// Until one succeeds the instance stays not ready, and the log says why.
@@ -268,12 +330,26 @@ async fn prepare(state: State, started: std::time::Instant) {
     let milliseconds = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     tracing::info!(milliseconds, "ready");
+
+    let settings = &state.settings;
+    let refresh = state.keys.keep_fresh(
+        &state.store,
+        &settings.master_key,
+        settings.key_refresh_interval,
+    );
+
+    refresh.await;
 }
 
-/// Applies the migrations and creates the first signing keys where none exist.
+/// Applies the migrations, creates the first signing keys where none exist, and loads the
+/// keys into memory.
 async fn prepare_once(state: &State) -> Result<()> {
     state.store.migrate().await?;
     key::ensure(&state.store, &state.settings.master_key).await?;
+    state
+        .keys
+        .refresh(&state.store, &state.settings.master_key)
+        .await?;
 
     Ok(())
 }

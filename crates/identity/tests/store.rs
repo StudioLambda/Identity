@@ -13,9 +13,10 @@ mod common;
 const READY_TARGET: Duration = Duration::from_millis(100);
 
 /// Builds a router over a store that is not shared with other tests.
-fn router(store: &store::Store) -> axum::Router {
+async fn router(store: &store::Store) -> axum::Router {
     let app = common::App {
         store: store.clone(),
+        keys: common::load_keys(store).await,
     };
 
     app.router()
@@ -28,7 +29,7 @@ async fn single_node_on_an_empty_directory_is_ready() {
 
     assert_eq!(store.readiness().await, Ok(()));
 
-    let response = common::get(&router(&store), "/readyz").await;
+    let response = common::get(&router(&store).await, "/readyz").await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     assert_eq!(common::text(response).await, "ready");
@@ -42,7 +43,10 @@ async fn store_is_not_ready_before_its_migrations() {
 
     assert_eq!(store.readiness().await, Err(store::NotReady::Migrating));
 
-    let response = common::get(&router(&store), "/readyz").await;
+    // No key can exist before the migrations, so this router has the empty cache of a
+    // server that just started.
+    let state = identity::server::State::new(settings, store.clone());
+    let response = common::get(&identity::server::router(state), "/readyz").await;
 
     assert_eq!(response.status(), http::StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
@@ -105,7 +109,7 @@ async fn binary_older_than_the_schema_stays_not_ready_and_says_why() {
     assert_eq!(ahead.applied, 900);
     assert!(ahead.known < 900);
 
-    let response = common::get(&router(&second), "/readyz").await;
+    let response = common::get(&router(&second).await, "/readyz").await;
 
     assert_eq!(response.status(), http::StatusCode::SERVICE_UNAVAILABLE);
     assert!(

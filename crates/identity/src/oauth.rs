@@ -1,0 +1,130 @@
+//! The protocol routes, the ones OAuth and OIDC fix the behavior of.
+//!
+//! This module holds what a client reads before it does anything else: the public keys
+//! and the two discovery documents. Both are answered from memory, with no query.
+
+use axum::extract;
+use axum::http;
+use axum::response::IntoResponse;
+use axum::routing;
+
+use crate::key;
+use crate::server;
+
+/// The path of the JWKS document.
+pub const JWKS_PATH: &str = "/oauth/jwks";
+
+/// The path of the authorization endpoint.
+pub const AUTHORIZE_PATH: &str = "/oauth/authorize";
+
+/// The path of the token endpoint.
+pub const TOKEN_PATH: &str = "/oauth/token";
+
+/// The path of the `UserInfo` endpoint.
+pub const USERINFO_PATH: &str = "/oauth/userinfo";
+
+/// The path of the revocation endpoint.
+pub const REVOKE_PATH: &str = "/oauth/revoke";
+
+/// The path of the introspection endpoint.
+pub const INTROSPECT_PATH: &str = "/oauth/introspect";
+
+/// The path of the logout endpoint.
+pub const LOGOUT_PATH: &str = "/oauth/logout";
+
+/// The path of the OIDC discovery document.
+pub const OPENID_CONFIGURATION_PATH: &str = "/.well-known/openid-configuration";
+
+/// The path of the OAuth 2.0 metadata document (RFC 8414), which holds the same content.
+pub const AUTHORIZATION_SERVER_PATH: &str = "/.well-known/oauth-authorization-server";
+
+/// How long a client or a proxy may reuse the keys and the metadata: five minutes.
+///
+/// The delays of a key rotation are built on this value. A key waits longer than this
+/// between being published and signing, so no cache misses it.
+pub const PUBLIC_CACHE_CONTROL: &str = "public, max-age=300";
+
+/// The scopes a client may ask for.
+///
+/// `openid` makes a request an OIDC one, `profile`, `email` and `groups` each release
+/// claims of the user, and `offline_access` asks for a refresh token.
+pub const SCOPES: [&str; 5] = ["openid", "profile", "email", "groups", "offline_access"];
+
+/// Returns the protocol routes, for [`server::router`] to merge.
+///
+/// # Examples
+///
+/// ```
+/// let routes = identity::oauth::routes();
+/// # let _ = routes;
+/// ```
+pub fn routes() -> axum::Router<server::State> {
+    axum::Router::new()
+        .route(JWKS_PATH, routing::get(jwks))
+        .route(OPENID_CONFIGURATION_PATH, routing::get(discovery))
+        .route(AUTHORIZATION_SERVER_PATH, routing::get(discovery))
+}
+
+/// Answers `GET /oauth/jwks` with the public part of every signing key.
+async fn jwks(extract::State(state): extract::State<server::State>) -> impl IntoResponse {
+    let headers = [
+        (http::header::CONTENT_TYPE, "application/json"),
+        (http::header::CACHE_CONTROL, PUBLIC_CACHE_CONTROL),
+    ];
+
+    (headers, state.keys().snapshot().jwks().to_owned())
+}
+
+/// Answers both discovery routes with the metadata of this provider.
+async fn discovery(extract::State(state): extract::State<server::State>) -> impl IntoResponse {
+    let headers = [(http::header::CACHE_CONTROL, PUBLIC_CACHE_CONTROL)];
+    let document = metadata(&state.settings().issuer);
+
+    (headers, axum::Json(document))
+}
+
+/// Builds the discovery document for `issuer`.
+///
+/// It holds every field OIDC Discovery requires, and says what Identity refuses by
+/// leaving it out: only the code flow, only `S256` for PKCE, and no `none` algorithm.
+///
+/// # Examples
+///
+/// ```
+/// let document = identity::oauth::metadata("https://id.example.com");
+///
+/// assert_eq!(document["issuer"], "https://id.example.com");
+/// assert_eq!(document["jwks_uri"], "https://id.example.com/oauth/jwks");
+/// assert_eq!(document["code_challenge_methods_supported"][0], "S256");
+/// ```
+pub fn metadata(issuer: &str) -> serde_json::Value {
+    let at = |path: &str| format!("{issuer}{path}");
+    let algorithms = key::Algorithm::ALL.map(key::Algorithm::as_str);
+    let client_authentication = ["client_secret_basic", "client_secret_post"];
+
+    serde_json::json!({
+        "issuer": issuer,
+        "authorization_endpoint": at(AUTHORIZE_PATH),
+        "token_endpoint": at(TOKEN_PATH),
+        "userinfo_endpoint": at(USERINFO_PATH),
+        "jwks_uri": at(JWKS_PATH),
+        "revocation_endpoint": at(REVOKE_PATH),
+        "introspection_endpoint": at(INTROSPECT_PATH),
+        "end_session_endpoint": at(LOGOUT_PATH),
+        "scopes_supported": SCOPES,
+        "response_types_supported": ["code"],
+        "response_modes_supported": ["query"],
+        "grant_types_supported": ["authorization_code", "refresh_token", "client_credentials"],
+        "subject_types_supported": ["public"],
+        "id_token_signing_alg_values_supported": algorithms,
+        "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
+        "revocation_endpoint_auth_methods_supported": client_authentication,
+        "introspection_endpoint_auth_methods_supported": client_authentication,
+        "code_challenge_methods_supported": ["S256"],
+        "authorization_response_iss_parameter_supported": true,
+        "claims_supported": [
+            "sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "amr", "sid",
+            "name", "preferred_username", "email", "email_verified", "groups",
+        ],
+    })
+}

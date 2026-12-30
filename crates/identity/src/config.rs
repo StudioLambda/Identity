@@ -95,6 +95,11 @@ pub const DEFAULT_SESSION_IDLE_TTL: Duration = Duration::from_hours(24);
 /// the protocol or the API comes near it.
 pub const DEFAULT_REQUEST_BODY_LIMIT: usize = 64 * 1024;
 
+/// How often an instance reads the signing keys again, unless the builder says otherwise.
+/// The delays of a key rotation are built on it: a new key is published by every instance
+/// within this time.
+pub const DEFAULT_KEY_REFRESH_INTERVAL: Duration = Duration::from_mins(1);
+
 /// The longest a request may take when [`REQUEST_TIMEOUT`] is not set.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -705,6 +710,10 @@ pub struct Settings {
     /// The longest a request may take. A slower one is answered with 408 and dropped.
     pub request_timeout: Duration,
 
+    /// How often the instance reads the signing keys from the store again. Between two
+    /// reads it signs and publishes from memory.
+    pub key_refresh_interval: Duration,
+
     /// The cluster this instance belongs to, or `None` for a single node.
     pub cluster: Option<Cluster>,
 }
@@ -742,6 +751,7 @@ impl Settings {
             trusted_proxies: Vec::new(),
             request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            key_refresh_interval: DEFAULT_KEY_REFRESH_INTERVAL,
             cluster: None,
         }
     }
@@ -997,6 +1007,9 @@ pub struct Builder {
     /// See [`Settings::request_timeout`].
     request_timeout: Duration,
 
+    /// See [`Settings::key_refresh_interval`].
+    key_refresh_interval: Duration,
+
     /// See [`Settings::cluster`].
     cluster: Option<Cluster>,
 }
@@ -1182,6 +1195,30 @@ impl Builder {
         self
     }
 
+    /// Sets how often the signing keys are read again. The default is
+    /// [`DEFAULT_KEY_REFRESH_INTERVAL`].
+    ///
+    /// The environment has no variable for it: the delays of a key rotation assume the
+    /// default, and only a test has a reason to shorten it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use identity::config;
+    ///
+    /// let builder = config::Settings::builder("data", "https://id.example.com")
+    ///     .key_refresh_interval(Duration::from_secs(30));
+    /// # let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn key_refresh_interval(mut self, interval: Duration) -> Self {
+        self.key_refresh_interval = interval;
+
+        self
+    }
+
     /// Makes the instance a member of `cluster`. Without this call it is a single node.
     ///
     /// # Examples
@@ -1257,6 +1294,7 @@ impl Builder {
             trusted_proxies: self.trusted_proxies,
             request_body_limit: self.request_body_limit,
             request_timeout: self.request_timeout,
+            key_refresh_interval: self.key_refresh_interval,
             cluster: self.cluster,
         })
     }

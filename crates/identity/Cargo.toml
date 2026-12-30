@@ -52,3 +52,7 @@ harness = false
 [[test]]
 name = "key"
 harness = false
+
+[[test]]
+name = "oauth"
+harness = false
