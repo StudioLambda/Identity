@@ -23,6 +23,7 @@
 //! - [`store`]: the embedded, replicated SQLite every instance carries.
 //! - [`token`]: the claims of ID and access tokens, signing them and verifying our own.
 //! - [`user`]: the people who sign in, and their groups.
+//! - [`userinfo`]: what a scope tells a client about a user, and the `UserInfo` endpoint.
 
 pub mod authorize;
 pub mod bootstrap;
@@ -43,3 +44,4 @@ pub mod session;
 pub mod store;
 pub mod token;
 pub mod user;
+pub mod userinfo;

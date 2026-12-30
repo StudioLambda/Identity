@@ -27,6 +27,7 @@ use crate::oauth;
 use crate::page;
 use crate::password;
 use crate::store;
+use crate::userinfo;
 
 pub mod middleware;
 
@@ -284,6 +285,7 @@ pub fn router(state: State) -> axum::Router {
         .merge(authorize::routes())
         .merge(exchange::routes())
         .merge(consent::routes())
+        .merge(userinfo::routes())
         .with_state(state);
 
     middleware::apply(routes, &settings)

@@ -106,3 +106,7 @@ harness = false
 [[test]]
 name = "consent"
 harness = false
+
+[[test]]
+name = "userinfo"
+harness = false
