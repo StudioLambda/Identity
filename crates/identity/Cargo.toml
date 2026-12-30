@@ -86,3 +86,7 @@ harness = false
 [[test]]
 name = "client"
 harness = false
+
+[[test]]
+name = "grant"
+harness = false

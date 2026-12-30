@@ -7,6 +7,7 @@
 //! - [`bootstrap`]: the first administrator, made at the first start.
 //! - [`client`]: the registered applications, their secrets and their redirect rules.
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
+//! - [`grant`]: what a login grants a client, and the authorization code that carries it.
 //! - [`key`]: the signing keys, made once and stored sealed.
 //! - [`link`]: one-time links that let a user set a password.
 //! - [`login`]: signing in with an email address and a password.
@@ -23,6 +24,7 @@
 pub mod bootstrap;
 pub mod client;
 pub mod config;
+pub mod grant;
 pub mod key;
 pub mod link;
 pub mod login;

@@ -31,7 +31,7 @@ const CREATE: &str =
 type Case = (&'static str, fn(&mut common::cluster::Cluster));
 
 /// The tests, in the order they run.
-const CASES: [Case; 10] = [
+const CASES: [Case; 11] = [
     (
         "nodes_that_start_together_create_one_active_key_per_algorithm",
         nodes_that_start_together_create_one_active_key_per_algorithm,
@@ -63,6 +63,10 @@ const CASES: [Case; 10] = [
     (
         "nodes_that_start_together_create_one_administrator_and_one_link",
         nodes_that_start_together_create_one_administrator_and_one_link,
+    ),
+    (
+        "code_redeemed_on_every_node_at_once_has_one_winner",
+        code_redeemed_on_every_node_at_once_has_one_winner,
     ),
     (
         "link_used_on_two_nodes_at_once_sets_one_password",
@@ -622,4 +626,73 @@ fn nodes_that_start_together_create_one_administrator_and_one_link(
     assert!(found.unwrap().is_some());
     assert_eq!(again.unwrap(), None);
     assert_eq!(count(node, links), 1);
+}
+
+fn code_redeemed_on_every_node_at_once_has_one_winner(cluster: &mut common::cluster::Cluster) {
+    let now = identity::store::now();
+    let setup = cluster.node(1);
+    let client = setup.block_on(common::web_client(setup.store())).client;
+    let person = setup.block_on(common::person(setup.store()));
+
+    // Many rounds, because one race proves little.
+    for round in 0..20 {
+        let writer = cluster.node(round % 3 + 1);
+        let session = writer
+            .block_on(common::session_of(writer.store(), &person.user.id))
+            .session;
+
+        let approval = identity::grant::Approval {
+            client_id: client.id.clone(),
+            user_id: person.user.id.clone(),
+            session_id: session.id,
+            redirect_uri: common::REDIRECT_URI.to_owned(),
+            scope: "openid".to_owned(),
+            nonce: None,
+            code_challenge: common::pkce().challenge,
+        };
+
+        let issue = identity::grant::issue_code(writer.store(), writer.settings(), &approval, now);
+        let code = writer.block_on(issue).unwrap();
+        let code = code.expose();
+        let client_id = client.id.as_str();
+
+        let outcomes: Vec<identity::grant::Redemption> = std::thread::scope(|scope| {
+            let racers: Vec<_> = cluster
+                .nodes
+                .iter()
+                .map(|node| {
+                    scope.spawn(move || {
+                        let redeem =
+                            identity::grant::redeem_code(node.store(), code, client_id, now);
+
+                        node.block_on(redeem).unwrap()
+                    })
+                })
+                .collect();
+
+            racers
+                .into_iter()
+                .map(|racer| racer.join().unwrap())
+                .collect()
+        });
+
+        let is_redeemed = |outcome: &&identity::grant::Redemption| {
+            matches!(outcome, identity::grant::Redemption::Redeemed(_))
+        };
+        let is_reused = |outcome: &&identity::grant::Redemption| {
+            matches!(outcome, identity::grant::Redemption::Reused(_))
+        };
+
+        // One wins, and the losers learn that the code was used, not that it never existed.
+        assert_eq!(
+            outcomes.iter().filter(is_redeemed).count(),
+            1,
+            "round {round}: {outcomes:?}"
+        );
+        assert_eq!(
+            outcomes.iter().filter(is_reused).count(),
+            2,
+            "round {round}: {outcomes:?}"
+        );
+    }
 }
