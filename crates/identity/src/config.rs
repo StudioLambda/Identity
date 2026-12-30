@@ -60,7 +60,7 @@ pub const CLEANUP_INTERVAL: &str = "IDENTITY_CLEANUP_INTERVAL";
 pub const CLEANUP_BATCH_SIZE: &str = "IDENTITY_CLEANUP_BATCH_SIZE";
 
 /// The variable that holds how long a signing key signs before a new one replaces it, in
-/// seconds.
+/// seconds. Zero turns scheduled rotation off.
 pub const KEY_ROTATION_INTERVAL: &str = "IDENTITY_KEY_ROTATION_INTERVAL";
 
 /// The variable that holds the id of this node in the cluster.
@@ -763,7 +763,8 @@ pub struct Settings {
     /// create none. It only matters while there is no administrator.
     pub bootstrap_email: Option<String>,
 
-    /// How long a signing key signs before a rotation prepares its successor.
+    /// How long a signing key signs before a rotation prepares its successor. Zero turns
+    /// the schedule off: keys then rotate only when someone starts a rotation.
     pub key_rotation_interval: Duration,
 
     /// How long a new signing key is published before it starts to sign. It must cover
@@ -1412,7 +1413,7 @@ impl Builder {
     }
 
     /// Sets how long a signing key signs before its successor is prepared. The default is
-    /// [`DEFAULT_KEY_ROTATION_INTERVAL`].
+    /// [`DEFAULT_KEY_ROTATION_INTERVAL`], and zero turns the schedule off.
     ///
     /// # Examples
     ///

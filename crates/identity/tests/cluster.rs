@@ -31,7 +31,7 @@ const CREATE: &str =
 type Case = (&'static str, fn(&mut common::cluster::Cluster));
 
 /// The tests, in the order they run.
-const CASES: [Case; 13] = [
+const CASES: [Case; 14] = [
     (
         "nodes_that_start_together_create_one_active_key_per_algorithm",
         nodes_that_start_together_create_one_active_key_per_algorithm,
@@ -83,6 +83,10 @@ const CASES: [Case; 13] = [
     (
         "expired_rows_are_removed_also_when_the_leader_stops_halfway",
         expired_rows_are_removed_also_when_the_leader_stops_halfway,
+    ),
+    (
+        "scheduled_rotation_goes_on_through_a_change_of_leader",
+        scheduled_rotation_goes_on_through_a_change_of_leader,
     ),
 ];
 
@@ -798,9 +802,12 @@ fn issue_codes(
     now: i64,
 ) {
     for _ in 0..amount {
-        let issued = identity::grant::issue_code(node.store(), node.settings(), approval, now);
+        // A write fails while the cluster elects a leader, as a request would.
+        common::poll("a code to be issued", REPLICATION_DEADLINE, || {
+            let issued = identity::grant::issue_code(node.store(), node.settings(), approval, now);
 
-        node.block_on(issued).unwrap();
+            node.block_on(issued).ok()
+        });
     }
 }
 
@@ -887,4 +894,144 @@ fn expired_rows_are_removed_also_when_the_leader_stops_halfway(
         REPLICATION_DEADLINE,
         || (codes_of(&cluster.nodes[leader], &client.id) == 1).then_some(()),
     );
+}
+
+/// Starts the rotation schedule on a node, as every instance runs it, with a key that
+/// signs for two seconds, is published for one before that, and stays for three after
+/// it, long enough to be seen retired. It ends with the runtime of the node.
+fn start_rotation(node: &common::cluster::Node) {
+    let store = node.store().clone();
+    let mut settings = node.settings().clone();
+
+    settings.key_refresh_interval = Duration::from_millis(100);
+    settings.key_rotation_interval = Duration::from_secs(2);
+    settings.key_promotion_delay = Duration::from_secs(1);
+    settings.key_retirement_delay = Duration::from_secs(3);
+
+    node.block_on(async {
+        tokio::spawn(async move { identity::key::keep_rotating(&store, &settings).await });
+    });
+}
+
+/// Returns the state of the key `id` in the copy of a node, or `None` when it is gone,
+/// after checking that exactly one key of every algorithm is active there.
+fn state_of(node: &common::cluster::Node, id: &str) -> Option<identity::key::State> {
+    let master_key = &node.settings().master_key;
+    let keys = node
+        .block_on(identity::key::load(node.store(), master_key))
+        .unwrap();
+
+    for algorithm in identity::key::Algorithm::ALL {
+        let active = keys
+            .iter()
+            .filter(|key| key.algorithm == algorithm && key.state == identity::key::State::Active);
+
+        assert_eq!(active.count(), 1, "{algorithm:?}");
+    }
+
+    keys.into_iter()
+        .find(|key| key.id == id)
+        .map(|key| key.state)
+}
+
+/// The id of a signing key, read from a row.
+struct KeyId(String);
+
+impl From<&mut hiqlite::Row<'_>> for KeyId {
+    fn from(row: &mut hiqlite::Row<'_>) -> Self {
+        Self(row.get("id"))
+    }
+}
+
+fn scheduled_rotation_goes_on_through_a_change_of_leader(cluster: &mut common::cluster::Cluster) {
+    // Earlier tests rotated at times of their own, far from the clock. The schedule reads
+    // the clock, so it gets keys that were made now.
+    let setup = cluster.node(1);
+    let master_key = setup.settings().master_key.clone();
+    let emptied = setup
+        .store()
+        .client()
+        .execute("DELETE FROM signing_keys", hiqlite::params!());
+
+    setup.block_on(emptied).unwrap();
+
+    // The copy of the node may still show the old keys, and then nothing is made. The
+    // leader has the new keys before any copy does, so it names the first one.
+    let newest = "SELECT id FROM signing_keys WHERE algorithm = 'ES256' AND state = 'active'";
+    let first = common::poll("the new keys to be made", REPLICATION_DEADLINE, || {
+        setup
+            .block_on(identity::key::ensure(setup.store(), &master_key))
+            .unwrap();
+
+        let policy = hiqlite::ReadPolicy::ReadIndex;
+        let read = setup
+            .store()
+            .client()
+            .query_consistent_map(newest, hiqlite::params!(), policy);
+        let found: Vec<KeyId> = setup.block_on(read).unwrap();
+
+        found.into_iter().next().map(|key| key.0)
+    });
+
+    // A copy that has the new key has the delete before it too: both came in order.
+    for node in &cluster.nodes {
+        common::poll("the new keys to replicate", REPLICATION_DEADLINE, || {
+            let keys = node.block_on(identity::key::load(node.store(), &master_key));
+
+            keys.unwrap()
+                .iter()
+                .any(|key| key.id == first)
+                .then_some(())
+        });
+    }
+
+    cluster.nodes.iter().for_each(start_rotation);
+
+    let leader = leader_of(cluster);
+    let watcher = (leader + 1) % cluster.nodes.len();
+    let next_of = |node: &common::cluster::Node| {
+        let keys = node.block_on(identity::key::load(node.store(), &master_key));
+        let waiting = |key: &identity::key::Signing| {
+            key.algorithm == identity::key::Algorithm::Es256
+                && key.state == identity::key::State::Next
+        };
+
+        keys.unwrap().into_iter().find(waiting).map(|key| key.id)
+    };
+
+    // The leader publishes the successor: `next`. Then it stops, in the middle.
+    let second = common::poll(
+        "the successor to be published",
+        REPLICATION_DEADLINE,
+        || {
+            assert_eq!(
+                state_of(&cluster.nodes[watcher], &first),
+                Some(identity::key::State::Active)
+            );
+
+            next_of(&cluster.nodes[watcher])
+        },
+    );
+
+    cluster.nodes[leader].stop();
+
+    // The new leader goes on: the successor signs and the first key retires, at once.
+    let retired = common::poll("the successor to sign", REPLICATION_DEADLINE, || {
+        let state = state_of(&cluster.nodes[watcher], &second);
+        let promoted = state == Some(identity::key::State::Active);
+
+        promoted.then(|| state_of(&cluster.nodes[watcher], &first))
+    });
+
+    assert_eq!(retired, Some(identity::key::State::Retired));
+
+    // And the first key is dropped, while one key signs at every look.
+    common::poll("the first key to be dropped", REPLICATION_DEADLINE, || {
+        state_of(&cluster.nodes[watcher], &first)
+            .is_none()
+            .then_some(())
+    });
+
+    cluster.nodes[leader].start();
+    cluster.nodes[leader].wait_until_ready();
 }

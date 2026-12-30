@@ -363,7 +363,7 @@ pub async fn run(settings: config::Settings) -> Result<()> {
 
 /// Brings the store to what this binary needs, trying again until it succeeds: the
 /// migrations, the first signing keys, then the first administrator when the settings name
-/// one. After that it keeps the key cache fresh and removes expired rows, so it
+/// one. After that it keeps the key cache fresh, rotates the keys and removes expired rows, so it
 /// only ends when [`run`] aborts it.
 ///
 /// A failure here is usually a leader change in the middle, which the next try survives.
@@ -385,7 +385,10 @@ async fn prepare(state: State, started: std::time::Instant) {
         settings.key_refresh_interval,
     );
 
-    tokio::join!(refresh, cleanup::keep_clean(&state.store, settings));
+    let rotation = key::keep_rotating(&state.store, settings);
+    let cleanup = cleanup::keep_clean(&state.store, settings);
+
+    tokio::join!(refresh, rotation, cleanup);
 }
 
 /// Applies the migrations, creates the first signing keys where none exist, loads the

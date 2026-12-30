@@ -208,3 +208,70 @@ async fn promotions_sent_at_once_leave_one_active_key() {
         assert_eq!(fixture.ids(algorithm, key::State::Next).await.len(), 0);
     }
 }
+
+#[tokio::test]
+async fn interval_of_zero_prepares_nothing_and_still_finishes_a_rotation() {
+    let mut fixture = Fixture::new().await;
+
+    fixture.settings.key_rotation_interval = std::time::Duration::ZERO;
+
+    assert_eq!(fixture.rotate_after(1_000 * DAY).await, []);
+
+    // Someone starts a rotation by hand. The schedule finishes it.
+    let master_key = &fixture.settings.master_key;
+    let prepared = key::prepare(&fixture.store, master_key, key::Algorithm::Es256).await;
+    let next = prepared.unwrap().unwrap();
+    let promoted = fixture.rotate_after(DAY).await;
+    let dropped = fixture.rotate_after(3 * DAY).await;
+
+    assert!(matches!(&promoted[..], [key::Step::Promoted(change)] if change.id == next));
+    assert!(matches!(&dropped[..], [key::Step::Dropped(_)]));
+    assert_eq!(fixture.rotate_after(1_000 * DAY).await, []);
+    assert_eq!(
+        fixture.ids(key::Algorithm::Es256, key::State::Active).await,
+        [next]
+    );
+}
+
+#[tokio::test]
+async fn schedule_rotates_on_its_own_on_a_single_node() {
+    let mut fixture = Fixture::new().await;
+    let first = fixture.ids(key::Algorithm::Es256, key::State::Active).await;
+
+    fixture.settings.key_refresh_interval = std::time::Duration::from_millis(50);
+    fixture.settings.key_rotation_interval = std::time::Duration::from_secs(1);
+    fixture.settings.key_promotion_delay = std::time::Duration::from_secs(1);
+    fixture.settings.key_retirement_delay = std::time::Duration::from_secs(1);
+
+    let store = fixture.store.clone();
+    let settings = fixture.settings.clone();
+    let task = tokio::spawn(async move { key::keep_rotating(&store, &settings).await });
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+
+    // The first key signs, then retires, then is gone. One key is active all along.
+    loop {
+        let keys = key::load(&fixture.store, &fixture.settings.master_key)
+            .await
+            .unwrap();
+
+        for algorithm in key::Algorithm::ALL {
+            let active = keys
+                .iter()
+                .filter(|key| key.algorithm == algorithm && key.state == key::State::Active);
+
+            assert_eq!(active.count(), 1);
+        }
+
+        if keys.iter().all(|key| key.id != first[0]) {
+            break;
+        }
+
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the first key was never dropped"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    task.abort();
+}
