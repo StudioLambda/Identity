@@ -87,6 +87,11 @@ the root `Cargo.toml`.
 - `conformance/`: runs the OpenID conformance suite against the server. Its README has the result and the
   reason for each accepted warning.
 
+- `docs/`: the guides for whoever runs Identity. Every setting of `config.rs` has a row in `docs/configuration.md`
+  or `docs/backup.md`, and a test fails without one.
+
+- `load/`: the load test, with its results and what was decided from them.
+
 - `crates/identity-client`: the Rust client of the management API, one file for each resource. Its package is
   `studiolambda-identity-client`, since `identity-client` is taken on crates.io, and its library is
   `identity_client`. A new operation in the contract needs a method here: `tests/suite/rust_client.rs` of the server

@@ -4,8 +4,8 @@ An open source identity provider (IDP) built entirely in Rust. It aims to be sim
 to use.
 
 **Status:** early. It signs people in and speaks OpenID Connect to apps: the authorization code flow
-with PKCE, refresh tokens, client credentials, UserInfo, revocation, introspection and logout. Users, groups
-and apps are managed through an API.
+with PKCE, refresh tokens, client credentials, UserInfo, revocation, introspection and logout. People can add
+a passkey or an authenticator app. Users, groups and apps are managed through an API.
 
 ## Goals
 
@@ -43,35 +43,29 @@ one volume at `/data`, and works with a read-only root file system.
 
 ```sh
 docker build -t identity .
-docker run --read-only -v identity:/data -p 8080:8080 \
-  -e IDENTITY_ISSUER=http://localhost:8080 \
-  -e IDENTITY_MASTER_KEY=$(openssl rand -hex 32) \
-  identity
+
+cat >identity.env <<END
+IDENTITY_ISSUER=http://localhost:8080
+IDENTITY_MASTER_KEY=$(openssl rand -hex 32)
+IDENTITY_BOOTSTRAP_EMAIL=you@example.com
+END
+
+docker run --rm --read-only -v identity:/data -p 8080:8080 --env-file identity.env identity
 ```
+
+The log has a link that sets the password of the first administrator. Open it, and sign in at
+`http://localhost:8080/login`. Keep `identity.env`: the data in the volume needs the same master key at every start.
 
 [`deploy/kubernetes/identity.yaml`](deploy/kubernetes/identity.yaml) runs a cluster of
 three as a StatefulSet.
 
-### Behind a proxy
+## Running it for others
 
-Identity listens on plain HTTP, so a proxy in front of it terminates TLS. Set
-`IDENTITY_TRUSTED_PROXIES` to the networks of that proxy, such as `10.0.0.0/8`. Without it every
-request seems to come from the proxy, and all users share one request limit.
-
-One address may send 600 requests a minute to the login page, the token endpoint and the API.
-`IDENTITY_ADDRESS_REQUEST_LIMIT` changes that, and `0` turns it off. Each instance counts on its own, so
-with three instances an address can reach three times the setting.
-
-### Applications in the browser
-
-An application that runs in the browser may read the answers of the token endpoint, UserInfo and the API when
-its origin is the one of a redirect address of a registered client. Name any other origin in
-`IDENTITY_CORS_ORIGINS`, separated by commas.
-
-### Backups
-
-Each instance backs its store up every night, and can send an encrypted copy to an S3 bucket.
-[Backups and recovery](docs/backup.md) has the settings and the steps to bring a cluster back.
+- [Deployment](docs/deployment.md): one instance, three machines, Kubernetes, the proxy, updates and failures.
+- [Configuration](docs/configuration.md): every setting.
+- [Backups and recovery](docs/backup.md): what is taken every night, and how to bring a cluster back.
+- [Security](docs/security.md): what Identity protects against, and what it does not.
+- [Load test](load/README.md): what one instance and three can take.
 
 ## Management API
 

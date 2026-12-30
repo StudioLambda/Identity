@@ -1,0 +1,39 @@
+# Security
+
+## What Identity protects against
+
+- **Stolen passwords and guessing.** Passwords are hashed with Argon2id. Failed logins are counted for each account across
+  the whole cluster, with growing delays and then a lock. An unknown address and a wrong password give the same answer in
+  the same time.
+- **A password that leaked.** A user can add a passkey, or an authenticator app with ten recovery codes. With an app, a
+  password alone no longer signs in. A passkey only answers at the address of the issuer, so a copied login page gets
+  nothing from it. Neither can be made mandatory yet.
+- **Stolen codes and tokens.** Every client must use PKCE, confidential ones too. A code works once, and presenting it or a
+  refresh token twice ends every refresh token of that login. Access tokens live for five minutes.
+- **Forged requests and embedded pages.** Forms carry a token bound to the browser and check where they were sent from.
+  Pages cannot be framed, and they run under a content security policy.
+- **Open redirects.** The browser is only sent to addresses that a client registered, compared exactly.
+- **A copy of the database.** Sessions, codes, tokens and client secrets are stored as digests, and signing keys and
+  the secrets of authenticator apps are sealed with the master key. Names, email addresses and the audit log can be read in it.
+- **A listener between instances.** Their traffic is encrypted with TLS and both sides prove two shared secrets.
+
+`crates/identity/tests/suite/security.rs` attacks the server the way RFC 9700 describes, and the conformance suite of the OpenID
+Foundation runs in CI.
+
+## What it does not
+
+- **Whoever holds the master key and the data** can sign tokens as this deployment. Keep the two apart. The master key
+  cannot be changed in place yet.
+- **A stolen access token works until it expires.** Apps that verify tokens on their own do not learn that a session ended.
+  Introspection does.
+- **A flood of requests.** The limit by address sheds a careless client. It is counted by each instance and is no
+  protection from a distributed attack, which belongs in front of the proxy.
+- **An open instance port.** Identity speaks plain HTTP and relies on a proxy for TLS. Never publish its port, nor the two
+  ports the instances talk over.
+- **`/metrics` asks for no credentials.** It names no user, client or address, but do not let the proxy pass it on.
+
+## Certification
+
+Identity passes the Basic OP and Config OP plans of the OpenID Foundation with PKCE added to their requests. The official
+plan signs in without PKCE, which Identity refuses, so it cannot be officially certified as it stands.
+[conformance/README.md](../conformance/README.md) has the details.

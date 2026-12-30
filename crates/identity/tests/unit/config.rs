@@ -572,3 +572,24 @@ fn source_is_a_file_or_an_object() {
         assert!(bad.parse::<backup::Source>().is_err(), "{bad}");
     }
 }
+
+/// Returns the names of the settings in a text, once each.
+fn settings_in(text: &str) -> std::collections::BTreeSet<&str> {
+    text.split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .filter(|word| {
+            word.strip_prefix("IDENTITY_")
+                .is_some_and(|name| !name.is_empty())
+        })
+        .collect()
+}
+
+#[test]
+fn every_setting_is_documented_and_every_documented_setting_exists() {
+    let source = include_str!("../../src/config.rs");
+    let guides = [
+        include_str!("../../../../docs/configuration.md"),
+        include_str!("../../../../docs/backup.md"),
+    ];
+
+    assert_eq!(settings_in(&guides.concat()), settings_in(source));
+}
