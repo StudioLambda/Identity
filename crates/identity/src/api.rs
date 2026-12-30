@@ -30,8 +30,11 @@ use crate::userinfo;
 pub(crate) use problem::Problem;
 
 pub(crate) mod account;
+mod clients;
+mod groups;
 mod keys;
 pub(crate) mod problem;
+mod users;
 
 /// The path every route of the management API starts with.
 pub const PREFIX: &str = "/api/v1";
@@ -57,7 +60,10 @@ pub fn routes() -> axum::Router<server::State> {
     let routes = axum::Router::new()
         .route("/openapi.json", routing::get(contract))
         .merge(account::routes())
-        .merge(keys::routes());
+        .merge(clients::routes())
+        .merge(groups::routes())
+        .merge(keys::routes())
+        .merge(users::routes());
 
     axum::Router::new().nest(PREFIX, routes)
 }

@@ -70,7 +70,7 @@
           {
             "name": "search",
             "in": "query",
-            "description": "Only users whose email address or name contains this text, whatever its case.",
+            "description": "Only users whose email address or name contains this text. The case counts only for letters outside ASCII.",
             "schema": {
               "type": "string",
               "maxLength": 200
