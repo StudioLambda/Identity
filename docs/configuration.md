@@ -1,0 +1,62 @@
+# Configuration
+
+Identity reads its settings from environment variables once, at the start. A value that breaks a rule stops the start
+with a message that names the variable. Times are whole seconds. An empty variable counts as not set.
+
+Two are required: `IDENTITY_ISSUER` and `IDENTITY_MASTER_KEY`.
+
+## Basics
+
+| Variable                       | Default        | What it is                                                                                   |
+| ------------------------------ | -------------- | -------------------------------------------------------------------------------------------- |
+| `IDENTITY_ISSUER`              | required       | The public address, such as `https://id.example.com`. It has no path, and only a loopback host may use `http`. Every token carries it, so it cannot change later |
+| `IDENTITY_MASTER_KEY`          | required       | 64 hexadecimal characters from `openssl rand -hex 32`. It seals the secrets in the store. It cannot change later, so keep a copy |
+| `IDENTITY_DATA_DIR`            | `data`         | The directory of the store. The image sets `/data`                                           |
+| `IDENTITY_LISTEN`              | `0.0.0.0:8080` | The address the HTTP server listens on                                                       |
+| `IDENTITY_TRUSTED_PROXIES`     | none           | The networks of your proxy, separated by commas, such as `10.0.0.0/8`. Only their `X-Forwarded-For` is believed |
+| `IDENTITY_CORS_ORIGINS`        | none           | Origins that may read answers in a browser, besides those of the registered clients          |
+
+## First start
+
+| Variable                           | Default | What it is                                                                                          |
+| ---------------------------------- | ------- | --------------------------------------------------------------------------------------------------- |
+| `IDENTITY_BOOTSTRAP_EMAIL`         | none    | Creates the first administrator, and logs a link that sets the password. It does nothing once there is an administrator |
+| `IDENTITY_BOOTSTRAP_CLIENT_SECRET` | none    | Registers a first client of the management API with this secret, of 32 characters or more            |
+| `IDENTITY_CONSOLE`                 | `false` | `true` registers the client of the management console, and serves the console at `/console/` in the image that has it |
+
+## Lifetimes
+
+| Variable                          | Default             | What it is                                                             |
+| --------------------------------- | ------------------- | ---------------------------------------------------------------------- |
+| `IDENTITY_ACCESS_TOKEN_TTL`       | `300`               | How long an access token and an ID token are valid                     |
+| `IDENTITY_AUTHORIZATION_CODE_TTL` | `60`                | How long an app has to exchange an authorization code                  |
+| `IDENTITY_SESSION_TTL`            | `1209600`, 14 days  | The longest a session lives                                            |
+| `IDENTITY_SESSION_IDLE_TTL`       | `86400`, one day    | How long a session may stay unused. It cannot be longer than its life  |
+| `IDENTITY_EVENT_RETENTION`        | `7776000`, 90 days  | How long an entry of the audit log is kept. `0` keeps it for good      |
+| `IDENTITY_KEY_ROTATION_INTERVAL`  | `7776000`, 90 days  | How long a signing key signs before a new one replaces it. `0` turns the schedule off |
+
+## Limits
+
+| Variable                         | Default         | What it is                                                                               |
+| -------------------------------- | --------------- | ---------------------------------------------------------------------------------------- |
+| `IDENTITY_ADDRESS_REQUEST_LIMIT` | `600`           | Requests a minute from one address to the login page, the token endpoint and the API. `0` is no limit. Each instance counts alone |
+| `IDENTITY_REQUEST_BODY_LIMIT`    | `65536`         | The largest request body, in bytes                                                       |
+| `IDENTITY_REQUEST_TIMEOUT`       | `10`            | The longest a request may take                                                           |
+| `IDENTITY_CLEANUP_INTERVAL`      | `300`           | How often expired rows are removed                                                       |
+| `IDENTITY_CLEANUP_BATCH_SIZE`    | `500`           | How many rows one statement of the cleanup removes                                       |
+
+## Cluster
+
+A single node needs none of these. [Deployment](deployment.md) shows them in use.
+
+| Variable                | Default           | What it is                                                                                  |
+| ----------------------- | ----------------- | ------------------------------------------------------------------------------------------- |
+| `IDENTITY_NODES`        | none              | Every instance, one on each line, the same on all of them: id, Raft address, store address  |
+| `IDENTITY_NODE_ID`      | from the host name | The id of this instance, 1 or more. A pod named `identity-0` is node 1 without it          |
+| `IDENTITY_SECRET_RAFT`  | required with nodes | A secret the instances share, of 16 characters or more                                    |
+| `IDENTITY_SECRET_STORE` | required with nodes | A second secret, different from the first                                                 |
+| `IDENTITY_STORE_DRAIN`  | `9.5` seconds     | How long a stopping instance keeps answering, so the proxy notices. At least `3`            |
+
+## Backups
+
+[Backups and recovery](backup.md) has these settings.
