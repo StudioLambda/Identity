@@ -40,3 +40,23 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check
+
+  login-pages:
+    name: Login pages match their source
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ui/login
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/login/package-lock.json
+      - run: npm ci
+      - run: npm run render
+      # The rendered files are committed so that `cargo build` never needs Node. A
+      # difference here means a page or Design changed and the render was not committed.
+      - run: git diff --exit-code -- ../../crates/identity/templates ../../crates/identity/assets/login.css
