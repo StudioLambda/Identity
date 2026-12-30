@@ -54,10 +54,16 @@ pub fn group(cases: &[Case]) -> Vec<libtest_mimic::Trial> {
             let shared = shared.clone();
 
             libtest_mimic::Trial::test(name, move || {
-                // A test that panicked poisons the lock. The next one still gets the cluster.
-                let mut cluster = shared
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // A test that panicked poisons the lock. The next one still gets the cluster,
+                // but a cluster that could not start is not waited for again.
+                let locked = shared.lock();
+                let has_failed = locked.is_err();
+                let mut cluster = locked.unwrap_or_else(std::sync::PoisonError::into_inner);
+
+                assert!(
+                    cluster.is_some() || !has_failed,
+                    "the cluster of this group did not start"
+                );
 
                 run(cluster.get_or_insert_with(Cluster::start));
 
@@ -151,12 +157,18 @@ impl Node {
             .unwrap();
 
         let store = runtime.block_on(async {
-            let store = store::Store::open(&self.settings).await.unwrap();
-            let migrated = tokio::time::timeout(DEADLINE, store.migrate()).await;
+            // Both wait for the other nodes, forever when one of them could not start.
+            let opened = async {
+                let store = store::Store::open(&self.settings).await.unwrap();
 
-            migrated.expect("the node found no leader in time").unwrap();
+                store.migrate().await.unwrap();
 
-            store
+                store
+            };
+
+            tokio::time::timeout(DEADLINE, opened)
+                .await
+                .expect("the node found no leader in time")
         });
 
         self.running = Some(Running { runtime, store });
