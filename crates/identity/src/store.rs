@@ -33,6 +33,9 @@ use hiqlite::macros::sql;
 
 use crate::config;
 
+/// How often a node checks whether its local copy has caught up with the migrations.
+const LOCAL_SCHEMA_POLL: std::time::Duration = std::time::Duration::from_millis(5);
+
 /// The loopback interface, where a single node keeps its two store ports out of reach.
 const LOOPBACK: &str = "127.0.0.1";
 
@@ -296,15 +299,60 @@ impl Store {
 
         migrated.map_err(Error::Migrate)?;
 
-        let query = sql!("SELECT max(id) AS applied FROM _migrations");
-        let row: AppliedRow = self.client.query_as_one(query, params!()).await?;
-        let applied = row.applied.unwrap_or(0);
+        let applied = self.applied_schema().await?;
         let known = known_schema();
+
+        self.wait_for_local_schema(applied).await;
 
         // A second call finds the value already set, and the first one stands.
         let _ = self.schema.set(Schema { applied, known });
 
         Ok(())
+    }
+
+    /// Reads the highest applied migration id from the leader.
+    ///
+    /// The read is consistent because a follower learns that the migrations are committed
+    /// before its own copy has applied them, so a local read could find no table at all.
+    async fn applied_schema(&self) -> Result<u32> {
+        let query = sql!("SELECT max(id) AS applied FROM _migrations");
+        let policy = hiqlite::ReadPolicy::ReadIndex;
+        let mut rows = self
+            .client
+            .query_consistent(query, params!(), policy)
+            .await?;
+
+        let Some(row) = rows.first_mut() else {
+            return Ok(0);
+        };
+
+        let applied: Option<i64> = row.try_get("applied")?;
+
+        Ok(applied
+            .and_then(|applied| u32::try_from(applied).ok())
+            .unwrap_or(0))
+    }
+
+    /// Waits until the local copy has applied the migrations up to `applied`.
+    ///
+    /// Until then a local read would not find the newest tables, so the instance must not
+    /// turn ready. The wait ends within milliseconds of the leader's commit.
+    async fn wait_for_local_schema(&self, applied: u32) {
+        let query = sql!("SELECT max(id) AS applied FROM _migrations");
+
+        loop {
+            let local = self
+                .client
+                .query_as_one::<AppliedRow, _>(query, params!())
+                .await;
+
+            // An error here is the table that is not replicated yet, which is what we wait for.
+            if local.is_ok_and(|row| row.applied.unwrap_or(0) >= applied) {
+                return;
+            }
+
+            tokio::time::sleep(LOCAL_SCHEMA_POLL).await;
+        }
     }
 
     /// Tells whether this instance can serve requests right now.
@@ -437,6 +485,7 @@ fn member_node(settings: &config::Settings, cluster: &config::Cluster) -> hiqlit
         // Node 1 with an empty volume must wait for its peers. Alone, it would start a
         // second, separate cluster and split off from the data the others still hold.
         init_require_peers: cluster.nodes.len() > 1,
+        shutdown_delay: cluster.drain,
         ..base_node(settings)
     }
 }

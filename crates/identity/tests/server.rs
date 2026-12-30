@@ -2,7 +2,9 @@
 
 #![allow(
     clippy::missing_docs_in_private_items,
-    reason = "a harness test is named for its scenario, as a `#[test]` is"
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a harness test is a test: its name is its documentation, and it panics to fail"
 )]
 
 use axum::http;
