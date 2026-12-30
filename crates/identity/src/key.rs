@@ -10,6 +10,13 @@
 //! others change nothing. [`load`] reads every key into [`Signing`] values ready to sign
 //! and verify.
 //!
+//! A key is replaced in three writes spaced in time, which [`rotate`] performs as they
+//! fall due: [`prepare`] inserts the successor as `next`, so that every instance and every
+//! client learns it before it signs. Then it becomes `active` and the old key `retired`.
+//! Then the retired key is deleted, once no token it signed can still be valid. Any
+//! instance may do any step, and each write checks the state it expects, so two instances
+//! that do the same step leave the same rows as one.
+//!
 //! Requests never read the table. Each instance keeps a [`Cache`], the one cache Identity
 //! has: any instance can rebuild it from the store, and a copy that is a minute old is
 //! safe, because a key is published before it signs and long after it stops.
@@ -642,23 +649,54 @@ async fn ensure_one(
         return Ok(());
     }
 
+    let inserted = insert_new(store, master_key, algorithm, State::Active, store::now()).await?;
+
+    if let Some(id) = inserted {
+        tracing::info!(key = %id, algorithm = %algorithm, "created the first signing key");
+    }
+
+    Ok(())
+}
+
+/// Makes a pair and inserts it in `state`, unless the algorithm already has a key that
+/// rules it out. Returns the id of the new key, or `None` when nothing was inserted.
+///
+/// An `active` key is only inserted while the algorithm has no key at all, and a `next`
+/// one while it has no `next` key. The condition is part of the statement, so it holds
+/// against writes from other instances.
+async fn insert_new(
+    store: &store::Store,
+    master_key: &config::MasterKey,
+    algorithm: Algorithm,
+    state: State,
+    now: i64,
+) -> Result<Option<String>> {
     let generated = tokio::task::spawn_blocking(move || Pair::generate(algorithm)).await;
     let pair = generated.map_err(Error::Task)??;
-    let now = store::now();
-
-    let insert = sql!(
-        "INSERT INTO signing_keys (id, algorithm, public_jwk, sealed_private_key, state, created_at, activated_at)
-        SELECT $1, $2, $3, $4, 'active', $5, $5
-        WHERE NOT EXISTS (SELECT 1 FROM signing_keys WHERE algorithm = $2)"
-    );
-
     let sealed = pair.seal(master_key)?;
+    let activated = (state == State::Active).then_some(now);
+
+    let insert = match state {
+        State::Next => sql!(
+            "INSERT INTO signing_keys (id, algorithm, public_jwk, sealed_private_key, state, created_at, activated_at)
+            SELECT $1, $2, $3, $4, 'next', $5, $6
+            WHERE NOT EXISTS (SELECT 1 FROM signing_keys WHERE algorithm = $2 AND state = 'next')"
+        ),
+        _ => sql!(
+            "INSERT INTO signing_keys (id, algorithm, public_jwk, sealed_private_key, state, created_at, activated_at)
+            SELECT $1, $2, $3, $4, 'active', $5, $6
+            WHERE NOT EXISTS (SELECT 1 FROM signing_keys WHERE algorithm = $2)"
+        ),
+    };
+
+    let public_jwk = pair.public_jwk.to_string();
     let parameters = params!(
         pair.id.clone(),
         algorithm.as_str(),
-        pair.public_jwk.to_string(),
+        public_jwk,
         sealed,
-        now
+        now,
+        activated
     );
     let inserted = store
         .client()
@@ -666,11 +704,7 @@ async fn ensure_one(
         .await
         .map_err(Error::Store)?;
 
-    if inserted > 0 {
-        tracing::info!(key = %pair.id, algorithm = %algorithm, "created the first signing key");
-    }
-
-    Ok(())
+    Ok((inserted > 0).then(|| pair.id.clone()))
 }
 
 /// Reads every signing key from the local copy of the store.
@@ -946,4 +980,292 @@ impl Cache {
             }
         }
     }
+}
+
+/// One write of a key rotation that [`rotate`] performed.
+///
+/// # Examples
+///
+/// ```
+/// use identity::key;
+///
+/// fn describe(step: &key::Step) -> String {
+///     match step {
+///         key::Step::Prepared(change) => format!("{} is published", change.id),
+///         key::Step::Promoted(change) => format!("{} signs now", change.id),
+///         key::Step::Dropped(change) => format!("{} is gone", change.id),
+///     }
+/// }
+/// # let _ = describe;
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// A new key was inserted as `next`: published, not signing yet.
+    Prepared(Change),
+
+    /// The `next` key became `active`, and the key that was active became `retired`.
+    Promoted(Change),
+
+    /// A retired key was deleted, because no token it signed can still be valid.
+    Dropped(Change),
+}
+
+/// The key a rotation [`Step`] acted on.
+///
+/// # Examples
+///
+/// ```
+/// use identity::key;
+///
+/// let change = key::Change { algorithm: key::Algorithm::Es256, id: "a-key-id".to_owned() };
+///
+/// assert_eq!(change.algorithm.as_str(), "ES256");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// The algorithm of the key.
+    pub algorithm: Algorithm,
+
+    /// The id of the key: the new one for a preparation and a promotion, the deleted one
+    /// for a drop.
+    pub id: String,
+}
+
+/// What a rotation needs to know of a key, read without opening its private part.
+#[derive(serde::Deserialize)]
+struct Outline {
+    /// The id of the key.
+    id: String,
+
+    /// The JOSE name of its algorithm.
+    algorithm: String,
+
+    /// The name of its state.
+    state: String,
+
+    /// When it was created, in Unix seconds.
+    created_at: i64,
+
+    /// When it started to sign, if it did.
+    activated_at: Option<i64>,
+
+    /// When it stopped signing, if it did.
+    retired_at: Option<i64>,
+}
+
+/// Provides the questions a rotation asks of a key.
+impl Outline {
+    /// Tells whether the key is in `state` and belongs to `algorithm`.
+    fn is(&self, algorithm: Algorithm, state: State) -> bool {
+        self.algorithm == algorithm.as_str() && self.state == state.as_str()
+    }
+}
+
+/// Inserts a new key of `algorithm` as `next`, whatever the age of the active one, and
+/// returns its id. Returns `None` when a `next` key already waits.
+///
+/// This starts a rotation at once. [`rotate`] promotes the key when its delay has passed.
+///
+/// # Errors
+///
+/// Returns [`Error::Generate`] or [`Error::Task`] when the pair cannot be made,
+/// [`Error::Secret`] when it cannot be sealed, and [`Error::Store`] when the store refuses
+/// the write.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, master_key: &identity::config::MasterKey)
+/// # -> Result<(), identity::key::Error> {
+/// use identity::key;
+///
+/// if let Some(id) = key::prepare(store, master_key, key::Algorithm::Es256).await? {
+///     println!("{id} is published and will sign in ten minutes");
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub async fn prepare(
+    store: &store::Store,
+    master_key: &config::MasterKey,
+    algorithm: Algorithm,
+) -> Result<Option<String>> {
+    insert_new(store, master_key, algorithm, State::Next, store::now()).await
+}
+
+/// Performs every rotation write that is due at `now`, in Unix seconds, and returns what
+/// it did. An empty result means nothing was due.
+///
+/// For each algorithm, at most one of these happens per call:
+///
+/// 1. The `next` key has been published for [`config::Settings::key_promotion_delay`]: it
+///    becomes `active` and the active key `retired`, in one batch.
+/// 2. There is no `next` key and the active one has signed for
+///    [`config::Settings::key_rotation_interval`]: a new key is inserted as `next`.
+///
+/// Before that, every key retired for [`config::Settings::key_retirement_delay`] is
+/// deleted.
+///
+/// What is due is decided on the local copy of the store, which may be behind. That is
+/// safe: every write repeats the condition it depends on, so a step another instance
+/// already did changes nothing and is not reported.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when a read or a write fails, and what [`prepare`] returns
+/// when a new key cannot be made.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, settings: &identity::config::Settings)
+/// # -> Result<(), identity::key::Error> {
+/// use identity::key;
+/// use identity::store;
+///
+/// for step in key::rotate(store, settings, store::now()).await? {
+///     println!("{step:?}");
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub async fn rotate(
+    store: &store::Store,
+    settings: &config::Settings,
+    now: i64,
+) -> Result<Vec<Step>> {
+    let query =
+        sql!("SELECT id, algorithm, state, created_at, activated_at, retired_at FROM signing_keys");
+    let read = store
+        .client()
+        .query_as::<Outline, _>(query, params!())
+        .await;
+    let keys = read.map_err(Error::Store)?;
+    let mut steps = Vec::new();
+
+    for key in &keys {
+        steps.extend(drop_retired(store, settings, key, now).await?);
+    }
+
+    for algorithm in Algorithm::ALL {
+        steps.extend(advance(store, settings, &keys, algorithm, now).await?);
+    }
+
+    for step in &steps {
+        tracing::info!(step = ?step, "rotated a signing key");
+    }
+
+    Ok(steps)
+}
+
+/// Returns `now` minus `delay`, in Unix seconds: what happened at or before the result is
+/// at least `delay` old.
+fn cutoff(now: i64, delay: Duration) -> i64 {
+    now.saturating_sub(i64::try_from(delay.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Deletes `key` when it has been retired for the retirement delay.
+async fn drop_retired(
+    store: &store::Store,
+    settings: &config::Settings,
+    key: &Outline,
+    now: i64,
+) -> Result<Option<Step>> {
+    let due = cutoff(now, settings.key_retirement_delay);
+
+    if key.state != State::Retired.as_str()
+        || key.retired_at.is_none_or(|retired_at| retired_at > due)
+    {
+        return Ok(None);
+    }
+
+    let Some(algorithm) = Algorithm::parse(&key.algorithm) else {
+        return Ok(None);
+    };
+
+    let delete = sql!("DELETE FROM signing_keys WHERE id = $1 AND state = 'retired'");
+    let deleted = store
+        .client()
+        .execute(delete, params!(key.id.clone()))
+        .await
+        .map_err(Error::Store)?;
+    let change = Change {
+        algorithm,
+        id: key.id.clone(),
+    };
+
+    Ok((deleted > 0).then_some(Step::Dropped(change)))
+}
+
+/// Performs the promotion or the preparation of `algorithm`, whichever is due.
+async fn advance(
+    store: &store::Store,
+    settings: &config::Settings,
+    keys: &[Outline],
+    algorithm: Algorithm,
+    now: i64,
+) -> Result<Option<Step>> {
+    if let Some(next) = keys.iter().find(|key| key.is(algorithm, State::Next)) {
+        return promote(store, settings, algorithm, next, now).await;
+    }
+
+    let active = keys.iter().find(|key| key.is(algorithm, State::Active));
+    let since = active.and_then(|key| key.activated_at);
+
+    // With no active key there is nothing to rotate: creating the first key is `ensure`.
+    if since.is_none_or(|since| since > cutoff(now, settings.key_rotation_interval)) {
+        return Ok(None);
+    }
+
+    let prepared = insert_new(store, &settings.master_key, algorithm, State::Next, now).await?;
+
+    Ok(prepared.map(|id| Step::Prepared(Change { algorithm, id })))
+}
+
+/// Makes `next` the active key of `algorithm` when it has been published long enough.
+///
+/// The two statements commit as one entry of the Raft log, with no read in between, so
+/// each carries its own condition. The first retires the active key only while `next` is
+/// still waiting. The second promotes `next` only while it is still waiting. A second
+/// instance that sends the same batch finds `next` already active, and both statements
+/// change nothing.
+async fn promote(
+    store: &store::Store,
+    settings: &config::Settings,
+    algorithm: Algorithm,
+    next: &Outline,
+    now: i64,
+) -> Result<Option<Step>> {
+    if next.created_at > cutoff(now, settings.key_promotion_delay) {
+        return Ok(None);
+    }
+
+    let retire = sql!(
+        "UPDATE signing_keys SET state = 'retired', retired_at = $1
+        WHERE algorithm = $2 AND state = 'active'
+        AND EXISTS (SELECT 1 FROM signing_keys WHERE id = $3 AND state = 'next')"
+    );
+
+    let activate = sql!(
+        "UPDATE signing_keys SET state = 'active', activated_at = $1
+        WHERE id = $2 AND state = 'next'"
+    );
+
+    let batch = vec![
+        (retire, params!(now, algorithm.as_str(), next.id.clone())),
+        (activate, params!(now, next.id.clone())),
+    ];
+
+    let outcomes = store.client().txn(batch).await.map_err(Error::Store)?;
+    let activated = outcomes
+        .into_iter()
+        .next_back()
+        .transpose()
+        .map_err(Error::Store)?;
+    let change = Change {
+        algorithm,
+        id: next.id.clone(),
+    };
+
+    Ok((activated == Some(1)).then_some(Step::Promoted(change)))
 }

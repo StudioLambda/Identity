@@ -147,6 +147,11 @@ impl Node {
         );
     }
 
+    /// Returns the settings the node runs with.
+    pub fn settings(&self) -> &config::Settings {
+        &self.settings
+    }
+
     /// Returns the store of the running node.
     pub fn store(&self) -> &store::Store {
         &self

@@ -260,6 +260,13 @@ runs them on `store.client()`.
 - **A writing statement never calls `now()` or `random()`**, or any other function whose
   result differs between instances: every instance replays the statement. The instance that
   takes the request binds its clock and its random values as parameters.
+- **Time is a parameter.** Times are Unix seconds. A function whose result depends on the
+  time takes `now: i64`, and its caller reads `store::now()` once. Tests pass their own
+  time, so none waits for a delay to pass.
+- **Secrets go through `secret`.** No other module calls a hash, a cipher or the random
+  source for a secret: a bearer value is a `secret::Token`, stored as its `secret::Digest`,
+  and what must be read back is sealed with `secret::seal` under a context that names its
+  row.
 - **A transaction is a batch** (`client.txn([...])`): several statements in one log entry,
   with no read in between. Each statement carries its own condition, such as
   `WHERE used_at IS NULL` or `WHERE changes() = 1` after the statement it depends on.
