@@ -29,6 +29,7 @@
 //! - [`store`]: the embedded, replicated SQLite every instance carries.
 //! - [`throttle`]: failed logins per account, counted for the whole cluster.
 //! - [`token`]: the claims of ID and access tokens, signing them and verifying our own.
+//! - [`totp`]: the second factor: an authenticator app and recovery codes.
 //! - [`user`]: the people who sign in, and their groups.
 //! - [`userinfo`]: what a scope tells a client about a user, and the `UserInfo` endpoint.
 
@@ -57,5 +58,6 @@ pub mod session;
 pub mod store;
 pub mod throttle;
 pub mod token;
+pub mod totp;
 pub mod user;
 pub mod userinfo;
