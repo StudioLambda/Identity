@@ -28,8 +28,14 @@ struct View {
     /// Who did it, when that is known.
     actor: Option<String>,
 
+    /// The name of who did it, when they are still there.
+    actor_name: Option<String>,
+
     /// Whom or what it was done to.
     subject: Option<String>,
+
+    /// The name of whom or what it was done to, when it is still there.
+    subject_name: Option<String>,
 
     /// The address of the request.
     address: String,
@@ -50,7 +56,9 @@ impl From<event::Event> for View {
             id: event.id,
             kind: event.kind,
             actor: event.actor,
+            actor_name: event.actor_name,
             subject: event.subject,
+            subject_name: event.subject_name,
             address: event.address,
             created_at: Time(event.created_at),
         }

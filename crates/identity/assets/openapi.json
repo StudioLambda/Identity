@@ -3233,7 +3233,9 @@
           "id",
           "kind",
           "actor",
+          "actor_name",
           "subject",
+          "subject_name",
           "address",
           "details",
           "created_at"
@@ -3253,12 +3255,26 @@
             ],
             "description": "The id of the user or client who did it, or `null` when that is not known or nobody did."
           },
+          "actor_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The email address of that user or the name of that client, as it is now. It is `null` when nobody is\nknown, and when they were deleted since.\n"
+          },
           "subject": {
             "type": [
               "string",
               "null"
             ],
             "description": "The id of the user, client, group or key it was done to."
+          },
+          "subject_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The same for the subject. A group has its name, and a key has none."
           },
           "address": {
             "type": "string",
@@ -3277,7 +3293,9 @@
           "id": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c42",
           "kind": "member_added",
           "actor": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c3d",
+          "actor_name": "ada@example.com",
           "subject": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c40",
+          "subject_name": "Staff",
           "address": "203.0.113.7",
           "details": {
             "user_id": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c43"

@@ -244,8 +244,14 @@ pub(crate) struct Event {
     /// Who did it.
     pub(crate) actor: Option<String>,
 
+    /// The email address or the name of who did it, as it is now.
+    pub(crate) actor_name: Option<String>,
+
     /// Whom or what it was done to.
     pub(crate) subject: Option<String>,
+
+    /// The email address or the name of whom or what it was done to, as it is now.
+    pub(crate) subject_name: Option<String>,
 
     /// The address of the request.
     pub(crate) address: String,
@@ -257,14 +263,16 @@ pub(crate) struct Event {
     pub(crate) created_at: i64,
 }
 
-/// Reads an event from a row with every column of the table.
+/// Reads an event from a row with every column of the table and the two names.
 impl From<&mut hiqlite::Row<'_>> for Event {
     fn from(row: &mut hiqlite::Row<'_>) -> Self {
         Self {
             id: row.get("id"),
             kind: row.get("kind"),
             actor: row.get("actor"),
+            actor_name: row.get("actor_name"),
             subject: row.get("subject"),
+            subject_name: row.get("subject_name"),
             address: row.get("address"),
             details: row.get("details"),
             created_at: row.get("created_at"),
@@ -292,13 +300,26 @@ pub(crate) struct Filter {
 }
 
 /// Returns a page of the events, the newest first.
+///
+/// The names are looked up now and not kept with the event, so the email address of someone
+/// who was deleted does not stay in the log.
 pub(crate) async fn list(
     store: &store::Store,
     filter: &Filter,
     page: &store::Page,
 ) -> Result<Vec<Event>> {
     let query = sql!(
-        "SELECT id, kind, actor, subject, address, details, created_at FROM events
+        "SELECT id, kind, actor, subject, address, details, created_at,
+            COALESCE(
+                (SELECT email FROM users WHERE users.id = actor),
+                (SELECT name FROM clients WHERE clients.id = actor)
+            ) AS actor_name,
+            COALESCE(
+                (SELECT email FROM users WHERE users.id = subject),
+                (SELECT name FROM clients WHERE clients.id = subject),
+                (SELECT name FROM groups WHERE groups.id = subject)
+            ) AS subject_name
+        FROM events
         WHERE (?1 IS NULL OR id < ?1)
         AND (?2 IS NULL OR kind = ?2)
         AND (?3 IS NULL OR actor = ?3)
