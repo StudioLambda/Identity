@@ -1,7 +1,8 @@
 # The contract of the management API. This file is the source: the handlers, the contract
 # tests, the console and the Rust client all follow it. Change it first.
 #
-# `npm run build` in this folder checks it and writes the JSON that the server serves.
+# `npm run build` in this folder checks it, and writes the JSON that the server serves
+# and the types of the console.
 openapi: 3.1.0
 info:
   title: Identity management API

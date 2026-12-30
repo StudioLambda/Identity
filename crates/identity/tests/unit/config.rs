@@ -449,3 +449,25 @@ fn environment_with_a_short_first_client_secret_names_it() {
         "IDENTITY_BOOTSTRAP_CLIENT_SECRET must be at least 32 characters"
     );
 }
+
+#[test]
+fn environment_turns_the_console_on() {
+    let mut variables = variables();
+
+    assert!(!read(&variables).unwrap().console);
+
+    variables.insert(config::CONSOLE, "true".to_owned());
+
+    assert!(read(&variables).unwrap().console);
+}
+
+#[test]
+fn environment_with_an_unclear_console_names_it() {
+    let mut variables = variables();
+
+    variables.insert(config::CONSOLE, "yes".to_owned());
+
+    let error = read(&variables).unwrap_err();
+
+    assert_eq!(error.to_string(), "IDENTITY_CONSOLE must be true or false");
+}

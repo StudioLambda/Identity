@@ -23,6 +23,7 @@ crate::harness![
     first_start_creates_one_administrator_whose_link_sets_a_password,
     start_without_the_setting_creates_nobody,
     start_with_a_client_secret_registers_the_first_client_once,
+    start_with_the_console_registers_its_client_once,
 ];
 
 /// The password the administrator sets.
@@ -150,4 +151,30 @@ async fn start_with_a_client_secret_registers_the_first_client_once(app: common:
     assert!(!found.verify_secret(second));
     assert_eq!(found.scopes, ["identity:manage"]);
     assert_eq!(found.grants, [client::Grant::ClientCredentials]);
+}
+
+async fn start_with_the_console_registers_its_client_once(app: common::App) {
+    let now = store::now();
+    let off = common::settings("unused").build().unwrap();
+    let on = common::settings("unused").console(true).build().unwrap();
+    let register = async |settings| {
+        bootstrap::register_console(&app.store, settings, now)
+            .await
+            .unwrap()
+    };
+
+    assert!(!register(&off).await);
+    assert!(register(&on).await);
+    assert!(!register(&on).await);
+
+    let console = client::find(&app.store, bootstrap::CONSOLE_CLIENT_ID)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(console.kind, client::Kind::Public);
+    assert!(console.trusted);
+    assert!(console.allows_redirect("http://localhost:8080/console/"));
+    assert!(console.allows_post_logout_redirect("http://localhost:8080/console/"));
+    assert!(console.allows_scope("identity:manage"));
 }

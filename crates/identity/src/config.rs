@@ -85,6 +85,9 @@ pub const BOOTSTRAP_EMAIL: &str = "IDENTITY_BOOTSTRAP_EMAIL";
 /// The variable that holds the secret of the first client of the management API.
 pub const BOOTSTRAP_CLIENT_SECRET: &str = "IDENTITY_BOOTSTRAP_CLIENT_SECRET";
 
+/// The variable that turns the management console on, with `true`.
+pub const CONSOLE: &str = "IDENTITY_CONSOLE";
+
 /// The variable that holds the list of cluster nodes.
 pub const NODES: &str = "IDENTITY_NODES";
 
@@ -806,6 +809,10 @@ pub struct Settings {
     /// register none.
     pub bootstrap_client_secret: Option<secret::Digest>,
 
+    /// Whether the management console is on. An instance then registers the client the
+    /// console signs in with, at its start.
+    pub console: bool,
+
     /// How long a signing key signs before a rotation prepares its successor. Zero turns
     /// the schedule off: keys then rotate only when someone starts a rotation.
     pub key_rotation_interval: Duration,
@@ -865,6 +872,7 @@ impl Settings {
             password_cost: password::Cost::default(),
             bootstrap_email: None,
             bootstrap_client_secret: None,
+            console: false,
             key_rotation_interval: DEFAULT_KEY_ROTATION_INTERVAL,
             key_promotion_delay: DEFAULT_KEY_PROMOTION_DELAY,
             key_retirement_delay: DEFAULT_KEY_RETIREMENT_DELAY,
@@ -991,6 +999,10 @@ impl Settings {
 
         if let Some(secret) = variables.text(BOOTSTRAP_CLIENT_SECRET) {
             builder = builder.bootstrap_client_secret(secret);
+        }
+
+        if let Some(enabled) = variables.parsed(CONSOLE, "must be true or false")? {
+            builder = builder.console(enabled);
         }
 
         for network in variables.list(TRUSTED_PROXIES) {
@@ -1186,6 +1198,9 @@ pub struct Builder {
 
     /// The secret whose digest becomes [`Settings::bootstrap_client_secret`].
     bootstrap_client_secret: Option<String>,
+
+    /// See [`Settings::console`].
+    console: bool,
 
     /// See [`Settings::key_rotation_interval`].
     key_rotation_interval: Duration,
@@ -1557,6 +1572,28 @@ impl Builder {
         self
     }
 
+    /// Turns the management console on or off. The default is off.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let settings = config::Settings::builder("data", "https://id.example.com")
+    ///     .master_key(config::MasterKey::new([7; 32]))
+    ///     .console(true)
+    ///     .build()?;
+    ///
+    /// assert!(settings.console);
+    /// # Ok::<(), config::Error>(())
+    /// ```
+    #[must_use]
+    pub fn console(mut self, enabled: bool) -> Self {
+        self.console = enabled;
+
+        self
+    }
+
     /// Sets how much work hashing one password is. The default is the OWASP minimum,
     /// [`password::Cost::default`]. Raising it upgrades each user at their next login.
     ///
@@ -1756,6 +1793,7 @@ impl Builder {
                 .bootstrap_client_secret
                 .as_deref()
                 .map(secret::Digest::of),
+            console: self.console,
             key_rotation_interval: self.key_rotation_interval,
             key_promotion_delay: self.key_promotion_delay,
             key_retirement_delay: self.key_retirement_delay,
