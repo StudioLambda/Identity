@@ -1,9 +1,10 @@
 'use client'
 
-import { Suspense, use } from 'react'
+import { startTransition, Suspense, use, useDeferredValue, useState, ViewTransition } from 'react'
 import { browser } from 'react-dom'
-import { Alert, AppShell, Button, Sidebar, Toaster } from '@studiolambda/design'
+import { Alert, AppShell, Button, Reveal, Sidebar, Toaster } from '@studiolambda/design'
 import { ApiProvider } from 'console:api/ApiProvider'
+import { request } from 'console:api/request'
 import { CurrentPage } from 'console:components/CurrentPage'
 import { Navigation } from 'console:components/Navigation'
 import { PageSkeleton } from 'console:components/PageSkeleton'
@@ -37,13 +38,71 @@ function Waiting() {
 }
 
 /**
+ * Reads who is signed in, for the navigation. It works without them when they
+ * cannot be read.
+ */
+function readPerson(session: Session) {
+  return request(session, 'get', '/account', {}).catch(() => undefined)
+}
+
+/**
+ * Props for the Shell component.
+ */
+interface ShellProps {
+  readonly session: Session
+}
+
+/**
  * Renders the pages that the person has.
+ *
+ * The navigation shows a new address at once. The page follows it once its
+ * data is here, and the one before it stays until then.
+ */
+function Shell({ session }: ShellProps) {
+  const route = useRoute()
+  const { page, id, visit } = useDeferredValue(route)
+  const [person, setPerson] = useState(() => readPerson(session))
+  const allowed = pages.filter(({ isForAdmins }) => session.isAdmin || !isForAdmins)
+
+  function toPage(name: string) {
+    return allowed.find((page) => page.name === name) ?? accountPage
+  }
+
+  return (
+    <AppShell
+      width="app"
+      gap="huge"
+      sidebar={
+        <Navigation
+          pages={allowed}
+          current={toPage(route.page)}
+          person={person}
+          onSignOut={session.signOut}
+        />
+      }>
+      <Reveal fallback={<PageSkeleton />}>
+        <ViewTransition key={visit} default="none" enter="auto" exit="auto">
+          <ApiProvider
+            page={String(visit)}
+            session={session}
+            onRefresh={() => startTransition(() => setPerson(readPerson(session)))}>
+            <CurrentPage page={toPage(page)} id={id} />
+          </ApiProvider>
+        </ViewTransition>
+      </Reveal>
+      <Search pages={allowed} />
+      <Toaster />
+    </AppShell>
+  )
+}
+
+/**
+ * Renders the console of the person who is signed in, or why nobody is.
  */
 function SignedIn() {
   use(browser('The console signs in from the browser.'))
 
   const session = use(getSession())
-  const { page, id } = useRoute()
 
   if (session instanceof Error) {
     return (
@@ -58,22 +117,7 @@ function SignedIn() {
     )
   }
 
-  const allowed = pages.filter(({ isForAdmins }) => session.isAdmin || !isForAdmins)
-  const address = `${page}/${id}`
-  const current = allowed.find(({ name }) => name === page) ?? accountPage
-
-  return (
-    <AppShell
-      width="app"
-      gap="huge"
-      sidebar={<Navigation pages={allowed} current={current} session={session} />}>
-      <ApiProvider key={address} page={address} session={session}>
-        <CurrentPage page={current} id={id} />
-      </ApiProvider>
-      <Search pages={allowed} />
-      <Toaster />
-    </AppShell>
-  )
+  return <Shell session={session} />
 }
 
 /**

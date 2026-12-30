@@ -117,6 +117,9 @@ impl LoginPage<'_> {
 #[derive(Template)]
 #[template(path = "totp.html")]
 struct TotpPage<'a> {
+    /// The initials of the person, shown until there is a picture.
+    initials: &'a str,
+
     /// The message above the form, when the last code failed.
     error: Option<&'a str>,
 
@@ -131,6 +134,9 @@ struct TotpPage<'a> {
 #[derive(Template)]
 #[template(path = "signed-in.html")]
 struct SignedInPage<'a> {
+    /// The initials of the person, shown until there is a picture.
+    initials: &'a str,
+
     /// The address of the user.
     email: &'a str,
 }
@@ -370,9 +376,15 @@ async fn signed_in(
     }
 
     let found = user::find(state.store(), &current.user_id).await?;
+    let initials = found.as_ref().map_or_default(user::User::initials);
     let email = found.map_or_default(|user| user.email);
 
-    page::html(http::StatusCode::OK, &SignedInPage { email: &email })
+    let page = SignedInPage {
+        initials: &initials,
+        email: &email,
+    };
+
+    page::html(http::StatusCode::OK, &page)
 }
 
 /// Answers `POST /login`: checks the form, the address and the password, and starts a
@@ -510,12 +522,16 @@ async fn show_totp(
 ) -> Result<axum::response::Response, page::Error> {
     let settings = state.settings();
 
-    if Pending::from_headers(settings, &headers, store::now()).is_none() {
+    let Some(pending) = Pending::from_headers(settings, &headers, store::now()) else {
         return Ok(page::see_other(&with_destination(PATH, &query.return_to)));
-    }
+    };
+
+    let user = pending.user(state.store()).await?;
+    let initials = user.as_ref().map_or_default(user::User::initials);
 
     let csrf = page::Csrf::issue(settings, &headers)?;
     let form = TotpPage {
+        initials: &initials,
         error: None,
         csrf: csrf.field(),
         return_to: page::local_destination(&query.return_to).unwrap_or_default(),
@@ -549,6 +565,7 @@ async fn submit_totp(
 
     if !attempt_code(&state, &user, &form.code, &address).await? {
         let page = TotpPage {
+            initials: &user.initials(),
             error: Some(CODE_FAILED),
             csrf: &form.csrf,
             return_to: page::local_destination(&form.return_to).unwrap_or_default(),

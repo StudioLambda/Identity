@@ -421,6 +421,9 @@ pub async fn redeem(
 #[derive(Template)]
 #[template(path = "set-password.html")]
 struct SetPasswordPage<'a> {
+    /// The initials of the person, shown until there is a picture.
+    initials: &'a str,
+
     /// What is wrong with the password of the last try, if anything.
     error: Option<&'a str>,
 
@@ -499,6 +502,7 @@ async fn show(
     let csrf = page::Csrf::issue(state.settings(), &headers)?;
     let action = format!("{PATH_PREFIX}{token}");
     let form = SetPasswordPage {
+        initials: &user.initials(),
         error: None,
         csrf: csrf.field(),
         action: &action,
@@ -534,6 +538,7 @@ async fn submit(
         let error = sentence(&weakness.to_string());
         let action = format!("{PATH_PREFIX}{token}");
         let page = SetPasswordPage {
+            initials: &user.initials(),
             error: Some(&error),
             csrf: &form.csrf,
             action: &action,

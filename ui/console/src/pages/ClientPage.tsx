@@ -1,10 +1,12 @@
 'use client'
 
 import { use, useState } from 'react'
+import { AppWindow, RotateCw, Trash2 } from 'lucide-react'
 import {
   Button,
   DescriptionItem,
   DescriptionList,
+  Item,
   LocalTime,
   Section,
   Stack,
@@ -73,6 +75,7 @@ export function ClientPage({ id }: PageProps) {
     <Section
       level={1}
       titleSize="heading"
+      media={<AppWindow size={26} />}
       title={client.name}
       description={kinds[client.kind]}
       gap="huge"
@@ -103,16 +106,36 @@ export function ClientPage({ id }: PageProps) {
           <LocalTime value={client.created_at} />
         </DescriptionItem>
       </DescriptionList>
-      <Stack direction="row" gap="medium">
-        {client.kind === 'confidential' && (
-          <Button command="show-modal" commandFor="rotate-secret">
-            Replace the secret
-          </Button>
-        )}
-        <Button variant="danger" command="show-modal" commandFor="delete-client">
-          Delete
-        </Button>
-      </Stack>
+      <Section title="Access" titleSize="body">
+        <Stack as="ul" gap="tiny">
+          {client.kind === 'confidential' && (
+            <Item
+              as="li"
+              flush
+              media={<RotateCw size={18} />}
+              title="Replace the secret"
+              description="The old one stops working at once."
+              actions={
+                <Button size="small" command="show-modal" commandFor="rotate-secret">
+                  Replace
+                </Button>
+              }
+            />
+          )}
+          <Item
+            as="li"
+            flush
+            media={<Trash2 size={18} />}
+            title="Delete"
+            description="Nobody can sign in to it any more."
+            actions={
+              <Button size="small" variant="danger" command="show-modal" commandFor="delete-client">
+                Delete
+              </Button>
+            }
+          />
+        </Stack>
+      </Section>
       <FormDialog
         id="edit-client"
         side="end"

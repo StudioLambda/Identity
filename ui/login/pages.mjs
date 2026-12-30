@@ -3,32 +3,100 @@
 // Text in double braces and `{% ... %}` blocks is askama syntax: the server fills it in
 // for each request, and escapes every value. React leaves it alone.
 
-import { createElement as h } from 'react'
-import { Alert, Box, Button, CheckList, Container, Field, Heading, Input, Stack, Text } from '@studiolambda/design'
+import { createElement as h, Fragment } from 'react'
+import {
+  Alert,
+  Avatar,
+  Box,
+  Button,
+  CheckList,
+  Container,
+  Field,
+  Input,
+  Section,
+  Spinner,
+  Stack,
+} from '@studiolambda/design'
+import { Check, Info, KeyRound } from 'lucide-react'
 
 /** The components the pages use. The stylesheet holds their styles and nothing else. */
-export const components = ['Alert', 'Box', 'Button', 'CheckList', 'Container', 'Field', 'Heading', 'Input', 'Stack', 'Text']
+export const components = [
+  'Alert',
+  'Avatar',
+  'Box',
+  'Button',
+  'CheckList',
+  'Container',
+  'Field',
+  'Input',
+  'Section',
+  'Spinner',
+  'Stack',
+]
 
-/** Wraps a page in the narrow, centered card every login page shares. */
-function Page({ title, lead, children }) {
+/**
+ * Stands in for the initials of a person while a page is rendered. Avatar takes them from a
+ * name, and only the server has that, so `render.mjs` puts the askama field in its place.
+ * It is a letter of its own word, so Avatar keeps it as it is.
+ */
+export const initialsMark = '〇'
+
+/** The person a page is about, or the placeholder of someone it does not know. */
+function Person({ isKnown = false }) {
+  const placeholder = h(Avatar, { size: 'large' })
+
+  if (!isKnown) {
+    return placeholder
+  }
+
+  return h(
+    Fragment,
+    null,
+    '{% if initials.is_empty() %}',
+    placeholder,
+    '{% else %}',
+    h(Avatar, { 'size': 'large', 'name': initialsMark, 'aria-hidden': true }),
+    '{% endif %}',
+  )
+}
+
+/**
+ * Puts a page in the middle of the window: who or what it is about, a few words, and what
+ * there is to do.
+ *
+ * `name` tells the browser which page this is. A page with another name comes in from the
+ * side, and the same one again, such as a form with an error, stays where it is. See
+ * `motion.css`.
+ */
+function Page({ name, media, title, lead, gap, children }) {
   return h(
     Container,
-    { as: 'main', size: 'reading' },
+    { as: 'main', size: 'reading', placement: 'center' },
     h(
-      Stack,
-      { align: 'center', gap: 'large' },
-      h('div', null),
-      h(
-        Box,
-        { surface: 'card', padding: 'surface', size: 'small' },
-        h(
-          Stack,
-          { gap: 'large' },
-          h(Stack, { gap: 'small' }, h(Heading, { level: 1, size: 'heading' }, title), h(Text, { tone: 'soft' }, lead)),
-          children,
-        ),
-      ),
+      Section,
+      {
+        level: 1,
+        titleSize: 'heading',
+        align: 'center',
+        gap: 'large',
+        media,
+        title,
+        description: lead,
+        style: { viewTransitionName: name, viewTransitionClass: 'page' },
+      },
+      children !== undefined && h(Stack, { align: 'center' }, h(Box, { size: 'small' }, h(Stack, { gap }, children))),
     ),
+  )
+}
+
+/** What went wrong with the form below it. */
+function FormError() {
+  return h(
+    Fragment,
+    null,
+    '{% if let Some(error) = error %}',
+    h(Alert, { status: 'error', role: 'alert' }, '{{ error }}'),
+    '{% endif %}',
   )
 }
 
@@ -36,10 +104,13 @@ function Page({ title, lead, children }) {
 function Login() {
   return h(
     Page,
-    { title: 'Sign in', lead: 'Use your email address and your password.' },
-    '{% if let Some(error) = error %}',
-    h(Alert, { status: 'error', role: 'alert' }, '{{ error }}'),
-    '{% endif %}',
+    {
+      name: 'login',
+      media: h(Person),
+      title: 'Welcome',
+      lead: 'Sign in to continue.',
+    },
+    h(FormError),
     h(
       'form',
       { method: 'post', action: '/login' },
@@ -52,6 +123,7 @@ function Login() {
           Field,
           { label: 'Email', name: 'email' },
           h(Input, {
+            size: 'large',
             type: 'email',
             name: 'email',
             defaultValue: '{{ email }}',
@@ -65,9 +137,15 @@ function Login() {
         h(
           Field,
           { label: 'Password', name: 'password' },
-          h(Input, { type: 'password', name: 'password', autoComplete: 'current-password', required: true }),
+          h(Input, {
+            size: 'large',
+            type: 'password',
+            name: 'password',
+            autoComplete: 'current-password',
+            required: true,
+          }),
         ),
-        h(Button, { type: 'submit', variant: 'solid' }, 'Sign in'),
+        h(Button, { type: 'submit', variant: 'solid', size: 'large' }, 'Sign in'),
       ),
     ),
     '{% if has_passkeys %}',
@@ -82,7 +160,7 @@ function Login() {
         h('input', { type: 'hidden', name: 'return_to', value: '{{ return_to }}' }),
         h('input', { type: 'hidden', name: 'ceremony' }),
         h('input', { type: 'hidden', name: 'credential' }),
-        h(Button, { type: 'submit', variant: 'soft' }, 'Sign in with a passkey'),
+        h(Button, { type: 'submit', variant: 'soft', size: 'large' }, h(KeyRound, { size: 18 }), 'Sign in with a passkey'),
       ),
     ),
     '{% endif %}',
@@ -93,10 +171,13 @@ function Login() {
 function Totp() {
   return h(
     Page,
-    { title: 'Enter your code', lead: 'Open your authenticator app and type the code it shows.' },
-    '{% if let Some(error) = error %}',
-    h(Alert, { status: 'error', role: 'alert' }, '{{ error }}'),
-    '{% endif %}',
+    {
+      name: 'totp',
+      media: h(Person, { isKnown: true }),
+      title: 'Enter your code',
+      lead: 'Open your authenticator app and type the code it shows.',
+    },
+    h(FormError),
     h(
       'form',
       { method: 'post', action: '/login/totp' },
@@ -109,6 +190,7 @@ function Totp() {
           Field,
           { label: 'Code', name: 'code', hint: 'Without your app, type one of your recovery codes.' },
           h(Input, {
+            size: 'large',
             name: 'code',
             autoComplete: 'one-time-code',
             autoCapitalize: 'none',
@@ -117,7 +199,7 @@ function Totp() {
             autoFocus: true,
           }),
         ),
-        h(Button, { type: 'submit', variant: 'solid' }, 'Sign in'),
+        h(Button, { type: 'submit', variant: 'solid', size: 'large' }, 'Sign in'),
       ),
     ),
   )
@@ -125,17 +207,25 @@ function Totp() {
 
 /** What a signed-in user sees when there is nowhere to send them. */
 function SignedIn() {
-  return h(Page, { title: 'You are signed in', lead: 'You are signed in as {{ email }}. You can close this page.' })
+  return h(Page, {
+    name: 'signed-in',
+    media: h(Person, { isKnown: true }),
+    title: 'You are all set',
+    lead: 'You are signed in as {{ email }}. You can close this page.',
+  })
 }
 
 /** The form behind an invite or recovery link. */
 function SetPassword() {
   return h(
     Page,
-    { title: 'Set your password', lead: 'Choose a password for {{ email }}.' },
-    '{% if let Some(error) = error %}',
-    h(Alert, { status: 'error', role: 'alert' }, '{{ error }}'),
-    '{% endif %}',
+    {
+      name: 'set-password',
+      media: h(Person, { isKnown: true }),
+      title: 'Set your password',
+      lead: 'Choose a password for {{ email }}.',
+    },
+    h(FormError),
     h(
       'form',
       { method: 'post', action: '{{ action }}' },
@@ -147,6 +237,7 @@ function SetPassword() {
           Field,
           { label: 'New password', name: 'password', hint: 'At least {{ minimum }} characters. A few words work well.' },
           h(Input, {
+            size: 'large',
             type: 'password',
             name: 'password',
             autoComplete: 'new-password',
@@ -154,7 +245,7 @@ function SetPassword() {
             autoFocus: true,
           }),
         ),
-        h(Button, { type: 'submit', variant: 'solid' }, 'Set password'),
+        h(Button, { type: 'submit', variant: 'solid', size: 'large' }, 'Set password'),
       ),
     ),
   )
@@ -164,8 +255,21 @@ function SetPassword() {
 function Notice() {
   return h(
     Page,
-    { title: '{{ title }}', lead: '{{ message }}' },
-    h(Button, { href: '/login', variant: 'soft' }, 'Go to sign in'),
+    {
+      name: 'notice',
+      media: h(
+        Fragment,
+        null,
+        '{% if is_done %}',
+        h(Check, { size: 26 }),
+        '{% else %}',
+        h(Info, { size: 26 }),
+        '{% endif %}',
+      ),
+      title: '{{ title }}',
+      lead: '{{ message }}',
+    },
+    h(Button, { href: '/login', variant: 'soft', size: 'large' }, 'Go to sign in'),
   )
 }
 
@@ -173,7 +277,13 @@ function Notice() {
 function Consent() {
   return h(
     Page,
-    { title: '{{ client }} wants to sign you in', lead: 'You are signed in as {{ email }}. It will be able to:' },
+    {
+      name: 'consent',
+      media: h(Person, { isKnown: true }),
+      title: '{{ client }} wants to sign you in',
+      lead: 'You are signed in as {{ email }}. It will be able to:',
+      gap: 'large',
+    },
     h(CheckList, null, '{% for line in scopes %}', h('li', null, '{{ line }}'), '{% endfor %}'),
     h(
       'form',
@@ -183,8 +293,8 @@ function Consent() {
         { gap: 'small' },
         h('input', { type: 'hidden', name: 'csrf', value: '{{ csrf }}' }),
         h('input', { type: 'hidden', name: 'return_to', value: '{{ return_to }}' }),
-        h(Button, { type: 'submit', name: 'decision', value: 'approve', variant: 'solid' }, 'Allow'),
-        h(Button, { type: 'submit', name: 'decision', value: 'deny', variant: 'soft' }, 'Deny'),
+        h(Button, { type: 'submit', name: 'decision', value: 'approve', variant: 'solid', size: 'large' }, 'Allow'),
+        h(Button, { type: 'submit', name: 'decision', value: 'deny', variant: 'soft', size: 'large' }, 'Deny'),
       ),
     ),
   )
@@ -194,7 +304,12 @@ function Consent() {
 function SignOut() {
   return h(
     Page,
-    { title: 'Sign out?', lead: 'You are signed in as {{ email }}.' },
+    {
+      name: 'sign-out',
+      media: h(Person, { isKnown: true }),
+      title: 'Sign out?',
+      lead: 'You are signed in as {{ email }}.',
+    },
     h(
       'form',
       { method: 'post', action: '/oauth/logout' },
@@ -205,7 +320,7 @@ function SignOut() {
         h('input', { type: 'hidden', name: 'client_id', value: '{{ client_id }}' }),
         h('input', { type: 'hidden', name: 'post_logout_redirect_uri', value: '{{ post_logout_redirect_uri }}' }),
         h('input', { type: 'hidden', name: 'state', value: '{{ state }}' }),
-        h(Button, { type: 'submit', name: 'confirm', value: 'yes', variant: 'solid' }, 'Sign out'),
+        h(Button, { type: 'submit', name: 'confirm', value: 'yes', variant: 'solid', size: 'large' }, 'Sign out'),
       ),
     ),
   )
@@ -215,8 +330,13 @@ function SignOut() {
 function Forward() {
   return h(
     Page,
-    { title: 'One moment', lead: 'You are being sent on.' },
-    h(Button, { href: '{{ location }}', variant: 'soft' }, 'Continue'),
+    {
+      name: 'forward',
+      media: h(Spinner),
+      title: 'One moment',
+      lead: 'You are being sent on.',
+    },
+    h(Button, { href: '{{ location }}', variant: 'soft', size: 'large' }, 'Continue'),
   )
 }
 

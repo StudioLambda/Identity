@@ -1,10 +1,12 @@
 'use client'
 
 import { use } from 'react'
+import { Users } from 'lucide-react'
 import {
   Button,
   Field,
   Input,
+  Item,
   Link,
   LocalTime,
   Section,
@@ -35,7 +37,12 @@ export function GroupsPage() {
     cells: (
       <>
         <th scope="row">
-          <Link href={`#groups/${id}`}>{name}</Link>
+          <Item
+            size="small"
+            flush
+            media={<Users size={18} />}
+            title={<Link href={`#groups/${id}`}>{name}</Link>}
+          />
         </th>
         <td data-numeric>
           <LocalTime value={created_at} format={{ dateStyle: 'medium' }} />
@@ -56,7 +63,7 @@ export function GroupsPage() {
           New group
         </Button>
       }>
-      <Table caption="Groups" rows={rows}>
+      <Table caption="Groups" hideCaption rows={rows}>
         <thead>
           <tr>
             <th scope="col">Name</th>

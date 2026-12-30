@@ -1,6 +1,7 @@
 'use client'
 
-import { Button, toast } from '@studiolambda/design'
+import { Ban, LockOpen, LogOut, Trash2 } from 'lucide-react'
+import { Button, Item, Section, Stack, toast } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
 import { report } from 'console:api/attempt'
 import { type User } from 'console:api/schema'
@@ -38,22 +39,57 @@ export function UserActions({ user, hasSessions }: UserActionsProps) {
   }
 
   return (
-    <>
-      {hasSessions && (
-        <Button command="show-modal" commandFor="end-sessions">
-          Sign out everywhere
-        </Button>
-      )}
-      {user.disabled ? (
-        <Button action={() => report(() => setDisabled(false))}>Enable</Button>
-      ) : (
-        <Button command="show-modal" commandFor="disable-user">
-          Disable
-        </Button>
-      )}
-      <Button variant="danger" command="show-modal" commandFor="delete-user">
-        Delete
-      </Button>
+    <Section title="Access" titleSize="body">
+      <Stack as="ul" gap="tiny">
+        {hasSessions && (
+          <Item
+            as="li"
+            flush
+            media={<LogOut size={18} />}
+            title="Sign out everywhere"
+            description="Every browser and app has to sign in again."
+            actions={
+              <Button size="small" command="show-modal" commandFor="end-sessions">
+                Sign out
+              </Button>
+            }
+          />
+        )}
+        <Item
+          as="li"
+          flush
+          media={user.disabled ? <LockOpen size={18} /> : <Ban size={18} />}
+          title={user.disabled ? 'Enable' : 'Disable'}
+          description={
+            user.disabled
+              ? 'They can sign in again.'
+              : 'They cannot sign in until you enable them again.'
+          }
+          actions={
+            user.disabled ? (
+              <Button size="small" action={() => report(() => setDisabled(false))}>
+                Enable
+              </Button>
+            ) : (
+              <Button size="small" command="show-modal" commandFor="disable-user">
+                Disable
+              </Button>
+            )
+          }
+        />
+        <Item
+          as="li"
+          flush
+          media={<Trash2 size={18} />}
+          title="Delete"
+          description="Everything of theirs goes too, for good."
+          actions={
+            <Button size="small" variant="danger" command="show-modal" commandFor="delete-user">
+              Delete
+            </Button>
+          }
+        />
+      </Stack>
       <ConfirmDialog
         id="end-sessions"
         title="Sign them out everywhere?"
@@ -75,6 +111,6 @@ export function UserActions({ user, hasSessions }: UserActionsProps) {
         action={remove}>
         Their sessions, factors and memberships go too. This cannot be undone.
       </ConfirmDialog>
-    </>
+    </Section>
   )
 }

@@ -121,7 +121,23 @@ pub struct User {
     pub updated_at: i64,
 }
 
-/// Provides the question every login asks of a user.
+/// Takes the first letter or digit of a word, in upper case.
+fn first_letter(word: &str) -> Option<std::char::ToUppercase> {
+    word.chars()
+        .find(|character| character.is_alphanumeric())
+        .map(char::to_uppercase)
+}
+
+/// Takes the initials of a name: those of its first and its last word that have one.
+fn initials_of(name: &str) -> String {
+    let mut letters = name.split_whitespace().filter_map(first_letter);
+    let first = letters.next();
+    let last = letters.next_back();
+
+    first.into_iter().chain(last).flatten().collect()
+}
+
+/// Provides the question every login asks of a user, and what a page shows of them.
 impl User {
     /// Tells whether the user is disabled: still readable, and refused at every login.
     ///
@@ -136,6 +152,28 @@ impl User {
     /// ```
     pub fn is_disabled(&self) -> bool {
         self.disabled_at.is_some()
+    }
+
+    /// Returns what stands for the user where there is no picture: the first letter of the
+    /// first and the last word of the name, or of the address for a user without a name.
+    ///
+    /// It is empty when neither has a letter or a digit.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(user: &identity::user::User) {
+    /// println!("{} is {}", user.initials(), user.name); // AL is Ada Lovelace
+    /// # }
+    /// ```
+    pub fn initials(&self) -> String {
+        let initials = initials_of(&self.name);
+
+        if initials.is_empty() {
+            return first_letter(&self.email).map_or_default(String::from_iter);
+        }
+
+        initials
     }
 }
 

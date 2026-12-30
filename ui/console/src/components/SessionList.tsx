@@ -1,10 +1,12 @@
 'use client'
 
+import { ViewTransition } from 'react'
+import { Laptop, Smartphone } from 'lucide-react'
 import { Badge, Button, Item, LocalTime, Stack, Text } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
 import { report } from 'console:api/attempt'
 import { type Session } from 'console:api/schema'
-import { describeBrowser } from 'console:describeBrowser'
+import { describeBrowser, isPhone } from 'console:describeBrowser'
 
 /**
  * Props for the SessionList component.
@@ -38,32 +40,34 @@ export function SessionList({ sessions, endAction }: SessionListProps) {
   }
 
   return (
-    <Stack as="ul" gap="large">
+    <Stack as="ul" gap="tiny">
       {sessions.map(({ id, user_agent, address, last_seen_at, current }) => (
-        <Item
-          key={id}
-          as="li"
-          flush
-          title={describeBrowser(user_agent)}
-          description={
-            <>
-              Last used <LocalTime value={last_seen_at} />
-              {address !== '' && ` from ${address}`}
-            </>
-          }
-          actions={
-            current ? (
-              <Badge>This browser</Badge>
-            ) : (
-              <Button
-                size="small"
-                aria-label={`End the session of ${describeBrowser(user_agent)}`}
-                action={() => report(() => end(id))}>
-                End
-              </Button>
-            )
-          }
-        />
+        <ViewTransition key={id}>
+          <Item
+            as="li"
+            flush
+            media={isPhone(user_agent) ? <Smartphone size={18} /> : <Laptop size={18} />}
+            title={describeBrowser(user_agent)}
+            description={
+              <>
+                Last used <LocalTime value={last_seen_at} />
+                {address !== '' && ` from ${address}`}
+              </>
+            }
+            actions={
+              current ? (
+                <Badge>This browser</Badge>
+              ) : (
+                <Button
+                  size="small"
+                  aria-label={`End the session of ${describeBrowser(user_agent)}`}
+                  action={() => report(() => end(id))}>
+                  End
+                </Button>
+              )
+            }
+          />
+        </ViewTransition>
       ))}
     </Stack>
   )

@@ -40,6 +40,9 @@ use crate::user;
 #[derive(Template)]
 #[template(path = "sign-out.html")]
 struct SignOutPage<'a> {
+    /// The initials of the person, shown until there is a picture.
+    initials: &'a str,
+
     /// The address of the person who is signed in.
     email: &'a str,
 
@@ -257,6 +260,7 @@ async fn ask(
     current: &session::Session,
 ) -> Result<axum::response::Response, page::Error> {
     let owner = user::find(state.store(), &current.user_id).await?;
+    let initials = owner.as_ref().map_or_default(user::User::initials);
     let email = owner.map_or_default(|user| user.email);
     let csrf = page::Csrf::issue(state.settings(), headers)?;
     // The form names the client we found, so its answer needs no hint to find it again.
@@ -265,6 +269,7 @@ async fn ask(
         .as_ref()
         .map_or("", |client| client.id.as_str());
     let question = SignOutPage {
+        initials: &initials,
         email: &email,
         csrf: csrf.field(),
         client_id,

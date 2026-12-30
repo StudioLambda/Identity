@@ -1,8 +1,9 @@
 'use client'
 
 import { use } from 'react'
-import { Section, Stack } from '@studiolambda/design'
+import { Section } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
+import { PersonAvatar } from 'console:components/PersonAvatar'
 import { SessionList } from 'console:components/SessionList'
 import { type PageProps } from 'console:pages/pages'
 import { UserActions } from 'console:users/UserActions'
@@ -31,6 +32,7 @@ export function UserPage({ id }: PageProps) {
     <Section
       level={1}
       titleSize="heading"
+      media={<PersonAvatar person={user} size="large" />}
       title={user.name === '' ? user.email : user.name}
       description={user.name === '' ? undefined : user.email}
       gap="huge"
@@ -48,9 +50,7 @@ export function UserPage({ id }: PageProps) {
           }
         />
       </Section>
-      <Stack direction="row" gap="medium">
-        <UserActions user={user} hasSessions={sessions.length > 0} />
-      </Stack>
+      <UserActions user={user} hasSessions={sessions.length > 0} />
     </Section>
   )
 }

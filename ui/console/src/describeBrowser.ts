@@ -37,3 +37,15 @@ export function describeBrowser(userAgent: string) {
 
   return system === undefined ? browser : `${browser} on ${system}`
 }
+
+/**
+ * Tells whether a `User-Agent` is that of a phone.
+ *
+ * @param userAgent - The header, which may be empty.
+ *
+ * @example
+ * isPhone(session.user_agent)
+ */
+export function isPhone(userAgent: string) {
+  return /iPhone|Android.*Mobile/.test(userAgent)
+}

@@ -44,7 +44,7 @@ export function UsersPage() {
       <Box size="small">
         <SearchField label="Search by name or email" onSearch={onSearch} />
       </Box>
-      <UserTable caption="Users" search={search} pages={pages} />
+      <UserTable search={search} pages={pages} />
       <FormDialog id="new-user" title="New user" submitLabel="Create" action={create}>
         <Field label="Email" name="email" hint="What they sign in with." required>
           <Input type="email" autoComplete="off" maxLength={254} />
