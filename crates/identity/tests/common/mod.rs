@@ -381,16 +381,20 @@ pub async fn problem_of(response: http::Response<Body>) -> (String, serde_json::
     (name.to_owned(), problem)
 }
 
-/// Registers a client that acts for itself, with every scope it may have, and returns it
-/// as a caller of the management API.
-pub async fn manager(app: &App) -> Api {
+/// Registers a client that acts for itself and may use the management API.
+pub async fn machine(store: &store::Store) -> client::Created {
     let draft = client::Draft::new("Provisioning", client::Kind::Confidential)
         .scope(identity::oauth::MANAGE_SCOPE)
         .scope(identity::oauth::ACCOUNT_SCOPE)
         .grant(client::Grant::ClientCredentials);
-    let created = client::create(&app.store, &draft, store::now())
-        .await
-        .unwrap();
+
+    client::create(store, &draft, store::now()).await.unwrap()
+}
+
+/// Registers a client that acts for itself, with every scope it may have, and returns it
+/// as a caller of the management API.
+pub async fn manager(app: &App) -> Api {
+    let created = machine(&app.store).await;
     let router = app.router();
     let secret = created.secret.unwrap();
     let auth = ClientAuth::Basic(&created.client.id, secret.expose());

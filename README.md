@@ -85,6 +85,13 @@ register clients of your own, then remove the setting and delete it.
 `IDENTITY_EVENT_RETENTION` changes that, in seconds, and `0` keeps them for good. Every instance holds all of
 them.
 
+### Metrics
+
+`GET /metrics` has the counts of one instance as Prometheus text: requests and their duration by route,
+logins by outcome, tokens by grant, the password hashes that run now, and whether the instance leads the
+cluster and is ready. No label names a user, a client or an address. It asks for no credentials, so keep it
+on the private network: the proxy should not pass `/metrics` on.
+
 ## License
 
 [Apache 2.0](LICENSE)

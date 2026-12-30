@@ -152,6 +152,10 @@ name = "throttle"
 harness = false
 
 [[test]]
+name = "metric"
+harness = false
+
+[[test]]
 name = "limiter"
 harness = false
 
