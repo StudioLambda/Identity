@@ -433,24 +433,8 @@ pub fn verify_access(
     expected: &Expected<'_>,
     token: &str,
 ) -> Result<AccessClaims> {
-    let header = jsonwebtoken::decode_header(token).map_err(|_| header_rejection(token))?;
-    let allowed = key::Algorithm::ALL
-        .into_iter()
-        .find(|algorithm| jose(*algorithm) == header.alg);
-    let algorithm = allowed.ok_or(Error::Rejected(Rejection::Algorithm))?;
-
-    if header.typ.as_deref() != Some(ACCESS_TOKEN_TYPE) {
-        return Err(Error::Rejected(Rejection::Type));
-    }
-
-    let named = header.kid.as_deref().and_then(|id| keys.find(id));
-    let signing = named.ok_or(Error::Rejected(Rejection::UnknownKey))?;
-
-    if signing.algorithm != algorithm {
-        return Err(Error::Rejected(Rejection::Algorithm));
-    }
-
-    let mut validation = jsonwebtoken::Validation::new(jose(algorithm));
+    let signing = signing_key(keys, token, ACCESS_TOKEN_TYPE)?;
+    let mut validation = jsonwebtoken::Validation::new(jose(signing.algorithm));
 
     // The library reads the clock itself. The expiry is checked below against `now`.
     validation.validate_exp = false;
@@ -468,6 +452,71 @@ pub fn verify_access(
     }
 
     Ok(claims)
+}
+
+/// Returns the key that the header of a token names, after the checks that need no
+/// signature: the algorithm is on our list, the type is `token_type`, the key is one that
+/// `keys` holds, and the algorithm of the header is the algorithm of that key.
+fn signing_key<'a>(
+    keys: &'a key::Snapshot,
+    token: &str,
+    token_type: &str,
+) -> Result<&'a key::Signing> {
+    let header = jsonwebtoken::decode_header(token).map_err(|_| header_rejection(token))?;
+    let allowed = key::Algorithm::ALL
+        .into_iter()
+        .find(|algorithm| jose(*algorithm) == header.alg);
+    let algorithm = allowed.ok_or(Error::Rejected(Rejection::Algorithm))?;
+
+    if header.typ.as_deref() != Some(token_type) {
+        return Err(Error::Rejected(Rejection::Type));
+    }
+
+    let named = header.kid.as_deref().and_then(|id| keys.find(id));
+    let signing = named.ok_or(Error::Rejected(Rejection::UnknownKey))?;
+
+    if signing.algorithm != algorithm {
+        return Err(Error::Rejected(Rejection::Algorithm));
+    }
+
+    Ok(signing)
+}
+
+/// Verifies an ID token that a client hands back as a hint, and returns its claims.
+///
+/// A logout names its login with the ID token of that login (`id_token_hint`). The token
+/// has usually expired by then, and it is not a credential: it only says which login is
+/// meant. So the checks of [`verify_access`] run without the expiry and the audience,
+/// and with the type of an ID token. The caller decides what the audience may be.
+///
+/// # Errors
+///
+/// Returns [`Error::Rejected`] with the check that failed.
+///
+/// # Examples
+///
+/// ```no_run
+/// # fn run(keys: &identity::key::Snapshot, hint: &str) -> Result<(), identity::token::Error> {
+/// let claims = identity::token::verify_id_hint(keys, "https://id.example.com", hint)?;
+///
+/// println!("the login of {} at {}", claims.sub, claims.aud);
+/// # Ok(())
+/// # }
+/// ```
+pub fn verify_id_hint(keys: &key::Snapshot, issuer: &str, token: &str) -> Result<IdClaims> {
+    let signing = signing_key(keys, token, ID_TOKEN_TYPE)?;
+    let mut validation = jsonwebtoken::Validation::new(jose(signing.algorithm));
+
+    validation.validate_exp = false;
+    validation.validate_aud = false;
+    validation.set_required_spec_claims(&["iss", "aud", "sub"]);
+    validation.set_issuer(&[issuer]);
+
+    let decoded = jsonwebtoken::decode::<IdClaims>(token, &signing.decoding, &validation);
+
+    Ok(decoded
+        .map_err(|error| Error::Rejected(rejection(&error)))?
+        .claims)
 }
 
 /// Names the rejection of a token whose header the library refused to parse.
