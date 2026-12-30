@@ -20,6 +20,7 @@ use crate::bootstrap;
 use crate::config;
 use crate::consent;
 use crate::exchange;
+use crate::introspect;
 use crate::key;
 use crate::link;
 use crate::login;
@@ -286,6 +287,7 @@ pub fn router(state: State) -> axum::Router {
         .merge(exchange::routes())
         .merge(consent::routes())
         .merge(userinfo::routes())
+        .merge(introspect::routes())
         .with_state(state);
 
     middleware::apply(routes, &settings)

@@ -11,6 +11,7 @@
 //! - [`consent`]: what each user allowed each client to see, and the page that asks.
 //! - [`exchange`]: the token endpoint, where a client trades a code for tokens.
 //! - [`grant`]: what a login grants a client, and the authorization code that carries it.
+//! - [`introspect`]: ending a token, and asking whether one is still good.
 //! - [`key`]: the signing keys, made once and stored sealed.
 //! - [`link`]: one-time links that let a user set a password.
 //! - [`login`]: signing in with an email address and a password.
@@ -32,6 +33,7 @@ pub mod config;
 pub mod consent;
 pub mod exchange;
 pub mod grant;
+pub mod introspect;
 pub mod key;
 pub mod link;
 pub mod login;

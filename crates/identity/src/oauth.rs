@@ -174,6 +174,11 @@ impl Failure {
         Self::bad_request("unsupported_grant_type", description)
     }
 
+    /// The token is of a kind that cannot be revoked (RFC 7009).
+    pub(crate) fn unsupported_token_type(description: &'static str) -> Self {
+        Self::bad_request("unsupported_token_type", description)
+    }
+
     /// The client is unknown or did not prove itself. `basic` says whether it tried with
     /// the `Authorization` header.
     pub(crate) fn invalid_client(description: &'static str, basic: bool) -> Self {
