@@ -2,9 +2,9 @@
 
 import { startTransition, useState } from 'react'
 import { Field, Grid, Input, Section, Select } from '@studiolambda/design'
-import { SearchField } from 'console:components/SearchField'
 import { usePages } from 'console:components/usePages'
 import { EventTable, type EventFilters } from 'console:events/EventTable'
+import { PartyField } from 'console:events/PartyField'
 import { kinds, toWords } from 'console:events/kinds'
 
 const noFilters: EventFilters = { kind: '', actor: '', subject: '', since: '' }
@@ -49,15 +49,8 @@ export function EventsPage() {
         <Field label="Since">
           <Input type="date" onChange={(event) => onSince(event.target.value)} />
         </Field>
-        <Field label="Done by">
-          <SearchField label="Id of a user or client" onSearch={(actor) => filter({ actor })} />
-        </Field>
-        <Field label="Done to">
-          <SearchField
-            label="Id of a user, client, group or key"
-            onSearch={(subject) => filter({ subject })}
-          />
-        </Field>
+        <PartyField label="Done by" onChange={(actor) => filter({ actor })} />
+        <PartyField label="Done to" hasGroups onChange={(subject) => filter({ subject })} />
       </Grid>
       <EventTable filters={filters} pages={pages} />
     </Section>

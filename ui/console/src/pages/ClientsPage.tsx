@@ -1,6 +1,7 @@
 'use client'
 
 import { use, useState } from 'react'
+import { AppWindow } from 'lucide-react'
 import {
   Badge,
   Button,
@@ -59,7 +60,12 @@ export function ClientsPage() {
     cells: (
       <>
         <th scope="row">
-          <Link href={`#clients/${encodeURIComponent(id)}`}>{name}</Link>
+          <Item
+            size="small"
+            flush
+            media={<AppWindow size={18} />}
+            title={<Link href={`#clients/${encodeURIComponent(id)}`}>{name}</Link>}
+          />
         </th>
         <td>{id}</td>
         <td>{kind === 'public' ? 'Public' : 'Confidential'}</td>
@@ -80,7 +86,7 @@ export function ClientsPage() {
           New client
         </Button>
       }>
-      <Table caption="Clients" rows={rows}>
+      <Table caption="Clients" hideCaption rows={rows}>
         <thead>
           <tr>
             <th scope="col">Name</th>

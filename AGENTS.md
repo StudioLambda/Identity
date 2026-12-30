@@ -66,6 +66,11 @@ the root `Cargo.toml`.
   `react-components` and `testing` skills of the [Design repository](https://github.com/StudioLambda/Design).
 - `ui/console`: the management console, a static site. Its pages are made of Design components alone, with no
   `className`, `style` or CSS of their own. What a component cannot do is a prop to add in Design.
+- Motion: the console moves with `<ViewTransition>`. The address changes at once in the navigation, and the page
+  before stays until the next one has its data. The public pages have no script for it, so `ui/login/motion.css`
+  does it with view transitions between documents. It is the only CSS there.
+- People without a picture have their initials, from `PersonAvatar` in the console and `User::initials` in the
+  public pages. Pictures are milestone M9.
 - `ui/login`: the login pages, written with Design components. `npm ci && npm run render` in `ui` writes
   them as static templates into `crates/identity/templates/`, and one stylesheet and the script for passkeys
   into `crates/identity/assets/`. All are committed, so `cargo build` never needs Node, and CI fails
@@ -94,6 +99,9 @@ A crate that others depend on becomes its own crate here, and never pulls in the
 ## Skills
 
 - `identity-rust`: load before writing or reviewing Rust.
+- `impeccable`: load before shaping, polishing or reviewing a page. It comes from
+  [pbakaus/impeccable](https://github.com/pbakaus/impeccable), `skills-lock.json` says which commit, and it is
+  never edited here. The rules of Design win over it, and its hook is not installed.
 
 Skills live in `.agents/skills`, and `.claude/skills` links to them. When a decision changes a rule, update
 the skill in the same change.

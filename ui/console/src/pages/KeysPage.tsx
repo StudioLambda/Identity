@@ -61,7 +61,7 @@ export function KeysPage() {
           Rotate now
         </Button>
       }>
-      <Table caption="Signing keys" rows={rows}>
+      <Table caption="Signing keys" hideCaption rows={rows}>
         <thead>
           <tr>
             <th scope="col">Id</th>

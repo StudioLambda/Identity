@@ -209,6 +209,9 @@ pub async fn record(
 #[derive(Template)]
 #[template(path = "consent.html")]
 struct ConsentPage<'a> {
+    /// The initials of the person, shown until there is a picture.
+    initials: &'a str,
+
     /// The name of the client.
     client: &'a str,
 
@@ -336,6 +339,7 @@ async fn show(
     let csrf = page::Csrf::issue(state.settings(), &headers)?;
     let scopes = question.pending.scopes();
     let form = ConsentPage {
+        initials: &question.user.initials(),
         client: &question.pending.client().name,
         email: &question.user.email,
         scopes: scopes.iter().map(|scope| describe(scope)).collect(),

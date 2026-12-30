@@ -1,6 +1,7 @@
 'use client'
 
-import { use } from 'react'
+import { use, ViewTransition } from 'react'
+import { KeyRound, Smartphone } from 'lucide-react'
 import { Button, Item, LocalTime, Section, Stack, Text } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
 import { type Factor } from 'console:api/schema'
@@ -38,41 +39,43 @@ export function UserFactors({ userId }: UserFactorsProps) {
   return (
     <Section title="Second factors" titleSize="body">
       {factors.length === 0 && <Text tone="soft">None. A password is enough to sign in.</Text>}
-      <Stack as="ul" gap="large">
+      <Stack as="ul" gap="tiny">
         {factors.map((factor) => (
-          <Item
-            key={factor.id}
-            as="li"
-            flush
-            title={toName(factor)}
-            description={
-              factor.last_used_at === null ? (
-                'Never used'
-              ) : (
+          <ViewTransition key={factor.id}>
+            <Item
+              as="li"
+              flush
+              media={factor.kind === 'totp' ? <Smartphone size={18} /> : <KeyRound size={18} />}
+              title={toName(factor)}
+              description={
+                factor.last_used_at === null ? (
+                  'Never used'
+                ) : (
+                  <>
+                    Last used <LocalTime value={factor.last_used_at} />
+                  </>
+                )
+              }
+              actions={
                 <>
-                  Last used <LocalTime value={factor.last_used_at} />
+                  <Button
+                    size="small"
+                    aria-label={`Remove ${toName(factor)}`}
+                    command="show-modal"
+                    commandFor={`remove-${factor.id}`}>
+                    Remove
+                  </Button>
+                  <ConfirmDialog
+                    id={`remove-${factor.id}`}
+                    title={`Remove ${toName(factor)}?`}
+                    confirmLabel="Remove"
+                    action={() => remove(factor.id)}>
+                    For someone who lost it. They can add it again after they sign in.
+                  </ConfirmDialog>
                 </>
-              )
-            }
-            actions={
-              <>
-                <Button
-                  size="small"
-                  aria-label={`Remove ${toName(factor)}`}
-                  command="show-modal"
-                  commandFor={`remove-${factor.id}`}>
-                  Remove
-                </Button>
-                <ConfirmDialog
-                  id={`remove-${factor.id}`}
-                  title={`Remove ${toName(factor)}?`}
-                  confirmLabel="Remove"
-                  action={() => remove(factor.id)}>
-                  For someone who lost it. They can add it again after they sign in.
-                </ConfirmDialog>
-              </>
-            }
-          />
+              }
+            />
+          </ViewTransition>
         ))}
       </Stack>
     </Section>

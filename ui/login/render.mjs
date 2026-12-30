@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { pages, components } from './pages.mjs'
+import { components, initialsMark, pages } from './pages.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const crate = resolve(here, '../../crates/identity')
@@ -73,7 +73,8 @@ function extractStyles(markup, rules) {
 
 const rules = []
 const documents = Object.entries(pages).map(function ([name, page]) {
-  const body = extractStyles(renderToStaticMarkup(createElement(page.body)), rules)
+  const markup = renderToStaticMarkup(createElement(page.body))
+  const body = extractStyles(markup, rules).replaceAll(initialsMark, '{{ initials }}')
 
   if (body.includes('<script') || body.includes(' style=')) {
     throw new Error(`${name} renders a script or an inline style`)
@@ -86,7 +87,8 @@ const extracted = rules.map(function (style, index) {
   return `[data-style="${index}"]{${style}}`
 })
 
-const css = stylesheet(components) + extracted.join('') + '\n'
+const motion = readFileSync(resolve(here, 'motion.css'), 'utf8')
+const css = stylesheet(components) + extracted.join('') + '\n' + motion
 const script = readFileSync(resolve(here, 'passkey.js'), 'utf8')
 
 /**

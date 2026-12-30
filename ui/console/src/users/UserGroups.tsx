@@ -1,6 +1,7 @@
 'use client'
 
-import { use } from 'react'
+import { use, ViewTransition } from 'react'
+import { Users } from 'lucide-react'
 import { Button, Field, Item, Link, Section, Select, Stack, Text } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
 import { report } from 'console:api/attempt'
@@ -52,22 +53,24 @@ export function UserGroups({ userId }: UserGroupsProps) {
         )
       }>
       {groups.length === 0 && <Text tone="soft">In no group.</Text>}
-      <Stack as="ul" gap="large">
+      <Stack as="ul" gap="tiny">
         {groups.map(({ id, name }) => (
-          <Item
-            key={id}
-            as="li"
-            flush
-            title={<Link href={`#groups/${id}`}>{name}</Link>}
-            actions={
-              <Button
-                size="small"
-                aria-label={`Remove from ${name}`}
-                action={() => report(() => leave(id))}>
-                Remove
-              </Button>
-            }
-          />
+          <ViewTransition key={id}>
+            <Item
+              as="li"
+              flush
+              media={<Users size={18} />}
+              title={<Link href={`#groups/${id}`}>{name}</Link>}
+              actions={
+                <Button
+                  size="small"
+                  aria-label={`Remove from ${name}`}
+                  action={() => report(() => leave(id))}>
+                  Remove
+                </Button>
+              }
+            />
+          </ViewTransition>
         ))}
       </Stack>
       <FormDialog id="add-group" title="Add to a group" submitLabel="Add" action={add}>

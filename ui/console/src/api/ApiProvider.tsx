@@ -29,10 +29,15 @@ interface ApiProviderProps {
   readonly session: Session
 
   /**
-   * The address of the page in it. Give it as the `key` too, so that each
-   * visit reads again.
+   * Names the visit to the page in it. Key what is around it by the same, so
+   * that each visit reads again.
    */
   readonly page: string
+
+  /**
+   * Called when what is on the page changed, for what is read outside of it.
+   */
+  readonly onRefresh?: () => void
 
   /**
    * What reads from the API.
@@ -44,7 +49,7 @@ interface ApiProviderProps {
  * Gives the API to the components in it, and keeps what they read
  * until they leave the page or `refresh` is called.
  */
-export function ApiProvider({ session, page, children }: ApiProviderProps) {
+export function ApiProvider({ session, page, onRefresh, children }: ApiProviderProps) {
   const [answers, setAnswers] = useState(() => getVisit(page))
 
   useEffect(() => () => void visits.delete(page), [page])
@@ -62,6 +67,7 @@ export function ApiProvider({ session, page, children }: ApiProviderProps) {
     send: (method, path, input) => request(session, method, path, input),
     refresh() {
       startTransition(() => setAnswers(new Map()))
+      onRefresh?.()
     },
   }
 

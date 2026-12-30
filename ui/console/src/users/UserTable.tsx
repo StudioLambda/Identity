@@ -3,6 +3,7 @@
 import { use } from 'react'
 import { Item, Link, LocalTime, Table, TableRows } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
+import { PersonAvatar } from 'console:components/PersonAvatar'
 import { Pager } from 'console:components/Pager'
 import { type Pages } from 'console:components/usePages'
 import { UserState } from 'console:users/UserState'
@@ -11,8 +12,6 @@ import { UserState } from 'console:users/UserState'
  * Props for the UserTable component.
  */
 interface UserTableProps {
-  readonly caption: string
-
   /**
    * Part of a name or an address, or an empty text for everyone.
    */
@@ -24,7 +23,7 @@ interface UserTableProps {
 /**
  * Renders a page of users.
  */
-export function UserTable({ caption, search, pages }: UserTableProps) {
+export function UserTable({ search, pages }: UserTableProps) {
   const { get } = useApi()
   const { data: users, next } = use(get('/users', { query: { search, after: pages.after } }))
 
@@ -33,9 +32,16 @@ export function UserTable({ caption, search, pages }: UserTableProps) {
     cells: (
       <>
         <th scope="row">
-          <Link href={`#users/${user.id}`}>{user.email}</Link>
+          <Item
+            size="small"
+            flush
+            media={<PersonAvatar person={user} size="small" />}
+            title={
+              <Link href={`#users/${user.id}`}>{user.name === '' ? user.email : user.name}</Link>
+            }
+          />
         </th>
-        <td>{user.name}</td>
+        <td>{user.email}</td>
         <td>
           <UserState user={user} />
         </td>
@@ -48,11 +54,11 @@ export function UserTable({ caption, search, pages }: UserTableProps) {
 
   return (
     <>
-      <Table caption={caption} rows={rows}>
+      <Table caption="Users" hideCaption rows={rows}>
         <thead>
           <tr>
-            <th scope="col">Email</th>
             <th scope="col">Name</th>
+            <th scope="col">Email</th>
             <th scope="col">State</th>
             <th scope="col" data-numeric>
               Created

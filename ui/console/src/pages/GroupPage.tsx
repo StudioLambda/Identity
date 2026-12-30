@@ -1,7 +1,8 @@
 'use client'
 
 import { use } from 'react'
-import { Button, Field, Input, Section, Stack, toast } from '@studiolambda/design'
+import { Pencil, Trash2, Users } from 'lucide-react'
+import { Button, Field, Input, Item, Section, Stack, toast } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
 import { ConfirmDialog } from 'console:components/ConfirmDialog'
 import { FormDialog } from 'console:components/FormDialog'
@@ -37,6 +38,7 @@ export function GroupPage({ id }: PageProps) {
     <Section
       level={1}
       titleSize="heading"
+      media={<Users size={26} />}
       title={group.name}
       description={isFixed ? 'Its members manage this Identity.' : undefined}
       gap="huge"
@@ -47,14 +49,38 @@ export function GroupPage({ id }: PageProps) {
       }>
       <Members groupId={id} groupName={group.name} />
       {!isFixed && (
-        <Stack direction="row" gap="medium">
-          <Button command="show-modal" commandFor="rename-group">
-            Rename
-          </Button>
-          <Button variant="danger" command="show-modal" commandFor="delete-group">
-            Delete
-          </Button>
-        </Stack>
+        <Section title="Group" titleSize="body">
+          <Stack as="ul" gap="tiny">
+            <Item
+              as="li"
+              flush
+              media={<Pencil size={18} />}
+              title="Rename"
+              description="Apps that look for the old name stop finding it."
+              actions={
+                <Button size="small" command="show-modal" commandFor="rename-group">
+                  Rename
+                </Button>
+              }
+            />
+            <Item
+              as="li"
+              flush
+              media={<Trash2 size={18} />}
+              title="Delete"
+              description="Its members stay as users."
+              actions={
+                <Button
+                  size="small"
+                  variant="danger"
+                  command="show-modal"
+                  commandFor="delete-group">
+                  Delete
+                </Button>
+              }
+            />
+          </Stack>
+        </Section>
       )}
       <FormDialog id="rename-group" title="Rename the group" submitLabel="Rename" action={rename}>
         <Field

@@ -1,10 +1,11 @@
 'use client'
 
 import { useRef } from 'react'
-import { LogOut, Search } from 'lucide-react'
+import { Search } from 'lucide-react'
 import { NavigationLink, Sidebar, SidebarButton, SidebarGroup } from '@studiolambda/design'
 import { type Page } from 'console:pages/pages'
-import { type Session } from 'console:session'
+import { type Account } from 'console:api/schema'
+import { Person } from 'console:components/Person'
 
 /**
  * Props for the Navigation component.
@@ -12,13 +13,14 @@ import { type Session } from 'console:session'
 interface NavigationProps {
   readonly pages: readonly Page[]
   readonly current: Page
-  readonly session: Session
+  readonly person: Promise<Account | undefined>
+  readonly onSignOut: () => void
 }
 
 /**
- * Renders the navigation, with the search above it and the way out below.
+ * Renders the navigation, with the search above it and the person below.
  */
-export function Navigation({ pages, current, session }: NavigationProps) {
+export function Navigation({ pages, current, person, onSignOut }: NavigationProps) {
   const sidebar = useRef<HTMLElement>(null)
 
   return (
@@ -30,11 +32,7 @@ export function Navigation({ pages, current, session }: NavigationProps) {
           Search
         </SidebarButton>
       }
-      footer={
-        <SidebarButton icon={<LogOut size={18} />} onClick={session.signOut}>
-          Sign out
-        </SidebarButton>
-      }>
+      footer={<Person person={person} onSignOut={onSignOut} />}>
       <SidebarGroup>
         {pages.map((page) => (
           <NavigationLink

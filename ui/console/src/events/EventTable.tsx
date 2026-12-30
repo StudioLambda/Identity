@@ -88,7 +88,7 @@ export function EventTable({ filters, pages }: EventTableProps) {
 
   return (
     <>
-      <Table size="small" caption="The newest first" rows={rows}>
+      <Table size="small" caption="Events, the newest first" hideCaption rows={rows}>
         <thead>
           <tr>
             <th scope="col">What</th>

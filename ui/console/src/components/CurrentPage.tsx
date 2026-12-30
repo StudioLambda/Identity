@@ -1,9 +1,8 @@
 'use client'
 
-import { Suspense } from 'react'
+import { useLayoutEffect } from 'react'
 import { Alert, Button, ErrorBoundary } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
-import { PageSkeleton } from 'console:components/PageSkeleton'
 import { type Page } from 'console:pages/pages'
 
 /**
@@ -15,11 +14,15 @@ interface CurrentPageProps {
 }
 
 /**
- * Renders a page, its shape while it loads, and a way to try again when it
- * could not be read.
+ * Renders a page, and a way to try again when it could not be read.
  */
 export function CurrentPage({ page: { List, Details }, id }: CurrentPageProps) {
   const { refresh } = useApi()
+
+  // A page starts at its top, once it takes the place of the one before it.
+  useLayoutEffect(function () {
+    window.scrollTo(0, 0)
+  }, [])
 
   return (
     <ErrorBoundary
@@ -35,9 +38,7 @@ export function CurrentPage({ page: { List, Details }, id }: CurrentPageProps) {
           It may be gone, or Identity did not answer.
         </Alert>
       }>
-      <Suspense fallback={<PageSkeleton />}>
-        {Details !== undefined && id !== undefined ? <Details id={id} /> : <List />}
-      </Suspense>
+      {Details !== undefined && id !== undefined ? <Details id={id} /> : <List />}
     </ErrorBoundary>
   )
 }

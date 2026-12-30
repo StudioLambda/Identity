@@ -145,6 +145,9 @@ struct NoticePage<'a> {
 
     /// What the person can do about it.
     message: &'a str,
+
+    /// Whether something was done, and not refused.
+    is_done: bool,
 }
 
 /// Renders a template as an HTML response with the given status.
@@ -239,8 +242,13 @@ fn html_under(
 pub fn notice(status: http::StatusCode, title: &str, message: &str) -> axum::response::Response {
     // The page has no value that can fail to format. If it fails anyway, the words alone
     // still tell the person what happened.
-    html(status, &NoticePage { title, message })
-        .unwrap_or_else(|_| (status, title.to_owned()).into_response())
+    let page = NoticePage {
+        title,
+        message,
+        is_done: status.is_success(),
+    };
+
+    html(status, &page).unwrap_or_else(|_| (status, title.to_owned()).into_response())
 }
 
 /// The page that sends a browser on after a form, when the way may end at a client.
