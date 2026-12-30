@@ -116,3 +116,19 @@ fn binary_logs_the_link_of_the_first_administrator_once() {
     assert_eq!(created(&second.events).len(), 0);
     assert_eq!(common::http_get(&second.address, path).unwrap().status, 200);
 }
+
+#[test]
+fn binary_limits_the_requests_of_an_address() {
+    let directory = common::TempDir::new();
+    let variables = [(identity::config::ADDRESS_REQUEST_LIMIT, "2")];
+    let started = common::start_binary_with(directory.path(), &variables);
+
+    wait_until_ready(&started.address);
+
+    // Only a real connection has an address, so this is what proves that it is passed on.
+    let statuses: Vec<u16> = (0..3)
+        .map(|_| common::http_get(&started.address, "/login").unwrap().status)
+        .collect();
+
+    assert_eq!(statuses, [200, 200, 429]);
+}

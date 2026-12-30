@@ -42,6 +42,16 @@ docker run --read-only -v identity:/data -p 8080:8080 \
 [`deploy/kubernetes/identity.yaml`](deploy/kubernetes/identity.yaml) runs a cluster of
 three as a StatefulSet.
 
+### Behind a proxy
+
+Identity listens on plain HTTP, so a proxy in front of it terminates TLS. Set
+`IDENTITY_TRUSTED_PROXIES` to the networks of that proxy, such as `10.0.0.0/8`. Without it every
+request seems to come from the proxy, and all users share one request limit.
+
+One address may send 600 requests a minute to the login page, the token endpoint and the API.
+`IDENTITY_ADDRESS_REQUEST_LIMIT` changes that, and `0` turns it off. Each instance counts on its own, so
+with three instances an address can reach three times the setting.
+
 ## License
 
 [Apache 2.0](LICENSE)

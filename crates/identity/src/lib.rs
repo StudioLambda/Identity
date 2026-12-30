@@ -14,6 +14,7 @@
 //! - [`grant`]: what a login grants a client, and the authorization code that carries it.
 //! - [`introspect`]: ending a token, and asking whether one is still good.
 //! - [`key`]: the signing keys, made once and stored sealed.
+//! - [`limiter`]: requests per client address, limited in memory.
 //! - [`link`]: one-time links that let a user set a password.
 //! - [`login`]: signing in with an email address and a password.
 //! - [`logout`]: signing out, started by a client.
@@ -39,6 +40,7 @@ pub mod exchange;
 pub mod grant;
 pub mod introspect;
 pub mod key;
+pub mod limiter;
 pub mod link;
 pub mod login;
 pub mod logout;

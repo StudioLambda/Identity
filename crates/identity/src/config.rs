@@ -53,6 +53,10 @@ pub const REQUEST_BODY_LIMIT: &str = "IDENTITY_REQUEST_BODY_LIMIT";
 /// The variable that holds the longest a request may take, in seconds.
 pub const REQUEST_TIMEOUT: &str = "IDENTITY_REQUEST_TIMEOUT";
 
+/// The variable that holds how many requests a minute one address may send to `/login`,
+/// `/oauth/token` and `/api`, on each instance. Zero turns the limit off.
+pub const ADDRESS_REQUEST_LIMIT: &str = "IDENTITY_ADDRESS_REQUEST_LIMIT";
+
 /// The variable that holds how often expired rows are removed, in seconds.
 pub const CLEANUP_INTERVAL: &str = "IDENTITY_CLEANUP_INTERVAL";
 
@@ -115,6 +119,11 @@ pub const DEFAULT_REQUEST_BODY_LIMIT: usize = 64 * 1024;
 /// The delays of a key rotation are built on it: a new key is published by every instance
 /// within this time.
 pub const DEFAULT_KEY_REFRESH_INTERVAL: Duration = Duration::from_mins(1);
+
+/// How many requests a minute one address may send when [`ADDRESS_REQUEST_LIMIT`] is not
+/// set. The backend of an app sends the token requests of all its users from one address,
+/// so this leaves room for a few thousand of them.
+pub const DEFAULT_ADDRESS_REQUEST_LIMIT: u32 = 600;
 
 /// How often expired rows are removed when [`CLEANUP_INTERVAL`] is not set.
 pub const DEFAULT_CLEANUP_INTERVAL: Duration = Duration::from_mins(5);
@@ -750,6 +759,10 @@ pub struct Settings {
     /// reads it signs and publishes from memory.
     pub key_refresh_interval: Duration,
 
+    /// How many requests a minute one client address may send to the limited paths of
+    /// this instance. Zero means no limit. See [`crate::limiter`].
+    pub address_request_limit: u32,
+
     /// How often the instance that leads the cluster removes expired rows.
     pub cleanup_interval: Duration,
 
@@ -814,6 +827,7 @@ impl Settings {
             request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             key_refresh_interval: DEFAULT_KEY_REFRESH_INTERVAL,
+            address_request_limit: DEFAULT_ADDRESS_REQUEST_LIMIT,
             cleanup_interval: DEFAULT_CLEANUP_INTERVAL,
             cleanup_batch_size: DEFAULT_CLEANUP_BATCH_SIZE,
             password_cost: password::Cost::default(),
@@ -916,6 +930,12 @@ impl Settings {
 
         if let Some(interval) = variables.seconds(KEY_ROTATION_INTERVAL)? {
             builder = builder.key_rotation_interval(interval);
+        }
+
+        let whole = "must be a whole number of requests";
+
+        if let Some(limit) = variables.parsed(ADDRESS_REQUEST_LIMIT, whole)? {
+            builder = builder.address_request_limit(limit);
         }
 
         if let Some(interval) = variables.seconds(CLEANUP_INTERVAL)? {
@@ -1096,6 +1116,9 @@ pub struct Builder {
 
     /// See [`Settings::key_refresh_interval`].
     key_refresh_interval: Duration,
+
+    /// See [`Settings::address_request_limit`].
+    address_request_limit: u32,
 
     /// See [`Settings::cleanup_interval`].
     cleanup_interval: Duration,
@@ -1323,6 +1346,28 @@ impl Builder {
     #[must_use]
     pub fn key_refresh_interval(mut self, interval: Duration) -> Self {
         self.key_refresh_interval = interval;
+
+        self
+    }
+
+    /// Sets how many requests a minute one address may send to the limited paths. The
+    /// default is [`DEFAULT_ADDRESS_REQUEST_LIMIT`], and zero turns the limit off.
+    ///
+    /// Every instance counts on its own, so an address that reaches all of them gets this
+    /// many times the number of instances.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let builder = config::Settings::builder("data", "https://id.example.com")
+    ///     .address_request_limit(1_200);
+    /// # let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn address_request_limit(mut self, per_minute: u32) -> Self {
+        self.address_request_limit = per_minute;
 
         self
     }
@@ -1569,6 +1614,7 @@ impl Builder {
             request_body_limit: self.request_body_limit,
             request_timeout: self.request_timeout,
             key_refresh_interval: self.key_refresh_interval,
+            address_request_limit: self.address_request_limit,
             cleanup_interval: self.cleanup_interval,
             cleanup_batch_size: self.cleanup_batch_size,
             password_cost: self.password_cost,
