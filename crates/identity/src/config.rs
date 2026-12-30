@@ -56,6 +56,10 @@ pub const SECRET_RAFT: &str = "IDENTITY_SECRET_RAFT";
 /// The variable that holds the secret shared by the store ports of all nodes.
 pub const SECRET_STORE: &str = "IDENTITY_SECRET_STORE";
 
+/// The variable that holds how long a stopping cluster member waits before it leaves, in
+/// seconds.
+pub const STORE_DRAIN: &str = "IDENTITY_STORE_DRAIN";
+
 /// The variable the operating system or Kubernetes sets to the host name.
 ///
 /// A `StatefulSet` names its pods `name-0`, `name-1` and so on. When [`NODE_ID`] is not
@@ -80,6 +84,12 @@ pub const DEFAULT_SESSION_TTL: Duration = Duration::from_hours(14 * 24);
 
 /// How long a session may stay unused when [`SESSION_IDLE_TTL`] is not set: one day.
 pub const DEFAULT_SESSION_IDLE_TTL: Duration = Duration::from_hours(24);
+
+/// How long a stopping cluster member waits before it leaves, unless told otherwise.
+pub const DEFAULT_STORE_DRAIN: Duration = Duration::from_millis(9500);
+
+/// The shortest wait the store accepts from a stopping member of a cluster of several.
+pub const MIN_STORE_DRAIN: Duration = Duration::from_secs(3);
 
 /// The shortest secret the store accepts for its Raft and store ports.
 pub const MIN_SECRET_LENGTH: usize = 16;
@@ -465,6 +475,11 @@ pub struct Cluster {
 
     /// The secret that authenticates store traffic between the nodes.
     pub secret_store: String,
+
+    /// How long a stopping node stays up, answering not ready, before it leaves the cluster.
+    /// The proxy uses that time to stop routing to it. The store refuses less than
+    /// [`MIN_STORE_DRAIN`] for a cluster of several nodes.
+    pub drain: Duration,
 }
 
 /// Provides construction of a [`Cluster`], one node at a time.
@@ -490,7 +505,28 @@ impl Cluster {
             nodes: Vec::new(),
             secret_raft: secret_raft.into(),
             secret_store: secret_store.into(),
+            drain: DEFAULT_STORE_DRAIN,
         }
+    }
+
+    /// Sets how long a stopping node waits before it leaves. The default is
+    /// [`DEFAULT_STORE_DRAIN`], and the shortest a cluster accepts is [`MIN_STORE_DRAIN`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let cluster = config::Cluster::new(1, "a secret for raft", "a secret for store")
+    ///     .with_drain(config::MIN_STORE_DRAIN);
+    ///
+    /// assert_eq!(cluster.drain, config::MIN_STORE_DRAIN);
+    /// ```
+    #[must_use]
+    pub fn with_drain(mut self, drain: Duration) -> Self {
+        self.drain = drain;
+
+        self
     }
 
     /// Adds one member to the list. Call it once for every node, this instance included.
@@ -547,6 +583,15 @@ impl Cluster {
 
         validate_secret(SECRET_RAFT, &self.secret_raft)?;
         validate_secret(SECRET_STORE, &self.secret_store)?;
+
+        if self.nodes.len() > 1 && self.drain < MIN_STORE_DRAIN {
+            let reason = format!(
+                "must be at least {} seconds in a cluster",
+                MIN_STORE_DRAIN.as_secs()
+            );
+
+            return Err(InvalidError::new(STORE_DRAIN, reason).into());
+        }
 
         if self.secret_raft == self.secret_store {
             return Err(
@@ -829,6 +874,10 @@ impl Variables<'_> {
         let secret_raft = self.required(SECRET_RAFT)?;
         let secret_store = self.required(SECRET_STORE)?;
         let mut cluster = Cluster::new(node_id, secret_raft, secret_store);
+
+        if let Some(drain) = self.seconds(STORE_DRAIN)? {
+            cluster = cluster.with_drain(drain);
+        }
 
         for line in lines {
             cluster = cluster.with_node(line.parse()?);

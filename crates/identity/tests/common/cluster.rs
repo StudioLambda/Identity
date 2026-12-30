@@ -1,0 +1,189 @@
+//! A cluster of three nodes in one process, for tests of what several instances share.
+//!
+//! Each node has its own directory, its own ports from the operating system and its own
+//! runtime. Dropping a runtime ends every task of its node at once, which is how a test
+//! kills a node without a shutdown.
+
+use std::time::Duration;
+
+use identity::config;
+use identity::server;
+use identity::store;
+
+/// The number of nodes in the test cluster.
+const SIZE: u64 = 3;
+
+/// The longest a helper waits for a node to start, to be ready or to stop.
+const DEADLINE: Duration = Duration::from_secs(40);
+
+/// How long a killed node gets to drop its tasks and free its ports.
+const KILL_GRACE: Duration = Duration::from_secs(5);
+
+/// Three nodes that form one cluster, and the directory that holds their data.
+pub struct Cluster {
+    /// The nodes, in the order of their ids: index 0 is node 1.
+    pub nodes: Vec<Node>,
+
+    /// Removed, with the data of every node, when the cluster is dropped.
+    directory: super::TempDir,
+}
+
+/// One node of the test cluster: its settings, and what runs while it is up.
+pub struct Node {
+    /// The settings the node starts and restarts with.
+    settings: config::Settings,
+
+    /// The runtime and the store of the node, or `None` while it is stopped or killed.
+    running: Option<Running>,
+}
+
+/// What a node holds while it runs.
+struct Running {
+    /// The runtime every task of the node lives on.
+    runtime: tokio::runtime::Runtime,
+
+    /// The store of the node.
+    store: store::Store,
+}
+
+impl Cluster {
+    /// Starts three nodes together, waits for a leader and applies the migrations.
+    pub fn start() -> Self {
+        let directory = super::TempDir::new();
+        let members: Vec<config::Node> = (1..=SIZE).map(member).collect();
+
+        let mut nodes: Vec<Node> = (1..=SIZE)
+            .map(|id| Node::new(id, &members, &directory.path().join(format!("node-{id}"))))
+            .collect();
+
+        // Node 1 waits for its peers before it forms the cluster, so all three open at once.
+        std::thread::scope(|scope| {
+            for node in &mut nodes {
+                scope.spawn(|| node.start());
+            }
+        });
+
+        nodes.iter().for_each(Node::wait_until_ready);
+
+        Self { nodes, directory }
+    }
+
+    /// Returns the node with `id`, counted from 1.
+    pub fn node(&mut self, id: usize) -> &mut Node {
+        &mut self.nodes[id - 1]
+    }
+
+    /// Stops every running node without the drain a real shutdown has.
+    pub fn stop(&mut self) {
+        self.nodes.iter_mut().for_each(Node::kill);
+    }
+}
+
+impl Node {
+    /// Prepares a node that is not started yet.
+    fn new(id: u64, members: &[config::Node], data_dir: &std::path::Path) -> Self {
+        let mut cluster =
+            config::Cluster::new(id, "a raft secret for tests", "a store secret for tests");
+
+        for member in members {
+            cluster = cluster.with_node(member.clone());
+        }
+
+        let cluster = cluster.with_drain(config::MIN_STORE_DRAIN);
+        let settings = super::settings(data_dir).cluster(cluster).build().unwrap();
+
+        Self {
+            settings,
+            running: None,
+        }
+    }
+
+    /// Starts the node on its directory and applies the migrations, which waits for a leader.
+    pub fn start(&mut self) {
+        assert!(self.running.is_none(), "the node is already running");
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let store = runtime.block_on(async {
+            let store = store::Store::open(&self.settings).await.unwrap();
+            let migrated = tokio::time::timeout(DEADLINE, store.migrate()).await;
+
+            migrated.expect("the node found no leader in time").unwrap();
+
+            store
+        });
+
+        self.running = Some(Running { runtime, store });
+    }
+
+    /// Stops the node the way SIGTERM does: it drains, hands leadership over and closes.
+    pub fn stop(&mut self) {
+        let running = self.running.take().expect("the node is not running");
+
+        running.runtime.block_on(running.store.close()).unwrap();
+        running.runtime.shutdown_timeout(KILL_GRACE);
+    }
+
+    /// Ends every task of the node at once, with no shutdown, as a crash would.
+    pub fn kill(&mut self) {
+        if let Some(running) = self.running.take() {
+            drop(running.store);
+            running.runtime.shutdown_timeout(KILL_GRACE);
+        }
+    }
+
+    /// Removes everything the node has on disk. Only a stopped node can be wiped.
+    pub fn wipe(&self) {
+        assert!(self.running.is_none(), "a running node cannot be wiped");
+
+        std::fs::remove_dir_all(&self.settings.data_dir).unwrap();
+    }
+
+    /// Returns the store of the running node.
+    pub fn store(&self) -> &store::Store {
+        &self
+            .running
+            .as_ref()
+            .expect("the node is not running")
+            .store
+    }
+
+    /// Builds a router over the running node.
+    pub fn router(&self) -> axum::Router {
+        server::router(server::State::new(
+            self.settings.clone(),
+            self.store().clone(),
+        ))
+    }
+
+    /// Runs a future on the runtime of the running node and returns its output.
+    pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+        self.running
+            .as_ref()
+            .expect("the node is not running")
+            .runtime
+            .block_on(future)
+    }
+
+    /// Polls the readiness of the node until it is ready.
+    pub fn wait_until_ready(&self) {
+        super::poll("the node to be ready", DEADLINE, || {
+            self.block_on(self.store().readiness()).ok()
+        });
+    }
+}
+
+/// Returns the member line of node `id`, with two free loopback ports.
+fn member(id: u64) -> config::Node {
+    config::Node::new(id, free_address(), free_address())
+}
+
+/// Asks the system for a loopback address whose port is free right now.
+fn free_address() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+
+    listener.local_addr().unwrap().to_string()
+}

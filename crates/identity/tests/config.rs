@@ -334,3 +334,19 @@ fn settings_debug_output_hides_secrets() {
     assert!(!printed.contains("store-secret"));
     assert!(!printed.contains("abab"));
 }
+
+#[test]
+fn cluster_reads_its_drain_and_rejects_one_that_is_too_short() {
+    let mut variables = cluster_variables();
+    variables.insert(config::STORE_DRAIN, "5".to_owned());
+
+    let settings = read(&variables).unwrap();
+
+    assert_eq!(settings.cluster.unwrap().drain, Duration::from_secs(5));
+
+    variables.insert(config::STORE_DRAIN, "2".to_owned());
+
+    let error = read(&variables).unwrap_err();
+
+    assert_eq!(error.setting(), config::STORE_DRAIN);
+}
