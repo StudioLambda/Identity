@@ -44,6 +44,12 @@ pub const SESSION_IDLE_TTL: &str = "IDENTITY_SESSION_IDLE_TTL";
 /// The variable that holds the networks whose `X-Forwarded-For` header is believed.
 pub const TRUSTED_PROXIES: &str = "IDENTITY_TRUSTED_PROXIES";
 
+/// The variable that holds the largest request body accepted, in bytes.
+pub const REQUEST_BODY_LIMIT: &str = "IDENTITY_REQUEST_BODY_LIMIT";
+
+/// The variable that holds the longest a request may take, in seconds.
+pub const REQUEST_TIMEOUT: &str = "IDENTITY_REQUEST_TIMEOUT";
+
 /// The variable that holds the id of this node in the cluster.
 pub const NODE_ID: &str = "IDENTITY_NODE_ID";
 
@@ -84,6 +90,13 @@ pub const DEFAULT_SESSION_TTL: Duration = Duration::from_hours(14 * 24);
 
 /// How long a session may stay unused when [`SESSION_IDLE_TTL`] is not set: one day.
 pub const DEFAULT_SESSION_IDLE_TTL: Duration = Duration::from_hours(24);
+
+/// The largest request body when [`REQUEST_BODY_LIMIT`] is not set: 64 KiB. No request of
+/// the protocol or the API comes near it.
+pub const DEFAULT_REQUEST_BODY_LIMIT: usize = 64 * 1024;
+
+/// The longest a request may take when [`REQUEST_TIMEOUT`] is not set.
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a stopping cluster member waits before it leaves, unless told otherwise.
 pub const DEFAULT_STORE_DRAIN: Duration = Duration::from_millis(9500);
@@ -679,6 +692,12 @@ pub struct Settings {
     /// means the header is never believed.
     pub trusted_proxies: Vec<Network>,
 
+    /// The largest request body accepted, in bytes. A larger one is refused with 413.
+    pub request_body_limit: usize,
+
+    /// The longest a request may take. A slower one is answered with 408 and dropped.
+    pub request_timeout: Duration,
+
     /// The cluster this instance belongs to, or `None` for a single node.
     pub cluster: Option<Cluster>,
 }
@@ -714,6 +733,8 @@ impl Settings {
             session_ttl: DEFAULT_SESSION_TTL,
             session_idle_ttl: DEFAULT_SESSION_IDLE_TTL,
             trusted_proxies: Vec::new(),
+            request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
             cluster: None,
         }
     }
@@ -795,6 +816,16 @@ impl Settings {
 
         if let Some(ttl) = variables.seconds(SESSION_IDLE_TTL)? {
             builder = builder.session_idle_ttl(ttl);
+        }
+
+        if let Some(bytes) =
+            variables.parsed(REQUEST_BODY_LIMIT, "must be a whole number of bytes")?
+        {
+            builder = builder.request_body_limit(bytes);
+        }
+
+        if let Some(timeout) = variables.seconds(REQUEST_TIMEOUT)? {
+            builder = builder.request_timeout(timeout);
         }
 
         for network in variables.list(TRUSTED_PROXIES) {
@@ -953,6 +984,12 @@ pub struct Builder {
     /// See [`Settings::trusted_proxies`].
     trusted_proxies: Vec<Network>,
 
+    /// See [`Settings::request_body_limit`].
+    request_body_limit: usize,
+
+    /// See [`Settings::request_timeout`].
+    request_timeout: Duration,
+
     /// See [`Settings::cluster`].
     cluster: Option<Cluster>,
 }
@@ -1099,6 +1136,45 @@ impl Builder {
         self
     }
 
+    /// Sets the largest request body accepted, in bytes. The default is
+    /// [`DEFAULT_REQUEST_BODY_LIMIT`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let builder = config::Settings::builder("data", "https://id.example.com")
+    ///     .request_body_limit(16 * 1024);
+    /// # let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn request_body_limit(mut self, bytes: usize) -> Self {
+        self.request_body_limit = bytes;
+
+        self
+    }
+
+    /// Sets the longest a request may take. The default is [`DEFAULT_REQUEST_TIMEOUT`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use identity::config;
+    ///
+    /// let builder = config::Settings::builder("data", "https://id.example.com")
+    ///     .request_timeout(Duration::from_secs(5));
+    /// # let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = timeout;
+
+        self
+    }
+
     /// Makes the instance a member of `cluster`. Without this call it is a single node.
     ///
     /// # Examples
@@ -1172,6 +1248,8 @@ impl Builder {
             session_ttl: self.session_ttl,
             session_idle_ttl: self.session_idle_ttl,
             trusted_proxies: self.trusted_proxies,
+            request_body_limit: self.request_body_limit,
+            request_timeout: self.request_timeout,
             cluster: self.cluster,
         })
     }
