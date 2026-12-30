@@ -37,6 +37,7 @@ say so to change one.
 | Storage           | Hiqlite: SQLite in every instance, replicated with Raft   | One binary to deploy and no external database. Instances are stateful         |
 | Web framework     | axum on tokio                                             | Small, no macros, the most used                                               |
 | Login pages       | Built into the binary, always on                          | A provider that cannot log anyone in is not usable alone                      |
+| Login page script | React and Design in the browser, only from our own origin | One component library for every page. Erik chose it over server templates     |
 | Tenancy           | One issuer per deployment, no realms                      | Simpler everywhere. Realms later would be a migration of every table          |
 | Crates            | A Cargo workspace                                         | A Rust client must not pull in the server's dependencies                      |
 | Pull requests     | Opened and merged without review                          | Erik asked for it                                                             |
@@ -45,7 +46,7 @@ say so to change one.
 | Crypto libraries  | RustCrypto for tokens, ring only for TLS between instances | The smaller build                                                             |
 | Console sign-in   | A public client in the browser, with PKCE                 | Keeps the console a pure API client                                           |
 | Console packaging | A `-console` image built with a Cargo feature             | The default image stays free of it                                            |
-| Second factor     | TOTP in 1.0, passkeys in 1.1                              | TOTP is small and needs no script                                             |
+| Second factor     | TOTP in 1.0, passkeys in 1.1                              | TOTP is small and needs no hardware                                           |
 | Email             | None in 1.0. The API returns one-time links               | No outbound dependency and no abuse surface                                   |
 | Migrations        | At start, through the Raft log, once for the cluster      | An embedded store has no database for a separate command to connect to        |
 | TLS               | Terminated by the proxy. Identity listens on plain HTTP   | Fewer dependencies and a smaller image                                        |
@@ -67,14 +68,15 @@ the root `Cargo.toml`.
 - `ui/console`: the management console, a static site. Its pages are made of Design components alone, with no
   `className`, `style` or CSS of their own. What a component cannot do is a prop to add in Design.
 - Motion: the console moves with `<ViewTransition>`. The address changes at once in the navigation, and the page
-  before stays until the next one has its data. The public pages have no script for it, so `ui/login/motion.css`
-  does it with view transitions between documents. It is the only CSS there.
-- People without a picture have their initials, from `PersonAvatar` in the console and `User::initials` in the
-  public pages. Pictures are milestone M9.
-- `ui/login`: the login pages, written with Design components. `npm ci && npm run render` in `ui` writes
-  them as static templates into `crates/identity/templates/`, and one stylesheet and the script for passkeys
-  into `crates/identity/assets/`. All are committed, so `cargo build` never needs Node, and CI fails
-  when they differ from their source.
+  before stays until the next one has its data. In the public pages, `motion` pops the box into place.
+- A page of one person or thing in the console is a `ProfileLayout`: who it is on a card, and what belongs to it in a
+  `Panel` each. What is done rarely, or cannot be undone, is in its `More` menu, behind a dialog.
+- People without a picture have their initials, from the `Avatar` of Design. Pictures are milestone M9.
+- `ui/login`: the public pages, a React app of Design components in the browser. The server answers with a
+  document that holds the name and the data of the page as JSON, see `page::show`, and the forms post back to it, so
+  every check stays in Rust. The props of a page are the fields of its struct. `npm ci && npm run build` in `ui` writes
+  `login.js` and `login.css` into `crates/identity/assets/`. Both are committed, so `cargo build` never needs
+  Node, and CI fails when they differ from their source.
 
 - `api/openapi.yaml`: the contract of the management API, and the source of it. Change it before a handler.
   `npm ci && npm run build` there checks it and writes `crates/identity/assets/openapi.json`, which the server
@@ -127,7 +129,7 @@ pull request.
 - `cargo test -p identity --features console --test suite console::`, after `npm run build` in `ui`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo fmt --all`
-- In `ui`: `npm run dev`, `format:check`, `lint`, `typecheck`, `test`, `build` and `render`. For `dev`, run Identity
+- In `ui`: `npm run dev`, `format:check`, `lint`, `typecheck`, `test`, and `build`. For `dev`, run Identity
   with `IDENTITY_ISSUER=http://localhost:5173`, since Vite passes its routes on.
 - `cargo deny check` (install it with `cargo install cargo-deny --locked`)
 

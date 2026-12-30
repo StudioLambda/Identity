@@ -300,7 +300,7 @@ impl Http {
         let request = format!("GET /login HTTP/1.1\r\nHost: {HOST}\r\n\r\n");
         let answer = self.send(&request).await?;
         let cookie = between(&answer.head, "set-cookie: ", ";").ok_or("no cookie")?;
-        let csrf = between(&answer.body, "name=\"csrf\" value=\"", "\"").ok_or("no form")?;
+        let csrf = between(&answer.body, "\"csrf\":\"", "\"").ok_or("no form")?;
 
         Ok((cookie.to_owned(), csrf.to_owned()))
     }

@@ -9,8 +9,8 @@ type Scope = Scopes[number]
  * What each kind of client is, in words.
  */
 export const kinds: Readonly<Record<ClientKind, string>> = {
-  confidential: 'Confidential: it runs on a server and keeps a secret',
-  public: 'Public: it runs in a browser or on a phone',
+  confidential: 'Runs on a server, with a secret',
+  public: 'Runs in a browser or on a phone',
 }
 
 /**

@@ -12,7 +12,6 @@
 //! The form has the CSRF protection of the login form: a page of another site cannot
 //! approve for the person.
 
-use askama::Template;
 use axum::extract;
 use axum::http;
 use axum::routing;
@@ -206,11 +205,10 @@ pub async fn record(
 }
 
 /// The page that asks.
-#[derive(Template)]
-#[template(path = "consent.html")]
+#[derive(serde::Serialize)]
 struct ConsentPage<'a> {
-    /// The initials of the person, shown until there is a picture.
-    initials: &'a str,
+    /// The name of the person, or nothing.
+    name: &'a str,
 
     /// The name of the client.
     client: &'a str,
@@ -339,7 +337,7 @@ async fn show(
     let csrf = page::Csrf::issue(state.settings(), &headers)?;
     let scopes = question.pending.scopes();
     let form = ConsentPage {
-        initials: &question.user.initials(),
+        name: &question.user.name,
         client: &question.pending.client().name,
         email: &question.user.email,
         scopes: scopes.iter().map(|scope| describe(scope)).collect(),
@@ -347,7 +345,7 @@ async fn show(
         return_to: &query.return_to,
     };
 
-    Ok(csrf.attach(page::html(http::StatusCode::OK, &form)?))
+    Ok(csrf.attach(page::show(http::StatusCode::OK, "consent", &form)?))
 }
 
 /// Answers `POST /consent`: records a yes and goes back to the request, or tells the

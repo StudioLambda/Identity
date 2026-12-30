@@ -6,9 +6,9 @@ import {
   Box,
   Button,
   CodeBlock,
+  CodeInput,
   Field,
   Form,
-  Input,
   Link,
   Stack,
   Text,
@@ -38,7 +38,7 @@ export function AuthenticatorSetup({ setup, onDone }: AuthenticatorSetupProps) {
   const [errors, confirm] = useActionState(
     (_: FormErrors, data: FormData) =>
       attempt(async function () {
-        const code = String(data.get('code')).replaceAll(' ', '')
+        const code = String(data.get('code'))
         const answer = await send('post', '/account/totp/confirm', { body: { code } })
 
         setCodes(answer.recovery_codes)
@@ -72,7 +72,7 @@ export function AuthenticatorSetup({ setup, onDone }: AuthenticatorSetupProps) {
           <CodeBlock label="Secret">{setup.secret}</CodeBlock>
           {errors.form !== undefined && <Alert status="error">{errors.form}</Alert>}
           <Field label="Code that the app shows" name="code" required>
-            <Input inputMode="numeric" autoComplete="one-time-code" />
+            <CodeInput />
           </Field>
           <Button type="submit" variant="solid">
             Confirm

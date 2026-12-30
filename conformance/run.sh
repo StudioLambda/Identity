@@ -67,6 +67,7 @@ docker run --detach --name conformance-mongo --network host mongo:6.0.13 \
     --bind_ip 127.0.0.1 >/dev/null
 docker run --detach --name conformance-nginx --network host \
     --volume "$here/nginx.conf:/etc/nginx/nginx.conf:ro" \
+    --volume "$here/login.js:/etc/nginx/login.js:ro" \
     --volume "$work/tls:/etc/nginx/tls:ro" nginx:1.31.9 >/dev/null
 
 java -Dserver.port=8081 \

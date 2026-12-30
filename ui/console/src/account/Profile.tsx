@@ -1,46 +1,67 @@
 'use client'
 
-import { DescriptionItem, DescriptionList, InlineEdit, LocalTime } from '@studiolambda/design'
+import { type ReactNode } from 'react'
+import { Badge, Button, DescriptionItem, Field, Input, LocalTime } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
-import { report } from 'console:api/attempt'
 import { type Account } from 'console:api/schema'
+import { FormDialog } from 'console:components/FormDialog'
+import { PersonAvatar } from 'console:components/PersonAvatar'
+import { ProfileLayout } from 'console:components/ProfileLayout'
 
 /**
  * Props for the Profile component.
  */
 interface ProfileProps {
   readonly account: Account
+
+  /**
+   * What belongs to the person.
+   */
+  readonly children: ReactNode
 }
 
 /**
- * Renders who the person is. Only an administrator changes the address.
+ * Renders who the person is, beside what belongs to them. Only an
+ * administrator changes the address.
  */
-export function Profile({ account }: ProfileProps) {
+export function Profile({ account, children }: ProfileProps) {
   const { send, refresh } = useApi()
 
-  async function rename(name: string) {
-    await send('patch', '/account', { body: { name } })
+  async function rename(data: FormData) {
+    await send('patch', '/account', { body: { name: String(data.get('name')) } })
     refresh()
   }
 
   return (
-    <DescriptionList>
-      <DescriptionItem term="Name">
-        <InlineEdit
-          label="Name"
-          value={account.name}
-          placeholder="Add your name"
-          maxLength={200}
-          action={(name) => report(() => rename(name))}
-        />
-      </DescriptionItem>
-      <DescriptionItem term="Email">{account.email}</DescriptionItem>
-      <DescriptionItem term="Groups">
-        {account.groups.length === 0 ? 'None' : account.groups.join(', ')}
-      </DescriptionItem>
-      <DescriptionItem term="Since">
-        <LocalTime value={account.created_at} format={{ dateStyle: 'medium' }} />
-      </DescriptionItem>
-    </DescriptionList>
+    <ProfileLayout
+      media={<PersonAvatar person={account} size="large" />}
+      title={account.name === '' ? account.email : account.name}
+      description={account.name === '' ? undefined : account.email}
+      badges={
+        account.groups.length === 0
+          ? undefined
+          : account.groups.map((group) => (
+              <Badge key={group} size="small">
+                {group}
+              </Badge>
+            ))
+      }
+      facts={
+        <DescriptionItem term="Here since">
+          <LocalTime value={account.created_at} format={{ dateStyle: 'medium' }} />
+        </DescriptionItem>
+      }
+      actions={
+        <Button command="show-modal" commandFor="edit-name">
+          Change your name
+        </Button>
+      }>
+      {children}
+      <FormDialog id="edit-name" title="Change your name" submitLabel="Save" action={rename}>
+        <Field label="Name" name="name">
+          <Input autoComplete="name" maxLength={200} defaultValue={account.name} />
+        </Field>
+      </FormDialog>
+    </ProfileLayout>
   )
 }

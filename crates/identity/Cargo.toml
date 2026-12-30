@@ -41,7 +41,6 @@ webauthn-rs = { version = "0.6", default-features = false, features = ["danger-a
 url = { version = "2", default-features = false }
 uuid = { version = "1.30", default-features = false, features = ["v7", "std"] }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
-askama = { version = "0.16", default-features = false, features = ["derive", "std"] }
 time = { version = "0.3", default-features = false, features = ["formatting", "parsing", "std"] }
 rust-embed = { version = "8", default-features = false, features = ["debug-embed"], optional = true }
 governor = { version = "0.10.4", default-features = false, features = ["std"] }

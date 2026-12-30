@@ -1,12 +1,13 @@
 'use client'
 
 import { useState } from 'react'
-import { Button, Section, Text, toast } from '@studiolambda/design'
+import { Button, Text, toast } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
 import { type Account, type TotpSetup } from 'console:api/schema'
 import { AuthenticatorSetup } from 'console:account/AuthenticatorSetup'
 import { Reauthentication, toReauthentication } from 'console:account/Reauthentication'
 import { FormDialog } from 'console:components/FormDialog'
+import { Panel } from 'console:components/Panel'
 
 /**
  * Props for the Authenticator component.
@@ -40,9 +41,8 @@ export function Authenticator({ account }: AuthenticatorProps) {
   }
 
   return (
-    <Section
+    <Panel
       title="Authenticator app"
-      titleSize="body"
       description={
         hasTotp
           ? 'A login asks for a code of your app.'
@@ -50,7 +50,10 @@ export function Authenticator({ account }: AuthenticatorProps) {
       }
       actions={
         setup === undefined && (
-          <Button command="show-modal" commandFor={hasTotp ? 'remove-totp' : 'add-totp'}>
+          <Button
+            size="small"
+            command="show-modal"
+            commandFor={hasTotp ? 'remove-totp' : 'add-totp'}>
             {hasTotp ? 'Remove the app' : 'Add an app'}
           </Button>
         )
@@ -77,6 +80,6 @@ export function Authenticator({ account }: AuthenticatorProps) {
         <Text>A login then only asks for your password. The recovery codes stop working too.</Text>
         <Reauthentication hasPassword={account.has_password} />
       </FormDialog>
-    </Section>
+    </Panel>
   )
 }

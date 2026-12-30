@@ -1,8 +1,9 @@
 'use client'
 
-import { Button, Field, Input, Section, toast } from '@studiolambda/design'
+import { Button, Field, Input, toast } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
 import { FormDialog } from 'console:components/FormDialog'
+import { Panel } from 'console:components/Panel'
 
 /**
  * Props for the Password component.
@@ -34,9 +35,8 @@ export function Password({ hasPassword, hasTotp }: PasswordProps) {
   }
 
   return (
-    <Section
+    <Panel
       title="Password"
-      titleSize="body"
       description={
         hasPassword
           ? 'A new one signs you out of every other browser.'
@@ -44,7 +44,7 @@ export function Password({ hasPassword, hasTotp }: PasswordProps) {
       }
       actions={
         hasPassword && (
-          <Button command="show-modal" commandFor="change-password">
+          <Button size="small" command="show-modal" commandFor="change-password">
             Change password
           </Button>
         )
@@ -65,6 +65,6 @@ export function Password({ hasPassword, hasTotp }: PasswordProps) {
           <Input type="password" autoComplete="new-password" />
         </Field>
       </FormDialog>
-    </Section>
+    </Panel>
   )
 }

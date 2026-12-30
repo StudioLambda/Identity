@@ -497,7 +497,10 @@ async fn prompt_login_signs_in_again(app: common::App) {
         let page = scene.browser.get(&location).await;
 
         assert_eq!(page.status(), http::StatusCode::OK);
-        assert!(common::text(page).await.contains(r#"name="password""#));
+        assert_eq!(
+            common::page_data(&common::text(page).await)["page"],
+            "login"
+        );
     }
 }
 

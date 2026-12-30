@@ -1,9 +1,10 @@
 'use client'
 
 import { use } from 'react'
-import { Button, Section } from '@studiolambda/design'
+import { Button } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
 import { report } from 'console:api/attempt'
+import { Panel } from 'console:components/Panel'
 import { SessionList } from 'console:components/SessionList'
 
 /**
@@ -19,12 +20,13 @@ export function OwnSessions() {
   }
 
   return (
-    <Section
+    <Panel
       title="Where you are signed in"
-      titleSize="body"
       actions={
         sessions.length > 1 && (
-          <Button action={() => report(endOthers)}>Sign out everywhere else</Button>
+          <Button size="small" action={() => report(endOthers)}>
+            Sign out everywhere else
+          </Button>
         )
       }>
       <SessionList
@@ -33,6 +35,6 @@ export function OwnSessions() {
           send('delete', '/account/sessions/{session_id}', { path: { session_id: id } })
         }
       />
-    </Section>
+    </Panel>
   )
 }

@@ -68,7 +68,7 @@ RUN --mount=type=cache,target=/root/.npm npm ci
 
 COPY ui ./
 
-RUN npm run build
+RUN npm run build --workspace console
 
 FROM toolchain AS build-console
 

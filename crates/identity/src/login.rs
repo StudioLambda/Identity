@@ -19,7 +19,6 @@
 
 use std::time::Duration;
 
-use askama::Template;
 use axum::extract;
 use axum::http;
 use axum::http::header;
@@ -82,8 +81,7 @@ const PASSWORD_ONLY: &[&str] = &["pwd"];
 const PASSWORD_AND_CODE: &[&str] = &["pwd", "otp", "mfa"];
 
 /// The login form.
-#[derive(Template)]
-#[template(path = "login.html")]
+#[derive(serde::Serialize)]
 struct LoginPage<'a> {
     /// The message above the form, when the last try failed.
     error: Option<&'a str>,
@@ -101,24 +99,14 @@ struct LoginPage<'a> {
     has_passkeys: bool,
 }
 
-/// Provides serving the page.
-impl LoginPage<'_> {
-    /// Renders the page, with the policy that lets its script run when it has one.
-    fn respond(&self, status: http::StatusCode) -> Result<axum::response::Response, page::Error> {
-        if self.has_passkeys {
-            page::html_with_script(status, self)
-        } else {
-            page::html(status, self)
-        }
-    }
-}
-
 /// The form that asks for a code of the authenticator app.
-#[derive(Template)]
-#[template(path = "totp.html")]
+#[derive(serde::Serialize)]
 struct TotpPage<'a> {
-    /// The initials of the person, shown until there is a picture.
-    initials: &'a str,
+    /// The name of the person, or nothing.
+    name: &'a str,
+
+    /// The address of the person.
+    email: &'a str,
 
     /// The message above the form, when the last code failed.
     error: Option<&'a str>,
@@ -131,11 +119,10 @@ struct TotpPage<'a> {
 }
 
 /// What a signed-in user sees when there is nowhere to send them.
-#[derive(Template)]
-#[template(path = "signed-in.html")]
+#[derive(serde::Serialize)]
 struct SignedInPage<'a> {
-    /// The initials of the person, shown until there is a picture.
-    initials: &'a str,
+    /// The name of the person, or nothing.
+    name: &'a str,
 
     /// The address of the user.
     email: &'a str,
@@ -362,7 +349,7 @@ async fn show(
         has_passkeys: passkey::is_available(settings),
     };
 
-    Ok(csrf.attach(form.respond(http::StatusCode::OK)?))
+    Ok(csrf.attach(page::show(http::StatusCode::OK, "login", &form)?))
 }
 
 /// Sends a signed-in browser on to its destination, or shows who is signed in.
@@ -376,15 +363,14 @@ async fn signed_in(
     }
 
     let found = user::find(state.store(), &current.user_id).await?;
-    let initials = found.as_ref().map_or_default(user::User::initials);
-    let email = found.map_or_default(|user| user.email);
+    let (name, email) = found.map_or_default(|user| (user.name, user.email));
 
     let page = SignedInPage {
-        initials: &initials,
+        name: &name,
         email: &email,
     };
 
-    page::html(http::StatusCode::OK, &page)
+    page::show(http::StatusCode::OK, "signed-in", &page)
 }
 
 /// Answers `POST /login`: checks the form, the address and the password, and starts a
@@ -411,7 +397,7 @@ async fn submit(
             has_passkeys: passkey::is_available(settings),
         };
 
-        return page.respond(http::StatusCode::UNAUTHORIZED);
+        return page::show(http::StatusCode::UNAUTHORIZED, "login", &page);
     };
 
     // The failures stay counted until the whole login is done. Otherwise someone who knows
@@ -527,17 +513,18 @@ async fn show_totp(
     };
 
     let user = pending.user(state.store()).await?;
-    let initials = user.as_ref().map_or_default(user::User::initials);
+    let (name, email) = user.map_or_default(|user| (user.name, user.email));
 
     let csrf = page::Csrf::issue(settings, &headers)?;
     let form = TotpPage {
-        initials: &initials,
+        name: &name,
+        email: &email,
         error: None,
         csrf: csrf.field(),
         return_to: page::local_destination(&query.return_to).unwrap_or_default(),
     };
 
-    Ok(csrf.attach(page::html(http::StatusCode::OK, &form)?))
+    Ok(csrf.attach(page::show(http::StatusCode::OK, "totp", &form)?))
 }
 
 /// Answers `POST /login/totp`: checks the form, the pending login and the code, and starts a
@@ -565,13 +552,14 @@ async fn submit_totp(
 
     if !attempt_code(&state, &user, &form.code, &address).await? {
         let page = TotpPage {
-            initials: &user.initials(),
+            name: &user.name,
+            email: &user.email,
             error: Some(CODE_FAILED),
             csrf: &form.csrf,
             return_to: page::local_destination(&form.return_to).unwrap_or_default(),
         };
 
-        return page::html(http::StatusCode::UNAUTHORIZED, &page);
+        return page::show(http::StatusCode::UNAUTHORIZED, "totp", &page);
     }
 
     let browser = Browser {
@@ -657,7 +645,7 @@ async fn submit_passkey(
         state.metrics().count_login(metric::Login::Failed);
         event::record(state.store(), entry).await;
 
-        return page.respond(http::StatusCode::UNAUTHORIZED);
+        return page::show(http::StatusCode::UNAUTHORIZED, "login", &page);
     };
 
     let browser = Browser {

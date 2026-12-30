@@ -1,14 +1,17 @@
 'use client'
 
 import { use, useState } from 'react'
-import { AppWindow, RotateCw, Trash2 } from 'lucide-react'
+import { AppWindow, Globe } from 'lucide-react'
 import {
+  Badge,
   Button,
+  CheckList,
   DescriptionItem,
-  DescriptionList,
+  Grid,
   Item,
   LocalTime,
-  Section,
+  Menu,
+  MenuItem,
   Stack,
   Text,
   toast,
@@ -19,28 +22,62 @@ import { readClient } from 'console:clients/readClient'
 import { grants, kinds, scopes } from 'console:clients/terms'
 import { ConfirmDialog } from 'console:components/ConfirmDialog'
 import { FormDialog } from 'console:components/FormDialog'
+import { openDialog } from 'console:components/openDialog'
+import { Panel } from 'console:components/Panel'
+import { ProfileLayout } from 'console:components/ProfileLayout'
 import { SecretDialog } from 'console:components/SecretDialog'
 import { type PageProps } from 'console:pages/pages'
 
 /**
- * Props for the Lines component.
+ * Props for the AddressList component.
  */
-interface LinesProps {
-  readonly lines: readonly string[]
+interface AddressListProps {
+  readonly title: string
+  readonly addresses: readonly string[]
 }
 
-function Lines({ lines }: LinesProps) {
-  if (lines.length === 0) {
-    return 'None'
-  }
-
+function AddressList({ title, addresses }: AddressListProps) {
   return (
     <Stack gap="small">
-      {lines.map((line) => (
-        <Text key={line} as="span" size="small">
-          {line}
-        </Text>
-      ))}
+      <Text size="small" tone="soft">
+        {title}
+      </Text>
+      {addresses.length === 0 ? (
+        <Text size="small">None</Text>
+      ) : (
+        <Stack as="ul" gap="tiny">
+          {addresses.map((address) => (
+            <Item key={address} as="li" flush media={<Globe size={18} />} title={address} />
+          ))}
+        </Stack>
+      )}
+    </Stack>
+  )
+}
+
+/**
+ * Props for the AbilityList component.
+ */
+interface AbilityListProps {
+  readonly title: string
+  readonly abilities: readonly string[]
+}
+
+function AbilityList({ title, abilities }: AbilityListProps) {
+  return (
+    <Stack gap="small">
+      <Text size="small" tone="soft">
+        {title}
+      </Text>
+      {abilities.length === 0 ? (
+        <Text size="small">Nothing</Text>
+      ) : (
+        <CheckList>
+          {abilities.map((ability) => (
+            <li key={ability}>{ability}</li>
+          ))}
+        </CheckList>
+      )}
     </Stack>
   )
 }
@@ -72,70 +109,59 @@ export function ClientPage({ id }: PageProps) {
   }
 
   return (
-    <Section
-      level={1}
-      titleSize="heading"
+    <ProfileLayout
       media={<AppWindow size={26} />}
       title={client.name}
       description={kinds[client.kind]}
-      gap="huge"
+      badges={client.trusted ? <Badge size="small">Trusted</Badge> : undefined}
+      facts={
+        <>
+          <DescriptionItem term="Client id">{client.id}</DescriptionItem>
+          <DescriptionItem term="Signature of its tokens">
+            {client.signing_algorithm}
+          </DescriptionItem>
+          <DescriptionItem term="Created">
+            <LocalTime value={client.created_at} format={{ dateStyle: 'medium' }} />
+          </DescriptionItem>
+        </>
+      }
       actions={
-        <Button variant="solid" command="show-modal" commandFor="edit-client">
-          Edit
-        </Button>
+        <>
+          <Button variant="solid" command="show-modal" commandFor="edit-client">
+            Edit
+          </Button>
+          <Button popoverTarget="client-actions" aria-haspopup="menu">
+            More
+          </Button>
+          <Menu id="client-actions" label="More">
+            {client.kind === 'confidential' && (
+              <MenuItem action={() => openDialog('rotate-secret')}>Replace the secret</MenuItem>
+            )}
+            <MenuItem variant="danger" action={() => openDialog('delete-client')}>
+              Delete
+            </MenuItem>
+          </Menu>
+        </>
       }>
-      <DescriptionList>
-        <DescriptionItem term="Id">{client.id}</DescriptionItem>
-        <DescriptionItem term="Redirect addresses">
-          <Lines lines={client.redirect_uris} />
-        </DescriptionItem>
-        <DescriptionItem term="Addresses after a logout">
-          <Lines lines={client.post_logout_redirect_uris} />
-        </DescriptionItem>
-        <DescriptionItem term="What it can do">
-          <Lines lines={client.grants.map((grant) => grants[grant])} />
-        </DescriptionItem>
-        <DescriptionItem term="What it may ask for">
-          <Lines lines={client.scopes.map((scope) => scopes[scope])} />
-        </DescriptionItem>
-        <DescriptionItem term="Signature of its tokens">{client.signing_algorithm}</DescriptionItem>
-        <DescriptionItem term="Trusted">
-          {client.trusted ? 'Yes, people are not asked' : 'No, people are asked first'}
-        </DescriptionItem>
-        <DescriptionItem term="Created">
-          <LocalTime value={client.created_at} />
-        </DescriptionItem>
-      </DescriptionList>
-      <Section title="Access" titleSize="body">
-        <Stack as="ul" gap="tiny">
-          {client.kind === 'confidential' && (
-            <Item
-              as="li"
-              flush
-              media={<RotateCw size={18} />}
-              title="Replace the secret"
-              description="The old one stops working at once."
-              actions={
-                <Button size="small" command="show-modal" commandFor="rotate-secret">
-                  Replace
-                </Button>
-              }
-            />
-          )}
-          <Item
-            as="li"
-            flush
-            media={<Trash2 size={18} />}
-            title="Delete"
-            description="Nobody can sign in to it any more."
-            actions={
-              <Button size="small" variant="danger" command="show-modal" commandFor="delete-client">
-                Delete
-              </Button>
-            }
+      <Panel title="Addresses" description="The only places it may send people to.">
+        <AddressList title="After they sign in" addresses={client.redirect_uris} />
+        <AddressList title="After they sign out" addresses={client.post_logout_redirect_uris} />
+      </Panel>
+      <Panel
+        title="Permissions"
+        description={
+          client.trusted
+            ? 'It is trusted, so people are not asked.'
+            : 'People are asked before it gets anything.'
+        }>
+        <Grid columns={{ base: 1, medium: 2 }} gap="large">
+          <AbilityList title="It can" abilities={client.grants.map((grant) => grants[grant])} />
+          <AbilityList
+            title="It may ask for"
+            abilities={client.scopes.map((scope) => scopes[scope])}
           />
-        </Stack>
-      </Section>
+        </Grid>
+      </Panel>
       <FormDialog
         id="edit-client"
         side="end"
@@ -165,6 +191,6 @@ export function ClientPage({ id }: PageProps) {
         action={remove}>
         Nobody can sign in to it any more, and its tokens stop working. This cannot be undone.
       </ConfirmDialog>
-    </Section>
+    </ProfileLayout>
   )
 }

@@ -1,15 +1,12 @@
 'use client'
 
 import { use } from 'react'
-import { Section } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
-import { PersonAvatar } from 'console:components/PersonAvatar'
+import { Panel } from 'console:components/Panel'
 import { SessionList } from 'console:components/SessionList'
 import { type PageProps } from 'console:pages/pages'
-import { UserActions } from 'console:users/UserActions'
 import { UserFactors } from 'console:users/UserFactors'
 import { UserGroups } from 'console:users/UserGroups'
-import { UserLink } from 'console:users/UserLink'
 import { UserProfile } from 'console:users/UserProfile'
 
 /**
@@ -28,29 +25,19 @@ export function UserPage({ id }: PageProps) {
   const user = use(reading)
   const { data: sessions } = use(readingSessions)
 
+  function endSession(sessionId: string) {
+    return send('delete', '/users/{user_id}/sessions/{session_id}', {
+      path: { user_id: id, session_id: sessionId },
+    })
+  }
+
   return (
-    <Section
-      level={1}
-      titleSize="heading"
-      media={<PersonAvatar person={user} size="large" />}
-      title={user.name === '' ? user.email : user.name}
-      description={user.name === '' ? undefined : user.email}
-      gap="huge"
-      actions={<UserLink user={user} />}>
-      <UserProfile user={user} />
+    <UserProfile user={user} hasSessions={sessions.length > 0}>
       <UserGroups userId={id} />
-      <UserFactors userId={id} />
-      <Section title="Sessions" titleSize="body">
-        <SessionList
-          sessions={sessions}
-          endAction={(sessionId) =>
-            send('delete', '/users/{user_id}/sessions/{session_id}', {
-              path: { user_id: id, session_id: sessionId },
-            })
-          }
-        />
-      </Section>
-      <UserActions user={user} hasSessions={sessions.length > 0} />
-    </Section>
+      <UserFactors user={user} />
+      <Panel title="Sessions">
+        <SessionList sessions={sessions} endAction={endSession} />
+      </Panel>
+    </UserProfile>
   )
 }

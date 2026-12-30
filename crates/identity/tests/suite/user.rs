@@ -13,7 +13,6 @@ use crate::common;
 
 crate::harness![
     created_user_has_a_version_7_id_and_a_normalized_email,
-    initials_are_of_the_name_or_of_the_address,
     emails_that_differ_only_in_case_cannot_both_exist,
     email_that_is_not_an_address_is_refused,
     user_is_found_by_id_and_by_email_in_any_case,
@@ -57,24 +56,6 @@ async fn created_user_has_a_version_7_id_and_a_normalized_email(app: common::App
         user::find(&app.store, &created.id).await.unwrap(),
         Some(created)
     );
-}
-
-async fn initials_are_of_the_name_or_of_the_address(app: common::App) {
-    let mut user = create(&app).await;
-    let of_the_address = user.email[..1].to_uppercase();
-
-    for (name, initials) in [
-        ("Ada Lovelace", "AL"),
-        ("  ada king of lovelace ", "AL"),
-        ("Ada", "A"),
-        ("Édith (Piaf)", "ÉP"),
-        ("", of_the_address.as_str()),
-        ("🙂 !", of_the_address.as_str()),
-    ] {
-        name.clone_into(&mut user.name);
-
-        assert_eq!(user.initials(), initials, "{name:?}");
-    }
 }
 
 async fn emails_that_differ_only_in_case_cannot_both_exist(app: common::App) {

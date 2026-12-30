@@ -16,6 +16,9 @@ the suite send PKCE with every request, and changes nothing else. Certification 
 `expected-warnings.json` and `expected-skips.json` hold each accepted result with its reason. A run fails
 when a result is not in them, and also when one of them no longer happens.
 
+The suite signs in with HtmlUnit, a browser that cannot parse the script of the pages. So nginx serves
+`login.js` in its place, which reads the same data and posts the same fields. What a person sees is not tested here.
+
 ## Run it
 
 It needs Docker, cargo, jq, openssl, Java 21, Maven and Python 3.

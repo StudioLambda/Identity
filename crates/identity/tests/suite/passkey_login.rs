@@ -10,7 +10,6 @@
 use axum::http;
 use identity::config;
 use identity::login;
-use identity::page;
 use identity::server;
 use identity::store;
 use identity::user;
@@ -27,8 +26,7 @@ crate::harness![
     form_without_an_answer_shows_the_page_again,
     disabled_user_is_refused,
     logins_are_recorded,
-    login_page_offers_passkeys_in_a_hidden_form,
-    script_is_served_for_good,
+    login_page_offers_passkeys,
     issuer_without_a_host_name_offers_none,
 ];
 
@@ -190,27 +188,10 @@ async fn logins_are_recorded(app: common::App) {
     assert_eq!(events["data"][0]["actor"], json!(user.id));
 }
 
-async fn login_page_offers_passkeys_in_a_hidden_form(app: common::App) {
-    let response = common::get(&app.router(), "/login").await;
-    let policy = response.headers()["content-security-policy"].clone();
-    let page = common::text(response).await;
+async fn login_page_offers_passkeys(app: common::App) {
+    let page = common::text(common::get(&app.router(), "/login").await).await;
 
-    // Without the script the form never shows, so nobody gets a button that does nothing.
-    assert_eq!(policy, page::SCRIPT_CONTENT_SECURITY_POLICY);
-    assert!(page.contains(r#"<form id="passkey" hidden="""#));
-    assert_eq!(page.matches("<script").count(), 1);
-    assert!(page.contains(r#"<script defer src="/assets/passkey.js?v="#));
-}
-
-async fn script_is_served_for_good(app: common::App) {
-    let response = common::get(&app.router(), page::PASSKEY_SCRIPT_PATH).await;
-    let headers = response.headers();
-
-    assert_eq!(headers["content-type"], "text/javascript; charset=utf-8");
-    assert_eq!(
-        headers["cache-control"],
-        "public, max-age=31536000, immutable"
-    );
+    assert_eq!(common::page_data(&page)["has_passkeys"], true);
 }
 
 async fn issuer_without_a_host_name_offers_none(app: common::App) {
@@ -220,17 +201,10 @@ async fn issuer_without_a_host_name_offers_none(app: common::App) {
         .unwrap();
     let router = server::router(app.state(settings));
     let mut browser = common::Browser::new(router);
-    let response = browser.get("/login").await;
-
-    assert_eq!(
-        response.headers()["content-security-policy"],
-        page::CONTENT_SECURITY_POLICY
-    );
-
-    let page = common::text(response).await;
+    let page = common::text(browser.get("/login").await).await;
     let csrf = common::hidden_field(&page, "csrf");
 
-    assert!(!page.contains("passkey"));
+    assert_eq!(common::page_data(&page)["has_passkeys"], false);
 
     for path in [login::PASSKEY_OPTIONS_PATH, login::PASSKEY_PATH] {
         let fields = [("csrf", csrf.as_str()), ("credential", "{}")];

@@ -18,7 +18,6 @@
 //! issued to, or the one `client_id` names. In every other case the person sees a page
 //! that says they are signed out.
 
-use askama::Template;
 use axum::extract;
 use axum::http;
 use axum::http::header;
@@ -37,11 +36,10 @@ use crate::token;
 use crate::user;
 
 /// The page that asks whether to sign out.
-#[derive(Template)]
-#[template(path = "sign-out.html")]
+#[derive(serde::Serialize)]
 struct SignOutPage<'a> {
-    /// The initials of the person, shown until there is a picture.
-    initials: &'a str,
+    /// The name of the person, or nothing.
+    name: &'a str,
 
     /// The address of the person who is signed in.
     email: &'a str,
@@ -260,8 +258,7 @@ async fn ask(
     current: &session::Session,
 ) -> Result<axum::response::Response, page::Error> {
     let owner = user::find(state.store(), &current.user_id).await?;
-    let initials = owner.as_ref().map_or_default(user::User::initials);
-    let email = owner.map_or_default(|user| user.email);
+    let (name, email) = owner.map_or_default(|user| (user.name, user.email));
     let csrf = page::Csrf::issue(state.settings(), headers)?;
     // The form names the client we found, so its answer needs no hint to find it again.
     let client_id = request
@@ -269,7 +266,7 @@ async fn ask(
         .as_ref()
         .map_or("", |client| client.id.as_str());
     let question = SignOutPage {
-        initials: &initials,
+        name: &name,
         email: &email,
         csrf: csrf.field(),
         client_id,
@@ -277,5 +274,5 @@ async fn ask(
         state: request.state,
     };
 
-    Ok(csrf.attach(page::html(http::StatusCode::OK, &question)?))
+    Ok(csrf.attach(page::show(http::StatusCode::OK, "sign-out", &question)?))
 }

@@ -110,10 +110,11 @@ async fn password_alone_starts_no_session(app: common::App) {
 
     let page = common::text(browser.get("/login/totp").await).await;
 
-    assert!(page.contains(r#"<form action="/login/totp" method="post">"#));
-    assert!(page.contains(r#"autoComplete="one-time-code""#));
-    assert!(!page.contains(login::CODE_FAILED));
-    assert!(!page.contains("<script"));
+    let data = common::page_data(&page);
+
+    assert_eq!(data["page"], "totp");
+    assert_eq!(data["email"], guarded.person.user.email);
+    assert_eq!(data["error"], serde_json::Value::Null);
 }
 
 async fn right_code_finishes_the_login(app: common::App) {
@@ -497,7 +498,7 @@ async fn short_password_is_enough_with_a_second_factor(app: common::App) {
         let fields = [("csrf", csrf.as_str()), ("password", "vexing-owl")];
         let response = browser.post(&path, &fields).await;
 
-        assert!(page.contains(&format!("At least {minimum} characters")));
+        assert_eq!(common::page_data(&page)["minimum"], minimum);
         assert_eq!(response.status(), status);
     }
 }

@@ -89,7 +89,7 @@ async fn assert_signed_out_page(response: http::Response<Body>) {
     let page = common::text(response).await;
 
     assert!(page.contains("You are signed out"), "{page}");
-    assert!(!page.contains("http-equiv"));
+    assert_eq!(common::page_data(&page)["page"], "notice");
 }
 
 /// Asserts that a response is the page that asks, and returns it.
@@ -99,7 +99,7 @@ async fn assert_asks(response: http::Response<Body>) -> String {
 
     let page = common::text(response).await;
 
-    assert!(page.contains("Sign out?"), "{page}");
+    assert_eq!(common::page_data(&page)["page"], "sign-out");
 
     page
 }
@@ -271,10 +271,10 @@ async fn request_without_a_hint_asks_first(app: common::App) {
     let current = common::session_in(&app, &scene.browser).await;
     let page = assert_asks(scene.browser.get("/oauth/logout").await).await;
 
-    assert!(page.contains(&format!(
-        "You are signed in as {}.",
+    assert_eq!(
+        common::hidden_field(&page, "email"),
         scene.person.user.email
-    )));
+    );
     assert!(signed_in(&app, &current.id).await);
 }
 

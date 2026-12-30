@@ -1,11 +1,11 @@
 'use client'
 
-import { Ban, LockOpen, LogOut, Trash2 } from 'lucide-react'
-import { Button, Item, Section, Stack, toast } from '@studiolambda/design'
+import { Button, Menu, MenuItem, Separator, toast } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
 import { report } from 'console:api/attempt'
 import { type User } from 'console:api/schema'
 import { ConfirmDialog } from 'console:components/ConfirmDialog'
+import { openDialog } from 'console:components/openDialog'
 
 /**
  * Props for the UserActions component.
@@ -16,7 +16,8 @@ interface UserActionsProps {
 }
 
 /**
- * Renders what ends the access of a user, from the mildest to the last.
+ * Renders the menu of what ends the access of a user, from the mildest to
+ * the last.
  */
 export function UserActions({ user, hasSessions }: UserActionsProps) {
   const { send, refresh } = useApi()
@@ -39,57 +40,24 @@ export function UserActions({ user, hasSessions }: UserActionsProps) {
   }
 
   return (
-    <Section title="Access" titleSize="body">
-      <Stack as="ul" gap="tiny">
+    <>
+      <Button popoverTarget="user-actions" aria-haspopup="menu">
+        More
+      </Button>
+      <Menu id="user-actions" label="More">
         {hasSessions && (
-          <Item
-            as="li"
-            flush
-            media={<LogOut size={18} />}
-            title="Sign out everywhere"
-            description="Every browser and app has to sign in again."
-            actions={
-              <Button size="small" command="show-modal" commandFor="end-sessions">
-                Sign out
-              </Button>
-            }
-          />
+          <MenuItem action={() => openDialog('end-sessions')}>Sign out everywhere</MenuItem>
         )}
-        <Item
-          as="li"
-          flush
-          media={user.disabled ? <LockOpen size={18} /> : <Ban size={18} />}
-          title={user.disabled ? 'Enable' : 'Disable'}
-          description={
-            user.disabled
-              ? 'They can sign in again.'
-              : 'They cannot sign in until you enable them again.'
-          }
-          actions={
-            user.disabled ? (
-              <Button size="small" action={() => report(() => setDisabled(false))}>
-                Enable
-              </Button>
-            ) : (
-              <Button size="small" command="show-modal" commandFor="disable-user">
-                Disable
-              </Button>
-            )
-          }
-        />
-        <Item
-          as="li"
-          flush
-          media={<Trash2 size={18} />}
-          title="Delete"
-          description="Everything of theirs goes too, for good."
-          actions={
-            <Button size="small" variant="danger" command="show-modal" commandFor="delete-user">
-              Delete
-            </Button>
-          }
-        />
-      </Stack>
+        {user.disabled ? (
+          <MenuItem action={() => report(() => setDisabled(false))}>Enable</MenuItem>
+        ) : (
+          <MenuItem action={() => openDialog('disable-user')}>Disable</MenuItem>
+        )}
+        <Separator />
+        <MenuItem variant="danger" action={() => openDialog('delete-user')}>
+          Delete
+        </MenuItem>
+      </Menu>
       <ConfirmDialog
         id="end-sessions"
         title="Sign them out everywhere?"
@@ -111,6 +79,6 @@ export function UserActions({ user, hasSessions }: UserActionsProps) {
         action={remove}>
         Their sessions, factors and memberships go too. This cannot be undone.
       </ConfirmDialog>
-    </Section>
+    </>
   )
 }

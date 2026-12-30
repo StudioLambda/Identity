@@ -90,13 +90,9 @@ async fn link_shows_the_form_for_its_user(app: common::App) {
 
     let page = common::text(response).await;
 
-    assert!(page.contains(&format!(r#"<form action="{path}" method="post">"#)));
-    assert!(page.contains(&format!("Choose a password for {}.", user.email)));
-    assert!(
-        page.contains(r#"autoComplete="new-password""#)
-            || page.contains(r#"autocomplete="new-password""#)
-    );
-    assert!(!page.contains("<script"));
+    assert_eq!(common::page_data(&page)["page"], "set-password");
+    assert_eq!(common::hidden_field(&page, "action"), path);
+    assert_eq!(common::hidden_field(&page, "email"), user.email);
 }
 
 async fn link_sets_a_password_that_signs_in(app: common::App) {
@@ -237,7 +233,7 @@ async fn weak_password_is_refused_and_the_link_stays_open(app: common::App) {
         let page = common::text(response).await;
 
         assert!(page.contains(hint), "{password}");
-        assert!(!page.contains(&format!("value=\"{password}\"")));
+        assert!(!page.contains(password), "{password}");
     }
 
     assert_eq!(
