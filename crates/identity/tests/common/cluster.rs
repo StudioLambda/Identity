@@ -139,7 +139,12 @@ impl Node {
     pub fn wipe(&self) {
         assert!(self.running.is_none(), "a running node cannot be wiped");
 
-        std::fs::remove_dir_all(&self.settings.data_dir).unwrap();
+        // The threads of a killed node can still write for a moment, so one try is not enough.
+        super::poll(
+            "the directory of the node to be removed",
+            KILL_GRACE,
+            || std::fs::remove_dir_all(&self.settings.data_dir).ok(),
+        );
     }
 
     /// Returns the store of the running node.
