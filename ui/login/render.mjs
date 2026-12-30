@@ -76,7 +76,7 @@ const documents = Object.entries(pages).map(function ([name, page]) {
     throw new Error(`${name} renders a script or an inline style`)
   }
 
-  return { name, title: page.title, body }
+  return { name, title: page.title, head: page.head ?? [], body }
 })
 
 const extracted = rules.map(function (style, index) {
@@ -90,7 +90,7 @@ mkdirSync(resolve(crate, 'assets'), { recursive: true })
 mkdirSync(resolve(crate, 'templates'), { recursive: true })
 writeFileSync(resolve(crate, 'assets/login.css'), css)
 
-for (const { name, title, body } of documents) {
+for (const { name, title, head, body } of documents) {
   const html = [
     '<!doctype html>',
     '<html lang="en">',
@@ -100,6 +100,7 @@ for (const { name, title, body } of documents) {
     '<meta name="robots" content="noindex">',
     `<title>${title}</title>`,
     `<link rel="stylesheet" href="/assets/login.css?v=${version}">`,
+    ...head,
     '</head>',
     `<body>${body}</body>`,
     '</html>',

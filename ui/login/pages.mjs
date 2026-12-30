@@ -119,9 +119,23 @@ function Notice() {
   )
 }
 
+/** Sends the browser on after a form. The link is for a browser that does not follow. */
+function Forward() {
+  return h(
+    Page,
+    { title: 'One moment', lead: 'You are being sent on.' },
+    h(Button, { href: '{{ location }}', variant: 'soft' }, 'Continue'),
+  )
+}
+
 export const pages = {
   login: { title: 'Sign in', body: Login },
   'signed-in': { title: 'Signed in', body: SignedIn },
   'set-password': { title: 'Set your password', body: SetPassword },
   notice: { title: '{{ title }}', body: Notice },
+  forward: {
+    title: 'One moment',
+    head: ['<meta http-equiv="refresh" content="0;url={{ location }}">'],
+    body: Forward,
+  },
 }

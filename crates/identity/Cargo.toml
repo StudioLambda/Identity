@@ -90,3 +90,7 @@ harness = false
 [[test]]
 name = "grant"
 harness = false
+
+[[test]]
+name = "authorize"
+harness = false

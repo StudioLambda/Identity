@@ -119,6 +119,83 @@ pub fn pkce() -> Pkce {
     }
 }
 
+/// Builds the address of a login request of a client, as the client would: the code flow
+/// with PKCE, the scope `openid`, and whatever `more` adds or replaces. A value of `""`
+/// leaves the parameter out.
+pub fn authorize_url(client_id: &str, challenge: &str, more: &[(&str, &str)]) -> String {
+    let mut pairs = vec![
+        ("response_type", "code"),
+        ("client_id", client_id),
+        ("redirect_uri", REDIRECT_URI),
+        ("scope", "openid"),
+        ("state", "af0ifjsldkj"),
+        ("code_challenge", challenge),
+        ("code_challenge_method", "S256"),
+    ];
+
+    for (name, value) in more {
+        pairs.retain(|(existing, _)| existing != name);
+        pairs.push((name, value));
+    }
+
+    let query = pairs
+        .iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(name, value)| format!("{name}={}", percent_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
+
+    format!("/oauth/authorize?{query}")
+}
+
+/// The parameters in the query of a `Location` header.
+pub fn location_query(
+    response: &http::Response<Body>,
+) -> std::collections::BTreeMap<String, String> {
+    let location = response.headers()["location"].to_str().unwrap();
+    let query = location.split_once('?').map_or("", |(_, query)| query);
+
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(name, value)| (name.to_owned(), percent_decode(value)))
+        .collect()
+}
+
+/// Decodes a form value: `+` is a space, and `%XX` is a byte.
+pub fn percent_decode(value: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = value.as_bytes();
+
+    while let Some((&first, tail)) = rest.split_first() {
+        let escaped = (first == b'%' && tail.len() >= 2)
+            .then(|| std::str::from_utf8(&tail[..2]).ok())
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+
+        if let Some(byte) = escaped {
+            bytes.push(byte);
+            rest = &tail[2..];
+        } else {
+            bytes.push(if first == b'+' { b' ' } else { first });
+            rest = tail;
+        }
+    }
+
+    String::from_utf8(bytes).unwrap()
+}
+
+/// A browser that is signed in as a new user, with that user.
+pub async fn signed_in_browser(app: &App) -> (Browser, Person) {
+    let person = person(&app.store).await;
+    let started = session_of(&app.store, &person.user.id).await;
+    let mut browser = Browser::new(app.router());
+
+    browser.set_cookie("identity", started.token.expose());
+
+    (browser, person)
+}
+
 /// A browser of a test: it keeps the cookies it is given and sends them back.
 pub struct Browser {
     /// The router the browser talks to.
@@ -231,6 +308,18 @@ pub fn hidden_field(page: &str, name: &str) -> String {
     let start = page
         .find(&marker)
         .unwrap_or_else(|| panic!("no field `{name}`"))
+        + marker.len();
+    let end = page[start..].find('"').unwrap();
+
+    unescape(&page[start..start + end])
+}
+
+/// Returns where a page that sends the browser on sends it: the address of its refresh.
+pub fn forward_target(page: &str) -> String {
+    let marker = r#"<meta http-equiv="refresh" content="0;url="#;
+    let start = page
+        .find(marker)
+        .expect("the page does not send the browser on")
         + marker.len();
     let end = page[start..].find('"').unwrap();
 
