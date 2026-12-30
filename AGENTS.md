@@ -3,21 +3,53 @@
 An open source identity provider (IDP) built entirely in Rust. The goal is simplicity, minimalism and
 ease of use.
 
-**Status:** only the project skeleton exists. No protocol, storage or web framework has been chosen, so ask
-before settling one.
+**Status:** the foundation and the signing keys exist: settings, the embedded store, the HTTP server, the
+container image, key storage and rotation, JWKS, discovery and token signing. Users, login and the OAuth flows
+come next. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
+the GitHub milestones have the order of the work.
 
 ## Principles
 
 1. **Simple and minimal.** Fewer features, options and dependencies. Add an abstraction only when a second
    use needs it.
 2. **API-first.** Every capability is in the API. The UI is only a client of it.
-3. **Horizontally scalable.** Instances run side by side, so no instance may hold state that another one
-   needs.
+3. **Horizontally scalable.** Instances run side by side as one cluster. Every instance holds the whole
+   state in its embedded store, and no instance holds state that only it has: what is in memory can be rebuilt
+   from the store, and a stale copy of it is safe.
 4. **Small and fast to start.** Weigh every dependency and startup step against the size of the container
    and the time to be ready.
 5. **The management UI is opt-in.** Identity works fully without it. It must use
    [StudioLambda/Design](https://github.com/StudioLambda/Design) (`@studiolambda/design`), and no other
    design system.
+
+## Decisions
+
+Erik confirmed the first seven. The rest are the plan's recommendations, taken because they are easy to change:
+say so to change one.
+
+| Question          | Choice                                                    | Why                                                                           |
+| ----------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Protocol          | OpenID Connect on OAuth 2.1, no SAML                      | What current apps and libraries speak. SAML doubles the attack surface        |
+| Storage           | Hiqlite: SQLite in every instance, replicated with Raft   | One binary to deploy and no external database. Instances are stateful         |
+| Web framework     | axum on tokio                                             | Small, no macros, the most used                                               |
+| Login pages       | Built into the binary, always on                          | A provider that cannot log anyone in is not usable alone                      |
+| Tenancy           | One issuer per deployment, no realms                      | Simpler everywhere. Realms later would be a migration of every table          |
+| Crates            | A Cargo workspace                                         | A Rust client must not pull in the server's dependencies                      |
+| Pull requests     | Opened and merged without review                          | Erik asked for it                                                             |
+| Database access   | Hiqlite's `sql!` macros                                   | SQL errors at compile time, with nothing added to the tree                    |
+| Signing algorithm | ES256 by default, RS256 for each client that asks         | Small keys and fast signing. RS256 is what the specification requires of all  |
+| Crypto libraries  | RustCrypto for tokens, ring only for TLS between instances | The smaller build                                                             |
+| Console sign-in   | A public client in the browser, with PKCE                 | Keeps the console a pure API client                                           |
+| Console packaging | A `-console` image built with a Cargo feature             | The default image stays free of it                                            |
+| Second factor     | TOTP in 1.0, passkeys in 1.1                              | TOTP is small and needs no script                                             |
+| Email             | None in 1.0. The API returns one-time links               | No outbound dependency and no abuse surface                                   |
+| Migrations        | At start, through the Raft log, once for the cluster      | An embedded store has no database for a separate command to connect to        |
+| TLS               | Terminated by the proxy. Identity listens on plain HTTP   | Fewer dependencies and a smaller image                                        |
+| OpenAPI           | A hand-written file, written first                        | The contract leads, and no macro crate is added                               |
+
+Defaults with no specification behind them, free to change: access tokens of 5 minutes, codes of 60 seconds,
+sessions of 14 days that end after 1 idle day, key rotation every 90 days, the `/oauth` and `/api/v1` paths,
+and the scope names `identity:manage` and `identity:account`.
 
 ## Layout
 
@@ -25,6 +57,9 @@ A Cargo workspace. Every crate lives in `crates/` and inherits its version, edit
 the root `Cargo.toml`.
 
 - `crates/identity`: the server, a library plus a thin binary.
+
+Paths in the issues are relative to `crates/identity`, except `api/` and `ui/`, which sit at the root. A Rust
+client joins as `crates/identity-client` with the management API.
 
 A crate that others depend on, such as a Rust client, becomes its own crate here, and never pulls in the
 server's dependencies.
