@@ -18,6 +18,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use crate::config;
 use crate::key;
 use crate::oauth;
+use crate::password;
 use crate::store;
 
 pub mod middleware;
@@ -126,6 +127,9 @@ pub struct State {
 
     /// The signing keys in memory, shared by every clone.
     keys: key::Cache,
+
+    /// The password hasher, whose limit every clone shares.
+    passwords: password::Hasher,
 }
 
 /// Provides construction of the state and access to its parts.
@@ -145,11 +149,13 @@ impl State {
     pub fn new(settings: config::Settings, store: store::Store) -> Self {
         let settings = Arc::new(settings);
         let keys = key::Cache::new();
+        let passwords = password::Hasher::new(settings.password_cost.clone());
 
         Self {
             settings,
             store,
             keys,
+            passwords,
         }
     }
 
@@ -222,6 +228,21 @@ impl State {
     /// ```
     pub fn keys(&self) -> &key::Cache {
         &self.keys
+    }
+
+    /// Returns the password hasher of this instance.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run(state: &identity::server::State) -> Result<(), identity::password::Error> {
+    /// let hash = state.passwords().hash("correct horse battery staple").await?;
+    /// # let _ = hash;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn passwords(&self) -> &password::Hasher {
+        &self.passwords
     }
 }
 
