@@ -127,3 +127,7 @@ harness = false
 [[test]]
 name = "limiter"
 harness = false
+
+[[test]]
+name = "security"
+harness = false
