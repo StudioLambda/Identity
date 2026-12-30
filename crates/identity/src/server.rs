@@ -17,7 +17,9 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::config;
 use crate::key;
+use crate::login;
 use crate::oauth;
+use crate::page;
 use crate::password;
 use crate::store;
 
@@ -266,6 +268,8 @@ pub fn router(state: State) -> axum::Router {
         .route("/healthz", routing::get(healthz))
         .route("/readyz", routing::get(readyz))
         .merge(oauth::routes())
+        .merge(page::routes())
+        .merge(login::routes())
         .with_state(state);
 
     middleware::apply(routes, &settings)

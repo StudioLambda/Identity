@@ -32,6 +32,7 @@ zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 url = { version = "2", default-features = false }
 uuid = { version = "1.30", default-features = false, features = ["v7", "std"] }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
+askama = { version = "0.16", default-features = false, features = ["derive", "std"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -68,4 +69,8 @@ harness = false
 
 [[test]]
 name = "session"
+harness = false
+
+[[test]]
+name = "login"
 harness = false

@@ -14,8 +14,10 @@ use axum::body::Body;
 use axum::http;
 use identity::config;
 use identity::key;
+use identity::password;
 use identity::server;
 use identity::store;
+use identity::user;
 use tower::ServiceExt;
 
 pub mod cluster;
@@ -30,7 +32,175 @@ pub const MASTER_KEY_HEX: &str = "0707070707070707070707070707070707070707070707
 pub fn settings(data_dir: impl Into<std::path::PathBuf>) -> config::Builder {
     let builder = config::Settings::builder(data_dir, "http://localhost:8080");
 
-    builder.master_key(config::MasterKey::new([7; 32]))
+    builder
+        .master_key(config::MasterKey::new([7; 32]))
+        .password_cost(cheap_password_cost())
+}
+
+/// The least work Argon2 accepts, so that a test that signs in takes no time.
+pub fn cheap_password_cost() -> password::Cost {
+    password::Cost::new(8, 1, 1).unwrap()
+}
+
+/// A user of a test, with the password it signs in with.
+pub struct Person {
+    /// The user as it was created.
+    pub user: user::User,
+
+    /// The password of the user.
+    pub password: String,
+}
+
+/// Creates a user with a unique address and a password, hashed at the cheap cost.
+pub async fn person(store: &store::Store) -> Person {
+    let password = format!("a password for {}", unique());
+    let draft = user::Draft::new(unique_email()).with_name("Ada Lovelace");
+    let user = user::create(store, &draft, store::now()).await.unwrap();
+    let hash = password::Hasher::new(cheap_password_cost())
+        .hash(&password)
+        .await
+        .unwrap();
+
+    user::set_password_hash(store, &user.id, &hash, store::now())
+        .await
+        .unwrap();
+
+    Person { user, password }
+}
+
+/// A browser of a test: it keeps the cookies it is given and sends them back.
+pub struct Browser {
+    /// The router the browser talks to.
+    router: axum::Router,
+
+    /// The cookies the browser holds, by name.
+    cookies: std::collections::BTreeMap<String, String>,
+}
+
+impl Browser {
+    /// Opens a browser with no cookies on `router`.
+    pub fn new(router: axum::Router) -> Self {
+        Self {
+            router,
+            cookies: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Returns the value of a cookie the browser holds.
+    pub fn cookie(&self, name: &str) -> Option<&str> {
+        self.cookies.get(name).map(String::as_str)
+    }
+
+    /// Sets a cookie, as a test that tampers with one does.
+    pub fn set_cookie(&mut self, name: &str, value: &str) {
+        self.cookies.insert(name.to_owned(), value.to_owned());
+    }
+
+    /// Sends a `GET` request.
+    pub async fn get(&mut self, path: &str) -> http::Response<Body> {
+        let request = http::Request::get(path);
+
+        self.send(request, Body::empty()).await
+    }
+
+    /// Posts a form from one of our own pages: with the `Origin` a browser sends.
+    pub async fn post(&mut self, path: &str, fields: &[(&str, &str)]) -> http::Response<Body> {
+        self.post_from(path, Some("http://localhost:8080"), fields)
+            .await
+    }
+
+    /// Posts a form with the given `Origin` header, or with none.
+    pub async fn post_from(
+        &mut self,
+        path: &str,
+        origin: Option<&str>,
+        fields: &[(&str, &str)],
+    ) -> http::Response<Body> {
+        let encoded: Vec<String> = fields
+            .iter()
+            .map(|(name, value)| format!("{name}={}", percent_encode(value)))
+            .collect();
+        let mut request = http::Request::post(path).header(
+            http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        );
+
+        if let Some(origin) = origin {
+            request = request.header(http::header::ORIGIN, origin);
+        }
+
+        self.send(request, Body::from(encoded.join("&"))).await
+    }
+
+    /// Sends a request with the cookies of the browser, and keeps the ones it gets back.
+    async fn send(&mut self, request: http::request::Builder, body: Body) -> http::Response<Body> {
+        let pairs: Vec<String> = self
+            .cookies
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        let request = if pairs.is_empty() {
+            request
+        } else {
+            request.header(http::header::COOKIE, pairs.join("; "))
+        };
+        let response = send(&self.router, request.body(body).unwrap()).await;
+
+        for header in response.headers().get_all(http::header::SET_COOKIE) {
+            let cookie = header.to_str().unwrap();
+            let (pair, attributes) = cookie.split_once(';').unwrap_or((cookie, ""));
+            let (name, value) = pair.split_once('=').unwrap();
+
+            // A cookie with `Max-Age=0` is one the server takes back.
+            if attributes.contains("Max-Age=0") {
+                self.cookies.remove(name);
+            } else {
+                self.cookies.insert(name.to_owned(), value.to_owned());
+            }
+        }
+
+        response
+    }
+}
+
+/// Encodes a form value: everything but letters and digits as `%XX`.
+pub fn percent_encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+/// Returns the value of the hidden form field `name` in a page.
+pub fn hidden_field(page: &str, name: &str) -> String {
+    let marker = format!("name=\"{name}\" value=\"");
+    let start = page
+        .find(&marker)
+        .unwrap_or_else(|| panic!("no field `{name}`"))
+        + marker.len();
+    let end = page[start..].find('"').unwrap();
+
+    unescape(&page[start..start + end])
+}
+
+/// Decodes the character references the templates write, as a browser does.
+pub fn unescape(text: &str) -> String {
+    let references = [
+        ("&#60;", "<"),
+        ("&#62;", ">"),
+        ("&#34;", "\""),
+        ("&#39;", "'"),
+        ("&#38;", "&"),
+    ];
+
+    references
+        .iter()
+        .fold(text.to_owned(), |decoded, (reference, character)| {
+            decoded.replace(reference, character)
+        })
 }
 
 /// What a test in a harness target receives: the store its target shares, and routers over it.

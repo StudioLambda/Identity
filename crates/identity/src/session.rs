@@ -383,6 +383,37 @@ pub async fn find(
     Ok(Some(session))
 }
 
+/// Returns the session of a request, read from its cookie, if it is still good at `now`.
+///
+/// # Errors
+///
+/// Returns what [`find`] returns.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(state: &identity::server::State, headers: &axum::http::HeaderMap)
+/// # -> Result<(), identity::session::Error> {
+/// use identity::session;
+/// use identity::store;
+///
+/// let current = session::from_headers(state.store(), state.settings(), headers, store::now()).await?;
+/// # let _ = current;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn from_headers(
+    store: &store::Store,
+    settings: &config::Settings,
+    headers: &http::HeaderMap,
+    now: i64,
+) -> Result<Option<Session>> {
+    match read_cookie(headers, cookie_name(settings)) {
+        Some(token) => find(store, settings, token, now).await,
+        None => Ok(None),
+    }
+}
+
 /// Reads a session by its digest through the leader, which sees every committed write.
 async fn read_through_leader(store: &store::Store, digest: String) -> Result<Option<Session>> {
     let query = sql!(
