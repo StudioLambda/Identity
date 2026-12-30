@@ -12,10 +12,12 @@ use std::time::Instant;
 
 use axum::body::Body;
 use axum::http;
+use identity::client;
 use identity::config;
 use identity::key;
 use identity::password;
 use identity::server;
+use identity::session;
 use identity::store;
 use identity::user;
 use tower::ServiceExt;
@@ -66,6 +68,55 @@ pub async fn person(store: &store::Store) -> Person {
         .unwrap();
 
     Person { user, password }
+}
+
+/// The redirect address of the clients the tests register.
+pub const REDIRECT_URI: &str = "https://app.example.com/callback";
+
+/// Registers a confidential web app that may use every scope and the code and refresh
+/// grants, and returns it with its secret.
+pub async fn web_client(store: &store::Store) -> client::Created {
+    let draft = identity::oauth::SCOPES
+        .iter()
+        .fold(
+            client::Draft::new("Test app", client::Kind::Confidential),
+            |draft, scope| draft.scope(*scope),
+        )
+        .redirect_uri(REDIRECT_URI)
+        .grant(client::Grant::AuthorizationCode)
+        .grant(client::Grant::RefreshToken);
+
+    client::create(store, &draft, store::now()).await.unwrap()
+}
+
+/// Starts a session for a user, as a login with a password does.
+pub async fn session_of(store: &store::Store, user_id: &str) -> session::Started {
+    let settings = settings("unused").build().unwrap();
+    let login = session::Login::new(user_id.to_owned(), ["pwd"]);
+
+    session::start(store, &settings, &login, store::now())
+        .await
+        .unwrap()
+}
+
+/// A PKCE verifier and the challenge that goes with it.
+pub struct Pkce {
+    /// The secret the client keeps until the token request.
+    pub verifier: String,
+
+    /// What the client sends with the login request.
+    pub challenge: String,
+}
+
+/// Makes a new PKCE pair.
+pub fn pkce() -> Pkce {
+    let verifier = format!("verifier-{}-{}", unique(), "x".repeat(40));
+    let challenge = identity::grant::challenge_of(&verifier);
+
+    Pkce {
+        verifier,
+        challenge,
+    }
 }
 
 /// A browser of a test: it keeps the cookies it is given and sends them back.
