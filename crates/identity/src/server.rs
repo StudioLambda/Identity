@@ -392,8 +392,8 @@ pub async fn run(settings: config::Settings) -> Result<()> {
 }
 
 /// Brings the store to what this binary needs, trying again until it succeeds: the
-/// migrations, the first signing keys, then the first administrator when the settings name
-/// one. After that it keeps the key cache fresh, rotates the keys and removes expired rows, so it
+/// migrations, the first signing keys, then the first administrator and the client of the
+/// console when the settings ask for them. After that it keeps the key cache fresh, rotates the keys and removes expired rows, so it
 /// only ends when [`run`] aborts it.
 ///
 /// A failure here is usually a leader change in the middle, which the next try survives.
@@ -433,6 +433,7 @@ async fn prepare_once(state: &State) -> Result<()> {
         .await?;
     bootstrap::run(&state.store, &state.settings, store::now()).await?;
     bootstrap::register_client(&state.store, &state.settings, store::now()).await?;
+    bootstrap::register_console(&state.store, &state.settings, store::now()).await?;
 
     Ok(())
 }

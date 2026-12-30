@@ -26,6 +26,10 @@ IDENTITY_ISSUER=http://localhost:8080 IDENTITY_MASTER_KEY=$(openssl rand -hex 32
 Set `IDENTITY_BOOTSTRAP_EMAIL` at the first start to get the first administrator. The log
 then carries a link that sets their password. It works once, for seven days.
 
+Set `IDENTITY_CONSOLE=true` to register `identity-console`, the client that the management console
+signs in with. To work on the console, run Identity with `IDENTITY_ISSUER=http://localhost:5173`, and
+then `npm ci && npm run dev` in `ui/`, with Node 26. It opens at `http://localhost:5173/console/`.
+
 ## Container
 
 The image is one static binary on an empty file system. It runs as a non-root user, needs
