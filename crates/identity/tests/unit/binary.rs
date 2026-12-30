@@ -57,6 +57,23 @@ fn binary_is_ready_again_after_a_kill_and_after_a_clean_stop() {
 }
 
 #[test]
+fn log_never_holds_the_token_of_a_link() {
+    let directory = common::TempDir::new();
+    let mut process = common::Process::start(directory.path());
+    let stdout = process.0.stdout.take().unwrap();
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(stdout));
+    let listening = common::wait_for_log(&mut lines, "listening");
+    let address = listening["address"].as_str().unwrap();
+
+    common::http_get(address, "/link/the-secret-of-a-link").unwrap();
+
+    let request = common::wait_for_log(&mut lines, "request finished");
+
+    assert!(!request.to_string().contains("the-secret"), "{request}");
+    assert!(request.to_string().contains("/link/"), "{request}");
+}
+
+#[test]
 fn binary_without_a_command_prints_usage_and_exits_two() {
     for arguments in [&[][..], &["migrate"], &["serve", "extra"]] {
         let output = Command::new(env!("CARGO_BIN_EXE_identity"))

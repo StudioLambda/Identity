@@ -23,6 +23,8 @@ crate::harness![
     started_session_is_found_by_its_cookie_value,
     table_never_holds_the_cookie_value,
     every_login_gets_a_new_id_and_a_new_value,
+    login_does_not_outrun_a_new_password,
+    login_does_not_outrun_a_disabled_account,
     value_that_is_not_a_session_finds_nothing,
     session_ends_at_its_expiry,
     session_ends_after_the_idle_limit,
@@ -126,6 +128,35 @@ async fn every_login_gets_a_new_id_and_a_new_value(app: common::App) {
     assert_ne!(first.token.expose(), second.token.expose());
     assert!(find(&app, &first, NOW).await.is_some());
     assert!(find(&app, &second, NOW).await.is_some());
+}
+
+async fn login_does_not_outrun_a_new_password(app: common::App) {
+    let person = common::person(&app.store).await;
+    let id = &person.user.id;
+    let login = |hash: &str| session::Login::new(id.as_str(), ["pwd"]).password_hash(hash);
+
+    user::set_password_hash(&app.store, id, "the new hash", NOW)
+        .await
+        .unwrap();
+
+    let old = session::start(&app.store, &settings(), &login("the old hash"), NOW).await;
+    let new = session::start(&app.store, &settings(), &login("the new hash"), NOW).await;
+
+    assert!(matches!(old, Err(session::Error::Outdated)));
+    assert!(new.is_ok());
+}
+
+async fn login_does_not_outrun_a_disabled_account(app: common::App) {
+    let person = common::person(&app.store).await;
+    let login = session::Login::new(person.user.id.as_str(), ["passkey"]);
+
+    user::set_disabled(&app.store, &person.user.id, true, NOW)
+        .await
+        .unwrap();
+
+    let started = session::start(&app.store, &settings(), &login, NOW).await;
+
+    assert!(matches!(started, Err(session::Error::Outdated)));
 }
 
 async fn value_that_is_not_a_session_finds_nothing(app: common::App) {

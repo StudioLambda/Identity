@@ -8,6 +8,7 @@
 )]
 
 use axum::http;
+use identity::link;
 use identity::session;
 use identity::store;
 use serde_json::Value;
@@ -19,6 +20,7 @@ crate::harness![
     account_shows_its_user,
     name_can_change_and_the_address_cannot,
     password_changes_and_ends_the_other_sessions,
+    password_change_closes_an_open_link,
     wrong_current_password_changes_nothing,
     wrong_current_password_is_throttled_like_a_login,
     weak_new_password_names_its_field,
@@ -110,6 +112,24 @@ async fn password_changes_and_ends_the_other_sessions(app: common::App) {
         api.problem("POST", "/account/password", old).await.0,
         "invalid"
     );
+}
+
+async fn password_change_closes_an_open_link(app: common::App) {
+    let (api, scene) = common::signed_in_api(&app, false).await;
+    let (id, now) = (&scene.person.user.id, store::now());
+    let issued = link::issue(&app.store, id, link::Purpose::Recovery, now)
+        .await
+        .unwrap();
+    let body = password_change(&scene.person.password, "a brand new password to use");
+
+    assert_eq!(
+        api.send("POST", "/account/password", body).await.status(),
+        DONE
+    );
+
+    let found = link::find(&app.store, issued.token.expose(), now).await;
+
+    assert_eq!(found.unwrap(), None);
 }
 
 async fn wrong_current_password_changes_nothing(app: common::App) {

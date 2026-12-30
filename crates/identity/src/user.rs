@@ -483,6 +483,26 @@ pub async fn find_credentials(store: &store::Store, email: &str) -> Result<Optio
     found.map_err(Error::Store)
 }
 
+/// Returns the user with this id together with the password hash, for a login that goes on
+/// after its password was checked.
+pub(crate) async fn find_credentials_by_id(
+    store: &store::Store,
+    id: &str,
+) -> Result<Option<Credentials>> {
+    let query = sql!(
+        "SELECT id, email, email_verified, name, password_hash IS NOT NULL AS has_password,
+            disabled_at, created_at, updated_at, password_hash
+        FROM users WHERE id = ?1"
+    );
+
+    let found = store
+        .client()
+        .query_map_optional(query, params!(id.to_owned()))
+        .await;
+
+    found.map_err(Error::Store)
+}
+
 /// Changes the fields of a user that `changes` names, and returns the user as it is then.
 /// Returns `None` when no user has this id.
 ///
@@ -705,7 +725,30 @@ pub async fn set_password_hash(
     Ok(updated > 0)
 }
 
-/// Sets a new password and ends every session of the user but `kept_session`, together.
+/// Stores the hash of the same password at another cost, while the user still has `old`.
+/// Returns whether it did: a password that was replaced in the meantime stays.
+pub(crate) async fn upgrade_password_hash(
+    store: &store::Store,
+    id: &str,
+    old: &str,
+    new: &str,
+    now: i64,
+) -> Result<bool> {
+    let update = sql!(
+        "UPDATE users SET password_hash = ?3, updated_at = ?4 WHERE id = ?1 AND password_hash = ?2"
+    );
+    let parameters = params!(id.to_owned(), old.to_owned(), new.to_owned(), now);
+    let updated = store
+        .client()
+        .execute(update, parameters)
+        .await
+        .map_err(Error::Store)?;
+
+    Ok(updated > 0)
+}
+
+/// Sets a new password, and together with it ends every session of the user but
+/// `kept_session` and every one-time link that could replace the password again.
 pub(crate) async fn change_password(
     store: &store::Store,
     id: &str,
@@ -715,10 +758,12 @@ pub(crate) async fn change_password(
 ) -> Result<()> {
     let set_password = sql!("UPDATE users SET password_hash = ?2, updated_at = ?3 WHERE id = ?1");
     let end_sessions = sql!("DELETE FROM sessions WHERE user_id = ?1 AND id != ?2");
+    let end_links = sql!("DELETE FROM links WHERE user_id = ?1 AND used_at IS NULL");
     let id = id.to_owned();
     let batch = vec![
         (set_password, params!(id.clone(), hash.to_owned(), now)),
-        (end_sessions, params!(id, kept_session.to_owned())),
+        (end_sessions, params!(id.clone(), kept_session.to_owned())),
+        (end_links, params!(id)),
     ];
 
     store

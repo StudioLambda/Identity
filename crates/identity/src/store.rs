@@ -23,6 +23,7 @@
 //!   row for a credential it was just handed is repeated as a consistent read.
 
 use std::fmt::Write;
+use std::os::unix::fs::DirBuilderExt;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -319,7 +320,11 @@ impl Store {
     /// ```
     pub async fn open(settings: &config::Settings) -> Result<Self> {
         let path = settings.data_dir.clone();
-        let created = std::fs::create_dir_all(&path);
+        // It holds names, addresses and the audit log, so other users of the machine stay out.
+        let created = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&path);
 
         created.map_err(|source| DataDirError { path, source })?;
 

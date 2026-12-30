@@ -339,7 +339,9 @@ async fn authorization_code(
     if client.allows_grant(client::Grant::RefreshToken) {
         let expires_at = login.refresh_expiry(state, now);
         let issued = grant::issue_refresh(state.store(), &granted, expires_at, now).await;
-        let refresh = issued.map_err(|error| Failure::fault(&error))?;
+        let refresh = issued
+            .map_err(|error| Failure::fault(&error))?
+            .ok_or_else(|| Failure::invalid_grant("the code is not valid"))?;
 
         tokens.refresh_token = Some(refresh.expose().to_owned());
     }
@@ -487,10 +489,10 @@ impl Login {
     }
 
     /// Signs an access token and an ID token for this login, with the algorithm the
-    /// client is registered for. The scopes are held against the user once more, so a
-    /// person who is no administrator any more stops being one at the next refresh. The
-    /// ID token says about the user what the scopes
-    /// release, as `UserInfo` does.
+    /// client is registered for. The scopes are held against the client and the user once
+    /// more, so a scope that was taken from the client, or a person who is no administrator
+    /// any more, is gone at the next refresh. The ID token says about the user what the
+    /// scopes release, as `UserInfo` does.
     async fn tokens(
         &self,
         state: &server::State,
@@ -501,7 +503,8 @@ impl Login {
     ) -> Result<Tokens, Failure> {
         let settings = state.settings();
         let keys = state.keys().snapshot();
-        let granted = scope.split(' ').map(str::to_owned).collect();
+        let registered = scope.split(' ').filter(|scope| client.allows_scope(scope));
+        let granted = registered.map(str::to_owned).collect();
         let allowed = user::allowed_scopes(state.store(), &self.user.id, granted).await;
         let scope = allowed.map_err(|error| Failure::fault(&error))?.join(" ");
         let scope = scope.as_str();
@@ -611,15 +614,15 @@ async fn client_credentials(
     let mut scopes: Vec<&str> = Vec::new();
 
     for scope in asked.split(' ').filter(|scope| !scope.is_empty()) {
+        if !client.allows_scope(scope) {
+            return Err(Failure::invalid_scope(
+                "a scope is not registered for the client",
+            ));
+        }
+
         if !scopes.contains(&scope) {
             scopes.push(scope);
         }
-    }
-
-    if !scopes.iter().all(|scope| client.allows_scope(scope)) {
-        return Err(Failure::invalid_scope(
-            "a scope is not registered for the client",
-        ));
     }
 
     if scopes.is_empty() {

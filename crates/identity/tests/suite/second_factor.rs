@@ -303,7 +303,7 @@ async fn code_without_a_password_goes_back_to_the_start(app: common::App) {
 async fn forged_pending_login_is_refused(app: common::App) {
     let guarded = common::guarded(&app.store).await;
     let settings = common::settings("unused").build().unwrap();
-    let plain = format!("{} {}", store::now(), guarded.person.user.id);
+    let plain = pending_words(&app, &guarded, store::now()).await;
     let seal = |context: &str| {
         let sealed =
             identity::secret::seal(&settings.master_key, context, plain.as_bytes()).unwrap();
@@ -339,11 +339,21 @@ async fn forged_pending_login_is_refused(app: common::App) {
     );
 }
 
+/// Returns what the cookie of a pending login says before it is sealed.
+async fn pending_words(app: &common::App, guarded: &common::Guarded, checked_at: i64) -> String {
+    let user = &guarded.person.user;
+    let found = user::find_credentials(&app.store, &user.email).await;
+    let hash = found.unwrap().unwrap().password_hash.unwrap();
+    let digest = identity::secret::Digest::of(&hash).to_hex();
+
+    format!("{checked_at} {} {digest}", user.id)
+}
+
 /// Returns a browser that typed the password `ago` seconds ago, by sealing the pending
 /// login the way the server does.
-fn pending_since(app: &common::App, guarded: &common::Guarded, ago: i64) -> common::Browser {
+async fn pending_since(app: &common::App, guarded: &common::Guarded, ago: i64) -> common::Browser {
     let settings = common::settings("unused").build().unwrap();
-    let plain = format!("{} {}", store::now() - ago, guarded.person.user.id);
+    let plain = pending_words(app, guarded, store::now() - ago).await;
     let sealed =
         identity::secret::seal(&settings.master_key, "login:pending", plain.as_bytes()).unwrap();
     let mut browser = common::Browser::new(app.router());
@@ -358,9 +368,10 @@ async fn pending_login_ends_with_a_new_password(app: common::App) {
     let (mut browser, _) = password_step(&app, &guarded.person, "").await;
     let page = common::text(browser.get("/login/totp").await).await;
     let csrf = common::hidden_field(&page, "csrf");
-    let later = store::now() + 5;
+    let now = store::now();
 
-    user::set_password_hash(&app.store, &guarded.person.user.id, "a new hash", later)
+    // In the same second as the first step, which no comparison of times can tell apart.
+    user::set_password_hash(&app.store, &guarded.person.user.id, "a new hash", now)
         .await
         .unwrap();
 
@@ -390,8 +401,8 @@ async fn pending_login_of_a_disabled_user_is_refused(app: common::App) {
 async fn pending_login_expires(app: common::App) {
     let guarded = common::guarded(&app.store).await;
     let ttl = i64::try_from(login::PENDING_TTL.as_secs()).unwrap();
-    let mut late = pending_since(&app, &guarded, ttl);
-    let mut in_time = pending_since(&app, &guarded, ttl - 30);
+    let mut late = pending_since(&app, &guarded, ttl).await;
+    let mut in_time = pending_since(&app, &guarded, ttl - 30).await;
 
     assert_eq!(
         late.get("/login/totp").await.status(),

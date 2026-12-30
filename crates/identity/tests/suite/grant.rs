@@ -20,6 +20,7 @@ crate::harness![
     code_is_redeemed_with_everything_it_was_issued_for,
     code_is_stored_as_a_digest,
     code_works_once_and_the_second_use_is_a_reuse,
+    replayed_code_stops_the_trade_that_is_on_its_way,
     expired_code_is_refused,
     code_lives_as_long_as_the_setting_says,
     code_of_another_client_is_refused_and_stays_usable,
@@ -149,6 +150,29 @@ async fn code_works_once_and_the_second_use_is_a_reuse(app: common::App) {
     // The reuse names the grant of the first trade, so its tokens can be ended.
     assert_eq!(second, grant::Redemption::Reused(granted.clone()));
     assert_eq!(much_later, grant::Redemption::Reused(granted));
+}
+
+async fn replayed_code_stops_the_trade_that_is_on_its_way(app: common::App) {
+    let scene = scene(&app).await;
+    let now = store::now();
+    let client_id = &scene.approval.client_id;
+    let code = issue(&app, &scene, now).await;
+    let redeemed = grant::redeem_code(&app.store, &code, client_id, now)
+        .await
+        .unwrap();
+
+    let grant::Redemption::Redeemed(granted) = redeemed else {
+        panic!("the code was not redeemed");
+    };
+
+    // The second use of the code ends the family before its first refresh token is made.
+    grant::revoke_family(&app.store, &granted.id).await.unwrap();
+
+    let issued = grant::issue_refresh(&app.store, &granted, now + 3600, now)
+        .await
+        .unwrap();
+
+    assert!(issued.is_none());
 }
 
 async fn expired_code_is_refused(app: common::App) {

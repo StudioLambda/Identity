@@ -32,10 +32,11 @@ use tokio::io::AsyncWriteExt;
 /// The error of a tool that only prints it.
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-/// The address the user signs in with.
-const EMAIL: &str = "ada@example.com";
+/// How many users there are to sign in as. Each connection has its own, because logins of one
+/// account at the same moment are taken for guesses.
+const USERS: usize = 32;
 
-/// The password of the user. The store it goes into is thrown away.
+/// The password of every user. The store it goes into is thrown away.
 const PASSWORD: &str = "a password for the load test";
 
 /// The host every request names, which is the one of the issuer.
@@ -73,6 +74,11 @@ async fn main() -> Result<(), Error> {
     }
 }
 
+/// Returns the address that a connection signs in with.
+fn email(connection: usize) -> String {
+    format!("load-{}@example.com", connection % USERS)
+}
+
 /// Fills the store, takes a backup and prints what was made.
 async fn seed(tokens: usize) -> Result<(), Error> {
     let settings = config::Settings::from_env()?;
@@ -81,11 +87,19 @@ async fn seed(tokens: usize) -> Result<(), Error> {
 
     store.migrate().await?;
 
-    let user = user::create(&store, &user::Draft::new(EMAIL), now).await?;
     let hasher = password::Hasher::new(settings.password_cost.clone());
     let hash = hasher.hash(PASSWORD).await?;
 
-    user::set_password_hash(&store, &user.id, &hash, now).await?;
+    let mut users = Vec::with_capacity(USERS);
+
+    for index in 0..USERS {
+        let user = user::create(&store, &user::Draft::new(email(index)), now).await?;
+
+        user::set_password_hash(&store, &user.id, &hash, now).await?;
+        users.push(user);
+    }
+
+    let user = users.first().ok_or("there is no user")?;
 
     let mut draft = client::Draft::new("Load test", client::Kind::Confidential)
         .scope("openid")
@@ -147,7 +161,9 @@ async fn refresh_token(
         return Err("the code was not redeemed".into());
     };
 
-    Ok(grant::issue_refresh(store, &granted, now + 86_400, now).await?)
+    let issued = grant::issue_refresh(store, &granted, now + 86_400, now).await?;
+
+    issued.ok_or_else(|| "the login ended".into())
 }
 
 /// Runs the connections side by side, and prints one line with what they measured.
@@ -228,10 +244,11 @@ async fn connection(
         let (path, body) = match (kind.as_str(), &refresh) {
             ("login", _) => {
                 let password = PASSWORD.replace(' ', "+");
+                let email = email(token);
 
                 (
                     "/login",
-                    format!("csrf={csrf}&email={EMAIL}&password={password}"),
+                    format!("csrf={csrf}&email={email}&password={password}"),
                 )
             }
             ("client", _) => (

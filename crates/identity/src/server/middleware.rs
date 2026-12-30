@@ -19,6 +19,7 @@ use tracing::Instrument;
 
 use crate::api::problem;
 use crate::config;
+use crate::link;
 
 /// The header that carries the request id on the response.
 pub const REQUEST_ID: http::HeaderName = http::HeaderName::from_static("x-request-id");
@@ -84,7 +85,7 @@ pub fn apply(router: axum::Router, settings: &config::Settings) -> axum::Router 
 async fn request_id(request: extract::Request, next: middleware::Next) -> response::Response {
     let id = uuid::Uuid::now_v7().to_string();
     let method = request.method().clone();
-    let path = request.uri().path().to_owned();
+    let path = loggable_path(request.uri().path()).to_owned();
     let span = tracing::info_span!("request", request_id = %id, %method, %path);
     let started = std::time::Instant::now();
     let mut response = next.run(request).instrument(span.clone()).await;
@@ -133,6 +134,18 @@ async fn security_headers(
     }
 
     response
+}
+
+/// Returns the path of a request as the log may hold it.
+///
+/// The path of a one-time link is the secret that sets a password, so whoever reads the log
+/// could use a link that was opened and not used yet.
+fn loggable_path(path: &str) -> &str {
+    if path.starts_with(link::PATH_PREFIX) {
+        return link::PATH_PREFIX;
+    }
+
+    path
 }
 
 /// Sets a header to a fixed value unless the handler already set it.

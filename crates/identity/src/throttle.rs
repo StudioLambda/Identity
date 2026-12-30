@@ -13,11 +13,14 @@
 //! while the owner of the account is never locked out for longer than a quarter of an
 //! hour (NIST SP 800-63B asks for a limit well under 100 consecutive failures).
 //!
-//! - [`check`] says whether a try may be made now. It asks the leader, so a failure
-//!   that another instance just counted is seen.
-//! - [`fail`] counts a failure in one statement, so two instances that count at once
-//!   both count.
+//! - [`claim`] makes room for one try: it counts the try as failed before anyone looks at
+//!   the password. Guesses that arrive together would all pass a count that only the
+//!   failures before them had reached.
+//! - [`release`] takes such a try back, when the password was right and the login goes on.
 //! - [`clear`] forgets the failures after a login that worked.
+//! - [`check`] and [`fail`] are the two steps of a claim. The first asks the leader, so a
+//!   failure that another instance just counted is seen, and the second is one statement,
+//!   so two instances that count at once both count.
 //!
 //! A count that saw no failure for [`FORGET_AFTER`] starts again from one, and the
 //! cleanup removes its row.
@@ -264,6 +267,143 @@ pub async fn fail(store: &store::Store, key: &str, now: i64) -> Result<Count> {
         failures: 1,
         last_failure_at: now,
     }))
+}
+
+/// The answer to a [`claim`].
+///
+/// # Examples
+///
+/// ```
+/// use identity::throttle;
+///
+/// fn may_look_at_the_password(claim: &throttle::Claim) -> bool {
+///     matches!(claim, throttle::Claim::Granted(_))
+/// }
+/// # let _ = may_look_at_the_password;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Claim {
+    /// The try may be made, and it is counted as failed already.
+    Granted(Ticket),
+
+    /// Other tries came at the same moment and took the room there was. This one is
+    /// counted, and the password must not be looked at.
+    Crowded(Count),
+
+    /// The account waits until this time, in Unix seconds. The try is not counted.
+    Blocked(i64),
+}
+
+/// One try that was counted before it was made.
+///
+/// # Examples
+///
+/// ```
+/// use identity::throttle;
+///
+/// let before = throttle::Count { failures: 1, last_failure_at: 1_800_000_000 };
+/// let count = throttle::Count { failures: 2, last_failure_at: 1_800_000_060 };
+/// let ticket = throttle::Ticket { before, count };
+///
+/// assert_eq!(ticket.count.failures, 2);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ticket {
+    /// The failures before this try.
+    pub before: Count,
+
+    /// The failures with this try.
+    pub count: Count,
+}
+
+/// Provides the question whether other tries came at the same moment.
+impl Ticket {
+    /// Tells whether nothing was counted between the look at the count and this try.
+    fn is_alone(&self) -> bool {
+        self.count.failures == self.before.failures + 1
+    }
+}
+
+/// Makes room for one try of the account `key` at `now`, by counting it as failed.
+///
+/// Tries that arrive together all read the same count, and then each gets a number of its
+/// own. The free ones may go on. After those only the first may, so a burst gets no more
+/// guesses than a queue.
+///
+/// The caller calls [`clear`] when the login is done, [`release`] when only its first step
+/// is, and nothing when the password was wrong.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the read or the write fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store) -> Result<(), identity::throttle::Error> {
+/// use identity::throttle;
+///
+/// let claim = throttle::claim(store, "ada@example.com", identity::store::now()).await?;
+///
+/// if let throttle::Claim::Granted(ticket) = claim {
+///     println!("try number {}", ticket.count.failures);
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub async fn claim(store: &store::Store, key: &str, now: i64) -> Result<Claim> {
+    let before = match check(store, key, now).await? {
+        Gate::Open(count) => count,
+        Gate::Blocked(until) => return Ok(Claim::Blocked(until)),
+    };
+    let count = fail(store, key, now).await?;
+    let ticket = Ticket { before, count };
+
+    Ok(if count.failures <= FREE_FAILURES || ticket.is_alone() {
+        Claim::Granted(ticket)
+    } else {
+        Claim::Crowded(count)
+    })
+}
+
+/// Takes one try of the account `key` back, and leaves the failures before it as they were.
+///
+/// It does so only while nothing else was counted. Otherwise the try stays counted, since
+/// taking it back could take the failure of someone else with it.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the write fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, ticket: &identity::throttle::Ticket)
+/// # -> Result<(), identity::throttle::Error> {
+/// // The password was right, and the code of the second factor comes next.
+/// identity::throttle::release(store, "ada@example.com", ticket).await?;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn release(store: &store::Store, key: &str, ticket: &Ticket) -> Result<()> {
+    if !ticket.is_alone() {
+        return Ok(());
+    }
+
+    let restore = sql!(
+        "UPDATE throttles SET failures = ?2, last_failure_at = ?3
+        WHERE key = ?1 AND failures = ?4 AND last_failure_at = ?5"
+    );
+    let parameters = params!(
+        key.to_owned(),
+        ticket.before.failures,
+        ticket.before.last_failure_at,
+        ticket.count.failures,
+        ticket.count.last_failure_at
+    );
+    let restored = store.client().execute(restore, parameters).await;
+
+    restored.map(|_| ()).map_err(Error::Store)
 }
 
 /// Forgets the failures of the account `key`, after a login that worked.

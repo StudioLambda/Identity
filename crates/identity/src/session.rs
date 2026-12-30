@@ -50,6 +50,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///     match error {
 ///         session::Error::Token(_) => 500,
 ///         session::Error::Store(_) => 503,
+///         session::Error::Outdated => 401,
 ///     }
 /// }
 /// # let _ = status;
@@ -63,6 +64,10 @@ pub enum Error {
     /// The store refused a read or a write.
     #[error("querying the store for sessions")]
     Store(#[source] hiqlite::Error),
+
+    /// The user was disabled, was deleted or got another password while they signed in.
+    #[error("the account changed during the login")]
+    Outdated,
 }
 
 /// A session of a signed-in user.
@@ -150,9 +155,12 @@ pub struct Login {
 
     /// The address of the browser, empty when it is not known.
     address: String,
+
+    /// The hash the password of this login matched, or `None` when it had none to match.
+    password_hash: Option<String>,
 }
 
-/// Provides the constructor and the two optional facts about the browser.
+/// Provides the constructor and the optional facts about the login and its browser.
 impl Login {
     /// Describes a login of `user_id` with the given authentication methods.
     ///
@@ -171,7 +179,24 @@ impl Login {
             amr: amr.into_iter().map(Into::into).collect(),
             user_agent: String::new(),
             address: String::new(),
+            password_hash: None,
         }
+    }
+
+    /// Sets the hash that the password of this login matched. The session starts only while
+    /// the user still has it: see [`start`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let login = identity::session::Login::new("a-user-id", ["pwd"]).password_hash("$argon2id$...");
+    /// # let _ = login;
+    /// ```
+    #[must_use]
+    pub fn password_hash(mut self, hash: impl Into<String>) -> Self {
+        self.password_hash = Some(hash.into());
+
+        self
     }
 
     /// Sets the user agent of the browser. Only its first 256 bytes are kept.
@@ -245,8 +270,10 @@ fn seconds(duration: Duration) -> i64 {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Token`] when the system has no randomness, and [`Error::Store`] when
-/// the store refuses the write, which includes a user that does not exist.
+/// Returns [`Error::Token`] when the system has no randomness, [`Error::Store`] when the
+/// store refuses the write, and [`Error::Outdated`] when the user does not exist, is
+/// disabled, or has another password than the one the login was checked with. A new password
+/// ends every session, and a login that is on its way then must not slip through.
 ///
 /// # Examples
 ///
@@ -285,7 +312,11 @@ pub async fn start(
     let insert = sql!(
         "INSERT INTO sessions
             (id, token_digest, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?4, ?7, ?8)"
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?4, ?7, ?8
+        WHERE EXISTS (
+            SELECT 1 FROM users WHERE id = ?3 AND disabled_at IS NULL
+                AND (?9 IS NULL OR password_hash = ?9)
+        )"
     );
 
     let parameters = params!(
@@ -296,14 +327,19 @@ pub async fn start(
         session.amr.join(" "),
         session.expires_at,
         session.user_agent.clone(),
-        session.address.clone()
+        session.address.clone(),
+        login.password_hash.clone()
     );
 
-    store
+    let inserted = store
         .client()
         .execute(insert, parameters)
         .await
         .map_err(Error::Store)?;
+
+    if inserted == 0 {
+        return Err(Error::Outdated);
+    }
 
     Ok(Started { session, token })
 }
