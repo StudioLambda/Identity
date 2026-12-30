@@ -3,6 +3,7 @@ name = "identity"
 version = "0.0.0"
 edition = "2024"
 description = "A small, API-first identity provider"
+license = "MIT"
 repository = "https://github.com/StudioLambda/Identity"
 publish = false
 
