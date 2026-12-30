@@ -1,0 +1,138 @@
+# Identity as a cluster of three on Kubernetes.
+#
+# Before you apply it: replace the three secrets and the issuer. Each instance is stateful,
+# so this is a StatefulSet with one volume per pod. A Deployment with an autoscaler does not
+# fit: changing the number of instances is a planned change of IDENTITY_NODES.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: identity
+type: Opaque
+stringData:
+  # `openssl rand -hex 32`. It seals signing keys in the store, so keep a copy.
+  master-key: "0000000000000000000000000000000000000000000000000000000000000000"
+  # Two different values of 16 characters or more, such as `openssl rand -hex 24`.
+  secret-raft: "replace-this-raft-secret"
+  secret-store: "replace-this-store-secret"
+---
+# Gives every pod a stable name the others reach it by. It publishes pods that are not ready,
+# because a pod must find its peers before it can become ready.
+apiVersion: v1
+kind: Service
+metadata:
+  name: identity-nodes
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: identity
+  ports:
+    - name: raft
+      port: 8100
+    - name: store
+      port: 8200
+---
+# What apps and the ingress talk to. Only ready pods receive requests.
+apiVersion: v1
+kind: Service
+metadata:
+  name: identity
+spec:
+  selector:
+    app: identity
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: identity
+spec:
+  serviceName: identity-nodes
+  replicas: 3
+  # All pods start together: node 1 waits for its peers before it forms the cluster.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: identity
+  template:
+    metadata:
+      labels:
+        app: identity
+    spec:
+      # A stopping instance drains for 9.5 seconds, then hands leadership over.
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: identity
+          image: ghcr.io/studiolambda/identity:latest
+          args: ["serve"]
+          env:
+            - name: IDENTITY_ISSUER
+              value: https://id.example.com
+            # The node id is the ordinal of the pod name plus one: identity-0 is node 1.
+            - name: HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: IDENTITY_NODES
+              value: |
+                1 identity-0.identity-nodes:8100 identity-0.identity-nodes:8200
+                2 identity-1.identity-nodes:8100 identity-1.identity-nodes:8200
+                3 identity-2.identity-nodes:8100 identity-2.identity-nodes:8200
+            - name: IDENTITY_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: identity
+                  key: master-key
+            - name: IDENTITY_SECRET_RAFT
+              valueFrom:
+                secretKeyRef:
+                  name: identity
+                  key: secret-raft
+            - name: IDENTITY_SECRET_STORE
+              valueFrom:
+                secretKeyRef:
+                  name: identity
+                  key: secret-store
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: raft
+              containerPort: 8100
+            - name: store
+              containerPort: 8200
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

@@ -236,9 +236,10 @@ async fn readyz(extract::State(state): extract::State<State>) -> (http::StatusCo
 /// # }
 /// ```
 pub async fn run(settings: config::Settings) -> Result<()> {
+    let started = std::time::Instant::now();
     let store = store::Store::open(&settings).await?;
     let state = State::new(settings, store.clone());
-    let migration = tokio::spawn(migrate(store.clone()));
+    let migration = tokio::spawn(migrate(store.clone(), started));
     let served = serve(state).await;
 
     migration.abort();
@@ -251,13 +252,18 @@ pub async fn run(settings: config::Settings) -> Result<()> {
 ///
 /// A failure here is usually a leader change in the middle, which the next try survives.
 /// Until one succeeds the instance stays not ready, and the log says why.
-async fn migrate(store: store::Store) {
+///
+/// The last line it logs, `ready`, carries the time since `started`, the start of the
+/// process. The container check reads it to hold the start-up target.
+async fn migrate(store: store::Store, started: std::time::Instant) {
     while let Err(error) = store.migrate().await {
         tracing::error!(error = %error, "migrations failed, trying again");
         tokio::time::sleep(MIGRATION_RETRY_PAUSE).await;
     }
 
-    tracing::info!("migrations applied");
+    let milliseconds = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    tracing::info!(milliseconds, "ready");
 }
 
 /// Serves requests on the listen address until a shutdown signal arrives.
