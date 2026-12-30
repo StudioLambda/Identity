@@ -38,7 +38,7 @@ the skill in the same change.
 
 ## Commands
 
-- `cargo run`
+- `cargo run -- serve`, with `IDENTITY_ISSUER` and `IDENTITY_MASTER_KEY` set
 - `cargo test --workspace`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo fmt --all`

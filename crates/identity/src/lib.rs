@@ -5,5 +5,7 @@
 //! `Error` together:
 //!
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
+//! - [`server`]: the HTTP server, its shared [`server::State`] and its routes.
 
 pub mod config;
+pub mod server;
