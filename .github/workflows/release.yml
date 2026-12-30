@@ -1,35 +1,74 @@
-# A tag such as v1.0.0 publishes everything: both images for both architectures, signed, and
-# a GitHub release with the console, checksums and the notes. A tag with a hyphen, such as
-# v1.0.0-rc.1, is a candidate: `latest` does not move. Before 1.0 there is no image tag of
-# the major version alone, because `0` would promise that updates break nothing.
+# Started by hand, on `main`. git-cliff picks the version from the commits since the last
+# release, every check of CI runs, and then this publishes both images for both architectures,
+# signed, and a GitHub release with the console, checksums and the changelog.
 #
-# Started by hand it is a dry run: it builds the same things, publishes none of them, and
-# leaves the files of the release as an artifact of the run.
+# Without `publish` it is a dry run: it does the same and publishes none of it.
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the images and the release. Otherwise it is a dry run.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  # A release must not stop halfway.
-  group: release-${{ github.ref }}
+  # Two releases at once would pick the same version.
+  group: release
 
 env:
-  IS_RELEASE: ${{ github.ref_type == 'tag' && github.event_name == 'push' }}
+  GIT_CLIFF: git-cliff@2.14.2
 
 jobs:
+  version:
+    name: Pick the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      next: ${{ steps.pick.outputs.next }}
+    steps:
+      - name: Only main is released
+        if: inputs.publish && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Start a release on main."
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          # The version comes from every commit since the last tag.
+          fetch-depth: 0
+      - id: pick
+        run: |
+          next=$(npx --yes "$GIT_CLIFF" --bumped-version)
+
+          if git rev-parse --quiet --verify "refs/tags/$next" >/dev/null; then
+            echo "::error::Nothing to release since $next."
+            exit 1
+          fi
+
+          echo "next=$next" | tee -a "$GITHUB_OUTPUT"
+
+  ci:
+    name: CI
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  conformance:
+    name: Conformance
+    needs: version
+    uses: ./.github/workflows/conformance.yml
+
   check:
-    name: Check
+    name: Image
+    needs: version
     uses: ./.github/workflows/image.yml
 
   images:
-    name: Image ${{ matrix.suffix || 'without the console' }}
-    needs: check
+    name: Publish the image ${{ matrix.suffix || 'without the console' }}
+    needs: [version, ci, conformance, check]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -46,55 +85,58 @@ jobs:
           - target: console
             suffix: -console
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        if: env.IS_RELEASE == 'true'
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: sigstore/cosign-installer@v3
+      - uses: docker/login-action@v3
+        if: inputs.publish
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        uses: docker/metadata-action@v5
         with:
           images: ghcr.io/studiolambda/identity
           flavor: suffix=${{ matrix.suffix }},onlatest=true
+          # There is no image tag `0`, because it would promise that updates break nothing.
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
-            type=raw,value=dry-run,enable=${{ env.IS_RELEASE != 'true' }}
+            type=semver,pattern={{version}},value=${{ needs.version.outputs.next }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.version.outputs.next }}
+            type=semver,pattern={{major}},value=${{ needs.version.outputs.next }},enable=${{ !startsWith(needs.version.outputs.next, 'v0.') }}
       - id: build
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@v6
         with:
           context: .
           target: ${{ matrix.target }}
           platforms: linux/amd64,linux/arm64
-          push: ${{ env.IS_RELEASE == 'true' }}
+          push: ${{ inputs.publish }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max
           sbom: true
           cache-from: type=gha${{ matrix.target && format(',scope={0}', matrix.target) }}
       - name: Sign the image
-        if: env.IS_RELEASE == 'true'
-        run: cosign sign --yes "ghcr.io/studiolambda/identity@${{ steps.build.outputs.digest }}"
+        if: inputs.publish
+        env:
+          IMAGE: ghcr.io/studiolambda/identity@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE"
 
   release:
-    name: Files and notes
+    name: Files and changelog
     # After the images, so that a release never names one that failed.
-    needs: images
+    needs: [version, images]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
+    env:
+      NEXT: ${{ needs.version.outputs.next }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@v4
         with:
-          # The notes need every commit since the last tag.
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@v4
         with:
           node-version-file: ui/.nvmrc
           cache: npm
@@ -109,23 +151,19 @@ jobs:
             --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" \
             --directory ui/console/dist/client .
           (cd release && sha256sum console.tar.gz >checksums.txt)
-          # A release tag is a tag to git-cliff. A candidate and a dry run are not.
-          commits=--unreleased
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && commits=--current
-          npx --yes git-cliff@2.14.2 "$commits" --output notes.md
+          npx --yes "$GIT_CLIFF" --tag "$NEXT" --unreleased --output notes.md
           cat notes.md
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@v4
         with:
           name: release
           path: |
             release
             notes.md
+      # This also makes the tag, last, so that a release that failed leaves none.
       - name: Create the GitHub release
-        if: env.IS_RELEASE == 'true'
+        if: inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          candidate=()
-          case "$GITHUB_REF_NAME" in *-*) candidate=(--prerelease) ;; esac
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
-            --notes-file notes.md "${candidate[@]}" release/*
+          gh release create "$NEXT" --target "$GITHUB_SHA" --title "$NEXT" \
+            --notes-file notes.md release/*

@@ -8,10 +8,14 @@ body = """
 - {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | upper_first }}\
 {% endfor %}
 {% endfor %}
+{% if previous.version %}\
+**Full changelog**: https://github.com/StudioLambda/Identity/compare/{{ previous.version }}...{{ version }}
+{% else %}\
+**Full changelog**: https://github.com/StudioLambda/Identity/commits/{{ version }}
+{% endif %}\
 """
 
 [git]
-# A candidate such as v1.0.0-rc.1 is no release, so the notes of the release cover it.
 tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
 filter_commits = true
 commit_parsers = [
@@ -20,5 +24,11 @@ commit_parsers = [
   { message = "^feat", group = "<!-- 1 -->Features" },
   { message = "^fix", group = "<!-- 2 -->Bug fixes" },
   { message = "^perf", group = "<!-- 3 -->Performance" },
-  { message = "^revert", group = "<!-- 4 -->Reverts" },
+  { message = "^refactor", group = "<!-- 4 -->Refactors" },
+  { message = "^revert", group = "<!-- 5 -->Reverts" },
 ]
+
+[bump]
+initial_tag = "v0.1.0"
+# Before 1.0 a breaking change raises the minor version. Going to 1.0 is a decision.
+breaking_always_bump_major = false

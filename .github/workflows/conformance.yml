@@ -10,12 +10,15 @@ on:
       - .github/workflows/conformance.yml
   pull_request:
     paths: *paths
+  # A release runs the same checks first.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: conformance-${{ github.ref }}
+  # The event keeps a release and a push to `main` from cancelling each other.
+  group: conformance-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
