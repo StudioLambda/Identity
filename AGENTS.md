@@ -77,6 +77,9 @@ the root `Cargo.toml`.
   an argument to be allowed in, reads its body with `Body` and answers errors with `Problem`. One file in `api/`
   holds the routes of one resource.
 
+- `conformance/`: runs the OpenID conformance suite against the server. Its README has the result and the
+  reason for each accepted warning.
+
 Paths in the issues are relative to `crates/identity`, except `api/` and `ui/`, which sit at the root. A Rust
 client joins as `crates/identity-client` with the management API.
 
