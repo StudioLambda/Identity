@@ -226,6 +226,26 @@ struct AppliedRow {
     applied: Option<u32>,
 }
 
+/// Returns the current time in Unix seconds, the unit of every time in the schema.
+///
+/// A statement that writes must not call SQLite's `now()`, because every node would
+/// evaluate it on its own clock. The instance that writes reads the time here and passes
+/// it as a parameter.
+///
+/// # Examples
+///
+/// ```
+/// assert!(identity::store::now() > 1_700_000_000);
+/// ```
+pub fn now() -> i64 {
+    let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+
+    // A clock before 1970 reads as the epoch itself.
+    since_epoch.map_or(0, |elapsed| {
+        i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+    })
+}
+
 /// Provides the life cycle of the store and access to its client.
 impl Store {
     /// Starts the store node of this instance.

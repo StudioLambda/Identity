@@ -31,7 +31,11 @@ const CREATE: &str =
 type Case = (&'static str, fn(&mut common::cluster::Cluster));
 
 /// The tests, in the order they run.
-const CASES: [Case; 4] = [
+const CASES: [Case; 5] = [
+    (
+        "nodes_that_start_together_create_one_active_key_per_algorithm",
+        nodes_that_start_together_create_one_active_key_per_algorithm,
+    ),
     (
         "row_written_through_one_node_is_read_through_the_others",
         row_written_through_one_node_is_read_through_the_others,
@@ -189,4 +193,54 @@ fn node_started_on_an_empty_directory_copies_the_data(cluster: &mut common::clus
     cluster.node(3).start();
     cluster.node(3).wait_until_ready();
     wait_for_row(cluster.node(3), &id);
+}
+
+fn nodes_that_start_together_create_one_active_key_per_algorithm(
+    cluster: &mut common::cluster::Cluster,
+) {
+    let master_key = identity::config::MasterKey::new([7; 32]);
+
+    // Every node reads an empty table, makes its own pairs and races the others to insert.
+    std::thread::scope(|scope| {
+        for node in &cluster.nodes {
+            let master_key = &master_key;
+
+            scope.spawn(move || {
+                node.block_on(identity::key::ensure(node.store(), master_key))
+                    .unwrap();
+            });
+        }
+    });
+
+    let first = active_keys(cluster.node(1), &master_key);
+
+    assert_eq!(first.len(), 2);
+    assert_ne!(first[0].1, first[1].1);
+
+    for id in 2..=3 {
+        let node = cluster.node(id);
+
+        common::poll("the keys to replicate", REPLICATION_DEADLINE, || {
+            (active_keys(node, &master_key) == first).then_some(())
+        });
+    }
+}
+
+/// Returns the id and the algorithm of every key in the local copy of `node`, after
+/// checking that each one is active.
+fn active_keys(
+    node: &common::cluster::Node,
+    master_key: &identity::config::MasterKey,
+) -> Vec<(String, identity::key::Algorithm)> {
+    let keys = node
+        .block_on(identity::key::load(node.store(), master_key))
+        .unwrap();
+
+    keys.into_iter()
+        .map(|key| {
+            assert_eq!(key.state, identity::key::State::Active);
+
+            (key.id, key.algorithm)
+        })
+        .collect()
 }
