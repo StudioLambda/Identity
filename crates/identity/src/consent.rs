@@ -20,6 +20,8 @@ use hiqlite::macros::params;
 use hiqlite::macros::sql;
 
 use crate::authorize;
+use crate::event;
+use crate::limiter;
 use crate::oauth;
 use crate::page;
 use crate::server;
@@ -348,6 +350,7 @@ async fn show(
 /// client that the person said no.
 async fn submit(
     extract::State(state): extract::State<server::State>,
+    limiter::Address(address): limiter::Address,
     headers: http::HeaderMap,
     extract::Form(form): extract::Form<Form>,
 ) -> std::result::Result<axum::response::Response, page::Error> {
@@ -383,6 +386,14 @@ async fn submit(
         store::now(),
     )
     .await?;
+
+    let entry = event::Entry::new(event::Kind::ConsentGranted)
+        .actor(question.user.id.as_str())
+        .subject(client_id.as_str())
+        .address(address)
+        .detail("scopes", scopes);
+
+    event::record(state.store(), entry).await;
 
     // The answer to a form cannot be a redirect that ends at the client: see `page::forward`.
     page::forward(&form.return_to)

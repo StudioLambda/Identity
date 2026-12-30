@@ -12,6 +12,7 @@ use axum::http;
 use axum::http::header;
 use axum::routing;
 
+use crate::event;
 use crate::limiter;
 use crate::page;
 use crate::password;
@@ -143,7 +144,7 @@ async fn signed_in(
 /// session.
 async fn submit(
     extract::State(state): extract::State<server::State>,
-    caller: Option<axum::Extension<limiter::Caller>>,
+    limiter::Address(address): limiter::Address,
     headers: http::HeaderMap,
     extract::Form(form): extract::Form<Form>,
 ) -> Result<axum::response::Response, page::Error> {
@@ -153,7 +154,7 @@ async fn submit(
         return Ok(axum::response::IntoResponse::into_response(refusal));
     }
 
-    let Some(user) = attempt(&state, &form.email, &form.password).await? else {
+    let Some(user) = attempt(&state, &form.email, &form.password, &address).await? else {
         let return_to = page::local_destination(&form.return_to).unwrap_or_default();
         let page = LoginPage {
             error: Some(FAILED),
@@ -176,11 +177,18 @@ async fn submit(
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok());
-    let address = caller.map_or_default(|caller| caller.0.0.to_string());
+    let entry = event::Entry::new(event::Kind::LoginSucceeded)
+        .actor(user.id.as_str())
+        .subject(user.id.as_str())
+        .address(address.as_str());
     let login = session::Login::new(user.id, ["pwd"])
         .user_agent(user_agent.unwrap_or_default())
         .address(address);
     let started = session::start(state.store(), settings, &login, now).await?;
+    let entry = entry.detail("session_id", started.session.id.as_str());
+
+    event::record(state.store(), entry).await;
+
     // On the way back to a client the answer is a page that sends the browser on, not a
     // redirect: see `page::forward`.
     let mut response = match page::local_destination(&form.return_to) {
@@ -205,6 +213,7 @@ async fn attempt(
     state: &server::State,
     email: &str,
     password: &str,
+    address: &str,
 ) -> Result<Option<user::User>, page::Error> {
     // An address that is none belongs to no account, and there is nothing to count.
     let Ok(account) = user::normalize_email(email) else {
@@ -220,11 +229,7 @@ async fn attempt(
     };
 
     let Some(user) = authenticate(state, email, password).await? else {
-        let count = throttle::fail(state.store(), &account, store::now()).await?;
-
-        if count.failures == throttle::LOCK_AFTER {
-            tracing::warn!(account, "an account is locked after too many failed logins");
-        }
+        count_failure(state, &account, address).await?;
 
         return Ok(None);
     };
@@ -234,6 +239,35 @@ async fn attempt(
     }
 
     Ok(Some(user))
+}
+
+/// Counts a failed login of an account and records it. The event names the user, if the
+/// account has one, and not the address: it may be a password in the wrong field.
+pub(crate) async fn count_failure(
+    state: &server::State,
+    account: &str,
+    address: &str,
+) -> Result<(), page::Error> {
+    let store = state.store();
+    let count = throttle::fail(store, account, store::now()).await?;
+    let user = user::find_by_email(store, account).await?;
+    let about = |kind| {
+        let entry = event::Entry::new(kind).address(address);
+
+        match &user {
+            Some(user) => entry.subject(user.id.as_str()),
+            None => entry,
+        }
+    };
+
+    event::record(store, about(event::Kind::LoginFailed)).await;
+
+    if count.failures == throttle::LOCK_AFTER {
+        tracing::warn!(account, "an account is locked after too many failed logins");
+        event::record(store, about(event::Kind::AccountLocked)).await;
+    }
+
+    Ok(())
 }
 
 /// Returns the user an address and a password belong to, or `None`.

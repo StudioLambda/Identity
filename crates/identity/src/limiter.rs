@@ -239,6 +239,32 @@ pub fn client_address(
     client
 }
 
+/// The address of the client that sent a request, as text for a record of it. It is empty
+/// when no address is known.
+pub(crate) struct Address(pub(crate) String);
+
+/// Reads the [`Caller`] that [`limit`] put on the request.
+impl<S: Sync> extract::FromRequestParts<S> for Address {
+    type Rejection = std::convert::Infallible;
+
+    fn from_request_parts(
+        parts: &mut http::request::Parts,
+        _: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> {
+        std::future::ready(Ok(Self::of(parts)))
+    }
+}
+
+/// Provides reading the address without an extractor.
+impl Address {
+    /// Returns the address of a request.
+    pub(crate) fn of(parts: &http::request::Parts) -> Self {
+        let caller = parts.extensions.get::<Caller>();
+
+        Self(caller.map_or_default(|caller| caller.0.to_string()))
+    }
+}
+
 /// Reads one entry of `X-Forwarded-For`: an address, which some proxies write with a port.
 fn parse_address(entry: &str) -> Option<IpAddr> {
     let entry = entry.trim();

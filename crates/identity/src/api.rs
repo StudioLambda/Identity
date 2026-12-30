@@ -20,6 +20,8 @@ use axum::response::IntoResponse;
 use axum::routing;
 
 use crate::client;
+use crate::event;
+use crate::limiter;
 use crate::oauth;
 use crate::server;
 use crate::store;
@@ -31,6 +33,7 @@ pub(crate) use problem::Problem;
 
 pub(crate) mod account;
 mod clients;
+mod events;
 mod groups;
 mod keys;
 pub(crate) mod problem;
@@ -61,6 +64,7 @@ pub fn routes() -> axum::Router<server::State> {
         .route("/openapi.json", routing::get(contract))
         .merge(account::routes())
         .merge(clients::routes())
+        .merge(events::routes())
         .merge(groups::routes())
         .merge(keys::routes())
         .merge(users::routes());
@@ -120,7 +124,23 @@ async fn person_of(
 /// A token lives for minutes, and this scope can do everything, so what gave it out is
 /// looked at again: a user must still be signed in and an administrator, and a client
 /// must still exist and have the scope.
-pub(crate) struct Administrator;
+pub(crate) struct Administrator {
+    /// The id of the user or the client.
+    id: String,
+
+    /// The address of the request.
+    address: String,
+}
+
+/// Provides what the audit log needs from the caller.
+impl Administrator {
+    /// Starts an event that this caller caused.
+    pub(crate) fn event(&self, kind: event::Kind) -> event::Entry {
+        event::Entry::new(kind)
+            .actor(self.id.as_str())
+            .address(self.address.as_str())
+    }
+}
 
 /// Reads the proof from the `Authorization` header.
 impl extract::FromRequestParts<server::State> for Administrator {
@@ -150,7 +170,10 @@ impl extract::FromRequestParts<server::State> for Administrator {
             return Err(Problem::insufficient_scope(oauth::MANAGE_SCOPE));
         }
 
-        Ok(Self)
+        Ok(Self {
+            id: access.sub,
+            address: limiter::Address::of(parts).0,
+        })
     }
 }
 
@@ -163,6 +186,20 @@ pub(crate) struct Person {
 
     /// The session the token was issued in.
     pub(crate) session_id: String,
+
+    /// The address of the request.
+    address: String,
+}
+
+/// Provides what the audit log needs from the caller.
+impl Person {
+    /// Starts an event about the account that its user caused.
+    pub(crate) fn event(&self, kind: event::Kind) -> event::Entry {
+        event::Entry::new(kind)
+            .actor(self.user.id.as_str())
+            .subject(self.user.id.as_str())
+            .address(self.address.as_str())
+    }
 }
 
 /// Reads the user from the `Authorization` header.
@@ -182,7 +219,11 @@ impl extract::FromRequestParts<server::State> for Person {
 
         let user = person_of(state, &access, &session_id).await?;
 
-        Ok(Self { user, session_id })
+        Ok(Self {
+            user,
+            session_id,
+            address: limiter::Address::of(parts).0,
+        })
     }
 }
 
@@ -307,6 +348,17 @@ impl<T> List<T> {
 #[derive(Clone, Copy)]
 pub(crate) struct Time(pub(crate) i64);
 
+/// Provides reading a time.
+impl Time {
+    /// Returns the Unix seconds of an RFC 3339 time, or `None` when `text` is none.
+    pub(crate) fn parse(text: &str) -> Option<i64> {
+        let rfc3339 = &time::format_description::well_known::Rfc3339;
+        let read = time::OffsetDateTime::parse(text, rfc3339);
+
+        read.ok().map(time::OffsetDateTime::unix_timestamp)
+    }
+}
+
 /// Writes the time as text, such as `2026-12-30T10:00:00Z`.
 impl serde::Serialize for Time {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -317,6 +369,13 @@ impl serde::Serialize for Time {
 
         serializer.serialize_str(&text)
     }
+}
+
+/// Returns the names of the fields a change has, for the audit log.
+pub(crate) fn fields(candidates: &[(&str, bool)]) -> Vec<String> {
+    let present = candidates.iter().filter(|(_, is_present)| *is_present);
+
+    present.map(|(name, _)| (*name).to_owned()).collect()
 }
 
 /// Reads a field that may be left out and may not be `null`, for `PATCH`: a field that is

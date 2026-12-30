@@ -1383,7 +1383,7 @@
           "Events"
         ],
         "summary": "List the events",
-        "description": "The newest first.",
+        "description": "The newest first. An event is removed after `IDENTITY_EVENT_RETENTION`, which is 90\ndays unless the deployment says otherwise.\n",
         "security": [
           {
             "identity": [
@@ -3244,7 +3244,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "What happened. New kinds are added over time, so expect ones you do not know.\n\n- Logins: `login_succeeded`, `login_failed`, `account_locked`, `logged_out`\n- Tokens: `tokens_granted`, `refresh_reused`, `consent_granted`\n- Users: `user_created`, `user_updated`, `user_deleted`, `link_issued`, `password_set`,\n  `session_revoked`, `factor_added`, `factor_removed`\n- Groups: `group_created`, `group_updated`, `group_deleted`, `member_added`, `member_removed`\n- Clients: `client_created`, `client_updated`, `client_deleted`, `client_secret_rotated`\n- Keys: `key_prepared`, `key_promoted`, `key_dropped`\n"
+            "description": "What happened. New kinds are added over time, so expect ones you do not know.\n\n- Logins: `login_succeeded`, `login_failed`, `account_locked`, `logged_out`\n- Tokens: `tokens_granted` for a login or a client that acts for itself, not for a\n  refresh, `refresh_reused`, `consent_granted`\n- Users: `user_created`, `user_updated`, `user_deleted`, `link_issued`, `password_set`,\n  `session_revoked`, `factor_added`, `factor_removed`\n- Groups: `group_created`, `group_updated`, `group_deleted`, `member_added`, `member_removed`\n- Clients: `client_created`, `client_updated`, `client_deleted`, `client_secret_rotated`\n- Keys: `key_prepared`, `key_promoted`, `key_dropped`\n"
           },
           "actor": {
             "type": [

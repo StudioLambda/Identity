@@ -34,6 +34,7 @@ use rsa::pkcs1::EncodeRsaPrivateKey;
 use rsa::traits::PublicKeyParts;
 
 use crate::config;
+use crate::event;
 use crate::secret;
 use crate::store;
 
@@ -1011,6 +1012,25 @@ pub enum Step {
     Dropped(Change),
 }
 
+/// Provides what the audit log says about a step.
+impl Step {
+    /// Returns the kind of the event.
+    pub(crate) fn event_kind(&self) -> event::Kind {
+        match self {
+            Self::Prepared(_) => event::Kind::KeyPrepared,
+            Self::Promoted(_) => event::Kind::KeyPromoted,
+            Self::Dropped(_) => event::Kind::KeyDropped,
+        }
+    }
+
+    /// Returns the key the step was about.
+    pub(crate) fn change(&self) -> &Change {
+        match self {
+            Self::Prepared(change) | Self::Promoted(change) | Self::Dropped(change) => change,
+        }
+    }
+}
+
 /// The key a rotation [`Step`] acted on.
 ///
 /// # Examples
@@ -1214,8 +1234,21 @@ pub async fn keep_rotating(store: &store::Store, settings: &config::Settings) {
             continue;
         }
 
-        if let Err(error) = rotate(store, settings, store::now()).await {
-            tracing::warn!(error = %error, cause = ?std::error::Error::source(&error), "rotating the signing keys failed, trying again later");
+        let steps = match rotate(store, settings, store::now()).await {
+            Ok(steps) => steps,
+            Err(error) => {
+                tracing::warn!(error = %error, cause = ?std::error::Error::source(&error), "rotating the signing keys failed, trying again later");
+
+                continue;
+            }
+        };
+
+        for step in &steps {
+            let entry = event::Entry::new(step.event_kind())
+                .subject(step.change().id.as_str())
+                .detail("algorithm", step.change().algorithm.as_str());
+
+            event::record(store, entry).await;
         }
     }
 }

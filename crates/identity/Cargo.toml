@@ -33,7 +33,7 @@ url = { version = "2", default-features = false }
 uuid = { version = "1.30", default-features = false, features = ["v7", "std"] }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
 askama = { version = "0.16", default-features = false, features = ["derive", "std"] }
-time = { version = "0.3", default-features = false, features = ["formatting", "std"] }
+time = { version = "0.3", default-features = false, features = ["formatting", "parsing", "std"] }
 governor = { version = "0.10.4", default-features = false, features = ["std"] }
 totp-rs = { version = "6", default-features = false, features = ["otpauth", "zeroize"] }
 
@@ -56,6 +56,10 @@ harness = false
 
 [[test]]
 name = "management"
+harness = false
+
+[[test]]
+name = "event"
 harness = false
 
 [[test]]

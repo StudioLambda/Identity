@@ -12,6 +12,7 @@ use super::Problem;
 use super::Time;
 use super::account;
 use super::groups;
+use crate::event;
 use crate::link;
 use crate::server;
 use crate::session;
@@ -132,7 +133,7 @@ struct Create {
 
 /// Answers `POST /users`.
 async fn create(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
     Body(body): Body<Create>,
 ) -> Result<(http::StatusCode, axum::Json<View>), Problem> {
@@ -140,6 +141,12 @@ async fn create(
         .with_name(body.name)
         .email_verified(body.email_verified);
     let created = user::create(state.store(), &draft, store::now()).await?;
+
+    let entry = admin
+        .event(event::Kind::UserCreated)
+        .subject(created.id.as_str());
+
+    event::record(state.store(), entry).await;
 
     Ok((http::StatusCode::CREATED, axum::Json(created.into())))
 }
@@ -178,11 +185,17 @@ struct Update {
 
 /// Answers `PATCH /users/{id}`.
 async fn update(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(id): extract::Path<String>,
     Body(body): Body<Update>,
 ) -> Result<axum::Json<View>, Problem> {
+    let fields = super::fields(&[
+        ("email", body.email.is_some()),
+        ("name", body.name.is_some()),
+        ("email_verified", body.email_verified.is_some()),
+        ("disabled", body.disabled.is_some()),
+    ]);
     let changes = user::Changes {
         email: body.email,
         email_verified: body.email_verified,
@@ -192,18 +205,30 @@ async fn update(
     let updated = user::update(state.store(), &id, &changes, store::now()).await?;
     let user = updated.ok_or_else(Problem::not_found)?;
 
+    let entry = admin
+        .event(event::Kind::UserUpdated)
+        .subject(id)
+        .detail("fields", fields)
+        .detail("disabled", user.is_disabled());
+
+    event::record(state.store(), entry).await;
+
     Ok(axum::Json(user.into()))
 }
 
 /// Answers `DELETE /users/{id}`.
 async fn remove(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(id): extract::Path<String>,
 ) -> Result<http::StatusCode, Problem> {
     if !user::delete(state.store(), &id).await? {
         return Err(Problem::not_found());
     }
+
+    let entry = admin.event(event::Kind::UserDeleted).subject(id);
+
+    event::record(state.store(), entry).await;
 
     Ok(http::StatusCode::NO_CONTENT)
 }
@@ -238,12 +263,16 @@ async fn sessions(
 
 /// Answers `DELETE /users/{id}/sessions`.
 async fn end_sessions(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(id): extract::Path<String>,
 ) -> Result<http::StatusCode, Problem> {
     existing(&state, &id).await?;
     session::revoke_all(state.store(), &id).await?;
+
+    let entry = admin.event(event::Kind::SessionRevoked).subject(id);
+
+    event::record(state.store(), entry).await;
 
     Ok(http::StatusCode::NO_CONTENT)
 }
@@ -260,13 +289,20 @@ struct SessionPath {
 
 /// Answers `DELETE /users/{id}/sessions/{session_id}`.
 async fn end_session(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(path): extract::Path<SessionPath>,
 ) -> Result<http::StatusCode, Problem> {
     if !session::revoke_of(state.store(), &path.id, &path.session_id).await? {
         return Err(Problem::not_found());
     }
+
+    let entry = admin
+        .event(event::Kind::SessionRevoked)
+        .subject(path.id)
+        .detail("session_id", path.session_id);
+
+    event::record(state.store(), entry).await;
 
     Ok(http::StatusCode::NO_CONTENT)
 }
@@ -294,7 +330,7 @@ struct LinkView {
 
 /// Answers `POST /users/{id}/links`.
 async fn issue_link(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(id): extract::Path<String>,
     Body(body): Body<LinkCreate>,
@@ -311,6 +347,13 @@ async fn issue_link(
         purpose: purpose.as_str(),
         expires_at: Time(issued.expires_at),
     };
+
+    let entry = admin
+        .event(event::Kind::LinkIssued)
+        .subject(id)
+        .detail("purpose", purpose.as_str());
+
+    event::record(state.store(), entry).await;
 
     Ok((http::StatusCode::CREATED, axum::Json(view)))
 }
