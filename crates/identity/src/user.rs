@@ -11,6 +11,7 @@
 use hiqlite::macros::params;
 use hiqlite::macros::sql;
 
+use crate::oauth;
 use crate::store;
 
 /// The name of the built-in group whose members may manage Identity. A migration creates
@@ -600,6 +601,58 @@ pub async fn set_password_hash(
         .map_err(Error::Store)?;
 
     Ok(updated > 0)
+}
+
+/// Sets a new password and ends every session of the user but `kept_session`, together.
+pub(crate) async fn change_password(
+    store: &store::Store,
+    id: &str,
+    hash: &str,
+    kept_session: &str,
+    now: i64,
+) -> Result<()> {
+    let set_password = sql!("UPDATE users SET password_hash = ?2, updated_at = ?3 WHERE id = ?1");
+    let end_sessions = sql!("DELETE FROM sessions WHERE user_id = ?1 AND id != ?2");
+    let id = id.to_owned();
+    let batch = vec![
+        (set_password, params!(id.clone(), hash.to_owned(), now)),
+        (end_sessions, params!(id, kept_session.to_owned())),
+    ];
+
+    store
+        .client()
+        .txn(batch)
+        .await
+        .map_err(Error::Store)?
+        .into_iter()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map(|_| ())
+        .map_err(Error::Store)
+}
+
+/// Returns the scopes of `asked` that the user may hold: all of them, but
+/// [`oauth::MANAGE_SCOPE`] only as a member of [`ADMINS`].
+///
+/// A login that asks for more goes on with less, as OAuth allows: one client, such as the
+/// console, serves administrators and everyone else, and the token answer says what was
+/// granted. It is asked again for every token, so leaving the group takes effect at the
+/// next one.
+pub(crate) async fn allowed_scopes(
+    store: &store::Store,
+    user_id: &str,
+    asked: Vec<String>,
+) -> Result<Vec<String>> {
+    let wants_to_manage = asked.iter().any(|scope| scope == oauth::MANAGE_SCOPE);
+
+    if !wants_to_manage || is_member(store, ADMINS, user_id).await? {
+        return Ok(asked);
+    }
+
+    let allowed = asked
+        .into_iter()
+        .filter(|scope| scope != oauth::MANAGE_SCOPE);
+
+    Ok(allowed.collect())
 }
 
 /// Deletes a user and everything that belongs to it. Returns whether a user had this id.

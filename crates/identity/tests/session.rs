@@ -14,6 +14,7 @@ use hiqlite::macros::params;
 use identity::config;
 use identity::secret;
 use identity::session;
+use identity::store;
 use identity::user;
 
 mod common;
@@ -180,9 +181,7 @@ async fn use_is_recorded_at_most_once_a_minute(app: common::App) {
         NOW + 60
     );
 
-    let listed = session::list(&app.store, &started.session.user_id, NOW)
-        .await
-        .unwrap();
+    let listed = listed(&app, &started.session.user_id, NOW).await;
 
     assert_eq!(listed[0].last_seen_at, NOW + 60);
 }
@@ -233,19 +232,25 @@ async fn deleting_the_user_ends_its_sessions(app: common::App) {
     assert_eq!(find(&app, &started, NOW).await, None);
 }
 
+/// Returns the first sessions a list shows at `now`.
+async fn listed(app: &common::App, user_id: &str, now: i64) -> Vec<session::Session> {
+    let page = store::Page::first(10);
+
+    session::list(&app.store, &settings(), user_id, &page, now)
+        .await
+        .unwrap()
+}
+
 async fn list_shows_the_live_sessions_newest_first(app: common::App) {
     let first = start(&app).await;
     let user_id = first.session.user_id.clone();
     let login = session::Login::new(user_id.clone(), ["pwd", "otp", "mfa"]);
-    let second = session::start(&app.store, &settings(), &login, NOW + DAY)
+    let second = session::start(&app.store, &settings(), &login, NOW + 10)
         .await
         .unwrap();
-    let both = session::list(&app.store, &user_id, NOW + DAY)
-        .await
-        .unwrap();
-    let later = session::list(&app.store, &user_id, NOW + 14 * DAY)
-        .await
-        .unwrap();
+    let both = listed(&app, &user_id, NOW + 10).await;
+    // By then the first one was not used for a day.
+    let later = listed(&app, &user_id, NOW + DAY + 5).await;
 
     assert_eq!(both, [second.session.clone(), first.session]);
     assert_eq!(both[0].amr, ["pwd", "otp", "mfa"]);

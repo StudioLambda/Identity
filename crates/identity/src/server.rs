@@ -22,6 +22,7 @@ use crate::bootstrap;
 use crate::cleanup;
 use crate::config;
 use crate::consent;
+use crate::cors;
 use crate::exchange;
 use crate::introspect;
 use crate::key;
@@ -302,6 +303,7 @@ impl State {
 pub fn router(state: State) -> axum::Router {
     let settings = state.settings.clone();
     let limited = axum::middleware::from_fn_with_state(state.clone(), limiter::limit);
+    let shared = axum::middleware::from_fn_with_state(state.clone(), cors::share);
 
     let routes = axum::Router::new()
         .route("/healthz", routing::get(healthz))
@@ -317,6 +319,7 @@ pub fn router(state: State) -> axum::Router {
         .merge(introspect::routes())
         .merge(logout::routes())
         .merge(api::routes())
+        .layer(shared)
         .layer(limited)
         .with_state(state);
 

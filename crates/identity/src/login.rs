@@ -241,7 +241,7 @@ async fn attempt(
 /// Whatever the outcome, one password hash is computed: against the hash of the user, or
 /// against a decoy when there is no such user or no password. A disabled user is refused
 /// after that work, not before it.
-async fn authenticate(
+pub(crate) async fn authenticate(
     state: &server::State,
     email: &str,
     password: &str,

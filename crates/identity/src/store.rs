@@ -33,6 +33,40 @@ use hiqlite::macros::sql;
 
 use crate::config;
 
+/// Which part of a list to read: up to `limit` rows, after the row whose key is `after`.
+///
+/// # Examples
+///
+/// ```
+/// use identity::store;
+///
+/// let first = store::Page::first(50);
+///
+/// assert_eq!(first.after, None);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    /// The key of the last row of the page before, or `None` to start at the beginning.
+    pub after: Option<String>,
+
+    /// The most rows to read.
+    pub limit: u32,
+}
+
+/// Provides the start of a list.
+impl Page {
+    /// Returns the first page.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert_eq!(identity::store::Page::first(50).limit, 50);
+    /// ```
+    pub fn first(limit: u32) -> Self {
+        Self { after: None, limit }
+    }
+}
+
 /// How often a node checks whether its local copy has caught up with the migrations.
 const LOCAL_SCHEMA_POLL: std::time::Duration = std::time::Duration::from_millis(5);
 

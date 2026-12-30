@@ -311,6 +311,153 @@ pub async fn tokens_of(app: &App, scene: &Scene) -> serde_json::Value {
     json(response).await
 }
 
+/// A caller of the management API: the server, and the access token it calls with.
+pub struct Api {
+    /// The routes of the server.
+    pub router: axum::Router,
+
+    /// The access token.
+    pub token: String,
+}
+
+impl Api {
+    /// Sends a request with the token, and with a JSON body unless it is `Null`.
+    pub async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: serde_json::Value,
+    ) -> http::Response<Body> {
+        let request = http::Request::builder()
+            .method(method)
+            .uri(format!("/api/v1{path}"))
+            .header("authorization", format!("Bearer {}", self.token))
+            .header("content-type", "application/json");
+        let body = match body {
+            serde_json::Value::Null => Body::empty(),
+            body => Body::from(body.to_string()),
+        };
+
+        send(&self.router, request.body(body).unwrap()).await
+    }
+
+    /// Reads a path that has to exist, and returns the JSON.
+    pub async fn get(&self, path: &str) -> serde_json::Value {
+        let response = self.send("GET", path, serde_json::Value::Null).await;
+
+        assert_eq!(response.status(), http::StatusCode::OK, "GET {path}");
+
+        json(response).await
+    }
+
+    /// Sends a request that has to fail, and returns the last part of the type of the
+    /// problem and the problem itself.
+    pub async fn problem(
+        &self,
+        method: &str,
+        path: &str,
+        body: serde_json::Value,
+    ) -> (String, serde_json::Value) {
+        problem_of(self.send(method, path, body).await).await
+    }
+}
+
+/// Reads a problem of the management API: the last part of its type, and all of it.
+pub async fn problem_of(response: http::Response<Body>) -> (String, serde_json::Value) {
+    let status = response.status().as_u16();
+
+    assert_eq!(
+        response.headers()["content-type"],
+        "application/problem+json"
+    );
+
+    let problem = json(response).await;
+    let kind = problem["type"].as_str().unwrap();
+    let name = kind.strip_prefix("urn:identity:problem:").unwrap();
+
+    assert_eq!(problem["status"], status);
+
+    (name.to_owned(), problem)
+}
+
+/// Registers a client that acts for itself, with every scope it may have, and returns it
+/// as a caller of the management API.
+pub async fn manager(app: &App) -> Api {
+    let draft = client::Draft::new("Provisioning", client::Kind::Confidential)
+        .scope(identity::oauth::MANAGE_SCOPE)
+        .scope(identity::oauth::ACCOUNT_SCOPE)
+        .grant(client::Grant::ClientCredentials);
+    let created = client::create(&app.store, &draft, store::now())
+        .await
+        .unwrap();
+    let router = app.router();
+    let secret = created.secret.unwrap();
+    let auth = ClientAuth::Basic(&created.client.id, secret.expose());
+    let fields = [("grant_type", "client_credentials")];
+    let response = post_form(&router, "/oauth/token", &auth, &fields).await;
+    let token = json(response).await["access_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    Api { router, token }
+}
+
+/// The scopes the management console asks for.
+pub const CONSOLE_SCOPE: &str = "openid profile email identity:account identity:manage";
+
+/// Brings a login of a new user, through a client like the console, to its code. The user
+/// is an administrator when `is_admin`.
+pub async fn console_scene(app: &App, is_admin: bool) -> Scene {
+    let draft = CONSOLE_SCOPE
+        .split(' ')
+        .fold(
+            client::Draft::new("Console", client::Kind::Confidential),
+            client::Draft::scope,
+        )
+        .redirect_uri(REDIRECT_URI)
+        .grant(client::Grant::AuthorizationCode)
+        .grant(client::Grant::RefreshToken)
+        .trusted(true);
+    let created = client::create(&app.store, &draft, store::now())
+        .await
+        .unwrap();
+    let (mut browser, person) = signed_in_browser(app).await;
+
+    if is_admin {
+        let id = &person.user.id;
+
+        user::add_member(&app.store, user::ADMINS, id, store::now())
+            .await
+            .unwrap();
+    }
+
+    let pkce = pkce();
+    let more = [("scope", CONSOLE_SCOPE)];
+    let code = code_for(&mut browser, &created.client.id, &pkce.challenge, &more).await;
+
+    Scene {
+        client: created.client,
+        secret: created.secret.unwrap().expose().to_owned(),
+        person,
+        browser,
+        pkce,
+        code,
+    }
+}
+
+/// Signs a new user in and returns them as a caller of the management API.
+pub async fn signed_in_api(app: &App, is_admin: bool) -> (Api, Scene) {
+    let scene = console_scene(app, is_admin).await;
+    let tokens = tokens_of(app, &scene).await;
+    let api = Api {
+        router: app.router(),
+        token: tokens["access_token"].as_str().unwrap().to_owned(),
+    };
+
+    (api, scene)
+}
+
 /// Returns the session of the browser of a scene.
 pub async fn session_in(app: &App, browser: &Browser) -> session::Session {
     let settings = settings("unused").build().unwrap();

@@ -437,7 +437,9 @@ impl Login {
     }
 
     /// Signs an access token and an ID token for this login, with the algorithm the
-    /// client is registered for. The ID token says about the user what the scopes
+    /// client is registered for. The scopes are held against the user once more, so a
+    /// person who is no administrator any more stops being one at the next refresh. The
+    /// ID token says about the user what the scopes
     /// release, as `UserInfo` does.
     async fn tokens(
         &self,
@@ -449,6 +451,10 @@ impl Login {
     ) -> Result<Tokens, Failure> {
         let settings = state.settings();
         let keys = state.keys().snapshot();
+        let granted = scope.split(' ').map(str::to_owned).collect();
+        let allowed = user::allowed_scopes(state.store(), &self.user.id, granted).await;
+        let scope = allowed.map_err(|error| Failure::fault(&error))?.join(" ");
+        let scope = scope.as_str();
         let subject = Subject {
             id: &self.user.id,
             session_id: Some(&self.session.id),

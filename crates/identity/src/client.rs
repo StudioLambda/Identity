@@ -25,9 +25,6 @@ use crate::store;
 /// The longest id and the longest name a client may have, in characters.
 pub const MAX_NAME_LENGTH: usize = 64;
 
-/// The most clients [`list`] returns at once.
-pub const MAX_PAGE: u32 = 200;
-
 /// Why a client could not be created, read or changed.
 ///
 /// # Examples
@@ -1028,8 +1025,8 @@ async fn find_fresh(store: &store::Store, id: &str) -> Result<Option<Client>> {
     Ok(read.map_err(Error::Store)?.into_iter().next())
 }
 
-/// Returns up to `limit` clients in the order of their ids, starting after the id
-/// `after`. The id of the last one is the cursor for the next page.
+/// Returns a page of the clients, in the order of their ids. The page goes on after the id
+/// in [`store::Page::after`].
 ///
 /// # Errors
 ///
@@ -1039,20 +1036,63 @@ async fn find_fresh(store: &store::Store, id: &str) -> Result<Option<Client>> {
 ///
 /// ```no_run
 /// # async fn run(store: &identity::store::Store) -> Result<(), identity::client::Error> {
-/// let first = identity::client::list(store, None, 50).await?;
-/// let cursor = first.last().map(|client| client.id.as_str());
-/// let second = identity::client::list(store, cursor, 50).await?;
+/// use identity::client;
+/// use identity::store;
+///
+/// let first = client::list(store, &store::Page::first(50)).await?;
+/// let after = first.last().map(|client| client.id.clone());
+/// let second = client::list(store, &store::Page { after, limit: 50 }).await?;
 /// # let _ = second;
 /// # Ok(())
 /// # }
 /// ```
-pub async fn list(store: &store::Store, after: Option<&str>, limit: u32) -> Result<Vec<Client>> {
+pub async fn list(store: &store::Store, page: &store::Page) -> Result<Vec<Client>> {
     let query = sql!("SELECT * FROM clients WHERE id > ?1 ORDER BY id LIMIT ?2");
-    let after = after.unwrap_or_default().to_owned();
-    let limit = i64::from(limit.min(MAX_PAGE));
-    let found = store.client().query_map(query, params!(after, limit)).await;
+    let after = page.after.clone().unwrap_or_default();
+    let parameters = params!(after, i64::from(page.limit));
+    let found = store.client().query_map(query, parameters).await;
 
     found.map_err(Error::Store)
+}
+
+/// The redirect addresses of a client, one on each line.
+struct RedirectRow {
+    /// The addresses.
+    redirect_uris: String,
+}
+
+/// Reads the addresses from a row with the column `redirect_uris`.
+impl From<&mut hiqlite::Row<'_>> for RedirectRow {
+    fn from(row: &mut hiqlite::Row<'_>) -> Self {
+        Self {
+            redirect_uris: row.get("redirect_uris"),
+        }
+    }
+}
+
+/// Tells whether a registered client gets its answers on `origin`, as a browser writes it
+/// in the `Origin` header.
+pub(crate) async fn has_origin(store: &store::Store, origin: &str) -> Result<bool> {
+    // A page without an origin of its own says `null`. No client is there.
+    if origin.is_empty() || origin == "null" {
+        return Ok(false);
+    }
+
+    // The query only narrows down the rows: `https://a.example` is also a part of
+    // `https://a.example.net/`.
+    let query = sql!("SELECT redirect_uris FROM clients WHERE instr(redirect_uris, ?1) > 0");
+    let rows: Vec<RedirectRow> = store
+        .client()
+        .query_map(query, params!(origin.to_owned()))
+        .await
+        .map_err(Error::Store)?;
+    let is_there = |uri: &str| {
+        url::Url::parse(uri).is_ok_and(|url| url.origin().ascii_serialization() == origin)
+    };
+
+    Ok(rows
+        .iter()
+        .any(|row| row.redirect_uris.split('\n').any(is_there)))
 }
 
 /// Changes a client and returns it as it is now, or `None` when there is no such client.
