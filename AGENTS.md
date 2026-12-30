@@ -69,7 +69,7 @@ the root `Cargo.toml`.
 - `ui/console`: the management console, a static site. Its pages are made of Design components alone, with no
   `className`, `style` or CSS of their own. What a component cannot do is a prop to add in Design.
 - Motion: the console moves with `<ViewTransition>`. The address changes at once in the navigation, and the page
-  before stays until the next one has its data. In the public pages, `motion` pops the box into place.
+  before stays until the next one has its data. In the public pages, a CSS animation pops the box into place.
 - A page of one person or thing in the console is a `ProfileLayout`: who it is on a card, and what belongs to it in a
   `Panel` each. What is done rarely, or cannot be undone, is in its `More` menu, behind a dialog.
 - People without a picture have their initials, from the `Avatar` of Design. Pictures are milestone M9.
