@@ -60,7 +60,11 @@ A Cargo workspace. Every crate lives in `crates/` and inherits its version, edit
 the root `Cargo.toml`.
 
 - `crates/identity`: the server, a library plus a thin binary.
-- `ui/login`: the login pages, written with Design components. `npm ci && npm run render` there writes
+- `ui`: an npm workspace on Node 26, with the toolchain of Design. Its TypeScript follows the `code-style`,
+  `react-components` and `testing` skills of the [Design repository](https://github.com/StudioLambda/Design).
+- `ui/console`: the management console, a static site. Its pages are made of Design components alone, with no
+  `className`, `style` or CSS of their own. What a component cannot do is a prop to add in Design.
+- `ui/login`: the login pages, written with Design components. `npm ci && npm run render` in `ui` writes
   them as static templates into `crates/identity/templates/` and one stylesheet into
   `crates/identity/assets/login.css`. Both are committed, so `cargo build` never needs Node, and CI fails
   when they differ from their source.
@@ -88,6 +92,8 @@ the skill in the same change.
 - `cargo test --workspace`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo fmt --all`
+- In `ui`: `npm run dev`, `format:check`, `lint`, `typecheck`, `test`, `build` and `render`. For `dev`, run Identity
+  with `IDENTITY_ISSUER=http://localhost:5173`, since Vite passes its routes on.
 - `cargo deny check` (install it with `cargo install cargo-deny --locked`)
 
 Before calling work done, run `cargo fmt --all --check`, clippy and the tests, all with no findings. CI runs the

@@ -15,6 +15,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Every test target links the whole server. With debug information they fill the disk.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   check:
@@ -41,25 +43,30 @@ jobs:
         with:
           command: check
 
-  login-pages:
-    name: Login pages match their source
+  ui:
+    name: Console and login pages
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
       run:
-        working-directory: ui/login
+        working-directory: ui
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: ui/.nvmrc
           cache: npm
-          cache-dependency-path: ui/login/package-lock.json
+          cache-dependency-path: ui/package-lock.json
       - run: npm ci
+      - run: npm run format:check
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
       - run: npm run render
       # The rendered files are committed so that `cargo build` never needs Node. A
       # difference here means a page or Design changed and the render was not committed.
-      - run: git diff --exit-code -- ../../crates/identity/templates ../../crates/identity/assets/login.css
+      - run: git diff --exit-code -- ../crates/identity/templates ../crates/identity/assets/login.css
 
   contract:
     name: The API contract is valid and built
