@@ -209,27 +209,22 @@ fn bearer(headers: &http::HeaderMap) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("Bearer") && !token.is_empty()).then_some(token)
 }
 
-/// Returns the user an access token is about, when the login behind it is still good:
-/// the session is alive, and the user exists and is not disabled.
-///
-/// A token of a client that acts for itself has no session, and is about no user.
-async fn person(
+/// Returns the user of a login, when the login is still good: the session is alive and
+/// belongs to the user, and the user exists and is not disabled.
+pub(crate) async fn person(
     state: &server::State,
-    claims: &token::AccessClaims,
+    session_id: &str,
+    user_id: &str,
     now: i64,
 ) -> Result<Option<user::User>> {
-    let Some(session_id) = claims.sid.as_deref() else {
-        return Ok(None);
-    };
-
     let alive = session::get(state.store(), state.settings(), session_id, now).await?;
 
     // A session of another user cannot come with a token we signed. This holds anyway.
-    if alive.is_none_or(|session| session.user_id != claims.sub) {
+    if alive.is_none_or(|session| session.user_id != user_id) {
         return Ok(None);
     }
 
-    let found = user::find(state.store(), &claims.sub).await?;
+    let found = user::find(state.store(), user_id).await?;
 
     Ok(found.filter(|user| !user.is_disabled()))
 }
@@ -265,7 +260,9 @@ async fn answer(
         return Err(Refusal::InsufficientScope);
     }
 
-    let found = person(state, &access, now).await;
+    // A token of a client that acts for itself has no session, and is about no user.
+    let session_id = access.sid.as_deref().ok_or(Refusal::InvalidToken)?;
+    let found = person(state, session_id, &access.sub, now).await;
     let user = found
         .map_err(|error| fault(&error))?
         .ok_or(Refusal::InvalidToken)?;
