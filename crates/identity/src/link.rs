@@ -465,7 +465,7 @@ pub fn routes() -> axum::Router<server::State> {
 /// Builds the page for a link that cannot be used. It says the same for a link that never
 /// existed, one that was used and one that expired.
 fn gone() -> axum::response::Response {
-    let message = "It was used already or it has expired. Ask for a new one.";
+    let message = "It was used or has expired. Ask for a new one.";
 
     page::notice(
         http::StatusCode::NOT_FOUND,
