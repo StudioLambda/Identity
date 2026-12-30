@@ -78,17 +78,50 @@ function SignedIn() {
   return h(Page, { title: 'You are signed in', lead: 'You are signed in as {{ email }}. You can close this page.' })
 }
 
-/** A request that was refused or failed, with a way back. */
-function Problem() {
+/** The form behind an invite or recovery link. */
+function SetPassword() {
+  return h(
+    Page,
+    { title: 'Set your password', lead: 'Choose a password for {{ email }}.' },
+    '{% if let Some(error) = error %}',
+    h(Alert, { status: 'error', role: 'alert' }, '{{ error }}'),
+    '{% endif %}',
+    h(
+      'form',
+      { method: 'post', action: '{{ action }}' },
+      h(
+        Stack,
+        { gap: 'medium' },
+        h('input', { type: 'hidden', name: 'csrf', value: '{{ csrf }}' }),
+        h(
+          Field,
+          { label: 'New password', name: 'password', hint: 'At least 15 characters. A few words work well.' },
+          h(Input, {
+            type: 'password',
+            name: 'password',
+            autoComplete: 'new-password',
+            required: true,
+            autoFocus: true,
+          }),
+        ),
+        h(Button, { type: 'submit', variant: 'solid' }, 'Set password'),
+      ),
+    ),
+  )
+}
+
+/** A few words and a way to the login page: a refusal, a failure, or a thing that is done. */
+function Notice() {
   return h(
     Page,
     { title: '{{ title }}', lead: '{{ message }}' },
-    h(Button, { href: '/login', variant: 'soft' }, 'Back to sign in'),
+    h(Button, { href: '/login', variant: 'soft' }, 'Go to sign in'),
   )
 }
 
 export const pages = {
   login: { title: 'Sign in', body: Login },
   'signed-in': { title: 'Signed in', body: SignedIn },
-  problem: { title: '{{ title }}', body: Problem },
+  'set-password': { title: 'Set your password', body: SetPassword },
+  notice: { title: '{{ title }}', body: Notice },
 }
