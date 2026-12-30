@@ -37,7 +37,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
 
     server::init_logs();
 
-    runtime.block_on(server::serve(server::State::new(settings)))?;
+    runtime.block_on(server::run(settings))?;
 
     Ok(())
 }

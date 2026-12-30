@@ -1,0 +1,9 @@
+-- Identity's schema starts here. Each later migration is a new file, numbered in order.
+--
+-- Rules every migration follows:
+-- - Forward only. A file that has shipped is never edited: the store compares its hash.
+-- - It must work while the previous release is still running, so a rolling update needs no
+--   downtime. Add first, and remove one release later.
+-- - Tables are STRICT, times are Unix seconds, and ids are UUID version 7 as text.
+--
+-- The foundation needs no table of its own, so this file only marks the start.

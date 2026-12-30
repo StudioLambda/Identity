@@ -14,7 +14,9 @@ const DEADLINE: Duration = Duration::from_secs(10);
 
 #[tokio::test]
 async fn healthz_answers_ok_through_the_router() {
-    let response = common::get(&common::router(), "/healthz").await;
+    let directory = common::TempDir::new();
+    let store = common::open_store(directory.path()).await;
+    let response = common::get(&common::router(&store), "/healthz").await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
     assert_eq!(common::text(response).await, "ok");
@@ -22,7 +24,9 @@ async fn healthz_answers_ok_through_the_router() {
 
 #[tokio::test]
 async fn unknown_route_answers_not_found() {
-    let response = common::get(&common::router(), "/nothing-here").await;
+    let directory = common::TempDir::new();
+    let store = common::open_store(directory.path()).await;
+    let response = common::get(&common::router(&store), "/nothing-here").await;
 
     assert_eq!(response.status(), http::StatusCode::NOT_FOUND);
 }
@@ -42,10 +46,7 @@ fn binary_stops_with_exit_code_zero_on_sigterm() {
             .starts_with("127.0.0.1:")
     );
 
-    let pid = process.0.id().to_string();
-    let killed = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
-
-    assert!(killed.success());
+    common::signal(&process, "TERM");
 
     let status = common::poll("the process to exit", DEADLINE, || {
         process.0.try_wait().unwrap()
