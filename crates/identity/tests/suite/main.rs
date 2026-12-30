@@ -1,0 +1,84 @@
+//! The tests that need a store, in one program: every test of every module runs at once.
+//!
+//! A new file is declared here and its `cases` are added to the list. `unit::layout` fails
+//! when a file is forgotten.
+
+#[path = "../common/mod.rs"]
+mod common;
+
+mod account;
+mod api;
+mod authorize;
+mod bootstrap;
+mod cleanup;
+mod client;
+mod cluster;
+mod consent;
+mod contract;
+mod event;
+mod exchange;
+mod grant;
+mod introspect;
+mod key;
+mod limiter;
+mod link;
+mod login;
+mod logout;
+mod management;
+mod oauth;
+mod refresh;
+mod rotation;
+mod rust_client;
+mod security;
+mod server;
+mod session;
+mod store;
+mod throttle;
+mod token;
+mod totp;
+mod user;
+mod userinfo;
+
+fn main() -> std::process::ExitCode {
+    // SAFETY: no other thread exists yet, so none can read the environment meanwhile.
+    //
+    // Hiqlite waits five seconds at every start of a cluster node, to catch a node of an old
+    // version during an upgrade. Its own tests turn that off with the same variable.
+    unsafe { std::env::set_var("HQL_DISABLE_COLD_RESTART_GUARD", "true") };
+
+    let cases = [
+        account::cases(),
+        api::cases(),
+        authorize::cases(),
+        bootstrap::cases(),
+        cleanup::cases(),
+        client::cases(),
+        consent::cases(),
+        contract::cases(),
+        event::cases(),
+        exchange::cases(),
+        grant::cases(),
+        introspect::cases(),
+        key::cases(),
+        limiter::cases(),
+        link::cases(),
+        login::cases(),
+        logout::cases(),
+        management::cases(),
+        oauth::cases(),
+        refresh::cases(),
+        rotation::cases(),
+        rust_client::cases(),
+        security::cases(),
+        server::cases(),
+        session::cases(),
+        store::cases(),
+        throttle::cases(),
+        token::cases(),
+        totp::cases(),
+        user::cases(),
+        userinfo::cases(),
+    ];
+
+    common::run(cases.into_iter().flatten().collect(), cluster::trials())
+}

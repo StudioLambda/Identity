@@ -653,13 +653,13 @@ pub fn unescape(text: &str) -> String {
         })
 }
 
-/// What a test in a harness target receives: the store its target shares, and routers over it.
+/// What a test of the suite receives: the store the tests share, and routers over it.
 ///
-/// Every test of a target runs at once against the same store, so a test creates rows
+/// Every test runs at once against the same store, so a test creates rows
 /// under names from [`unique`] and never counts or lists what it did not create.
 #[derive(Clone)]
 pub struct App {
-    /// The migrated single-node store of this test target.
+    /// The migrated single-node store of the suite.
     pub store: store::Store,
 
     /// The signing keys of that store, read once after the first ones were created.
@@ -698,22 +698,31 @@ impl App {
     }
 }
 
-/// A test of a harness target: its name and the function that runs it.
+/// A test of the suite: its name and the function that runs it.
 pub struct Case {
-    /// The name the test runner prints and filters by.
+    /// The name the test runner prints and filters by: the module and the function.
     pub name: &'static str,
 
     /// Starts the test. The returned future resolves when it passed, and panics when it failed.
     pub run: fn(App) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>>,
 }
 
-/// Runs the tests of one target against one shared store, and returns the exit code.
+/// How many tests of the suite run at once, unless `--test-threads` says otherwise.
+///
+/// Most of them wait for a disk, a clock or a cluster, so there are more than processors.
+const THREADS: usize = 64;
+
+/// Runs the tests against one shared store, with `others` beside them, and returns the
+/// exit code.
 ///
 /// The store is opened once in a temporary directory, every test runs in parallel on its
 /// own thread, and the store is closed and its directory removed after the last one, whether
-/// the tests passed or failed. Use it through [`harness!`].
-pub fn run(cases: Vec<Case>) -> std::process::ExitCode {
-    let arguments = libtest_mimic::Arguments::from_args();
+/// the tests passed or failed.
+pub fn run(cases: Vec<Case>, others: Vec<libtest_mimic::Trial>) -> std::process::ExitCode {
+    let mut arguments = libtest_mimic::Arguments::from_args();
+
+    arguments.test_threads.get_or_insert(THREADS);
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -737,7 +746,9 @@ pub fn run(cases: Vec<Case>) -> std::process::ExitCode {
         })
     });
 
-    let conclusion = libtest_mimic::run(&arguments, trials.collect());
+    // The slow ones come first, so that nothing is left waiting for them at the end.
+    let trials = others.into_iter().chain(trials).collect();
+    let conclusion = libtest_mimic::run(&arguments, trials);
 
     runtime.block_on(store.close()).unwrap();
     drop(directory);
@@ -745,21 +756,21 @@ pub fn run(cases: Vec<Case>) -> std::process::ExitCode {
     conclusion.exit_code()
 }
 
-/// Writes the `main` of a harness target from the names of its `async fn(App)` tests.
+/// Lists the `async fn(App)` tests of a module of the suite, as the function `cases` that
+/// `main.rs` collects.
 ///
 /// ```ignore
-/// mod common;
-///
-/// common::harness![healthz_answers_ok, unknown_route_answers_not_found];
+/// crate::harness![healthz_answers_ok, unknown_route_answers_not_found];
 /// ```
 #[macro_export]
 macro_rules! harness {
     ($($test:ident),* $(,)?) => {
-        fn main() -> std::process::ExitCode {
-            common::run(vec![$(common::Case {
-                name: stringify!($test),
+        /// The tests of this module.
+        pub fn cases() -> Vec<$crate::common::Case> {
+            vec![$($crate::common::Case {
+                name: concat!(module_path!(), "::", stringify!($test)),
                 run: |app| Box::pin($test(app)),
-            }),*])
+            }),*]
         }
     };
 }
@@ -775,8 +786,42 @@ pub async fn load_keys(store: &store::Store) -> key::Cache {
     keys
 }
 
+/// Returns a loopback port that no other test takes.
+///
+/// A port the system picks can be handed out again before the store binds it, to any
+/// connection of another test. So these come from below the range the system picks from, one
+/// after the other, and from a place that differs between processes.
+pub fn free_port() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    const FIRST: u32 = 10_000;
+    const AMOUNT: u32 = 22_000;
+
+    let start = std::process::id().wrapping_mul(1_009) % AMOUNT;
+
+    loop {
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port = u16::try_from(FIRST + (start + serial) % AMOUNT).unwrap();
+
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
+/// Gives a single node its two ports, in the file where it keeps them between starts.
+pub fn assign_ports(data_dir: &std::path::Path) {
+    let path = data_dir.join("store-ports");
+
+    if !path.exists() {
+        std::fs::write(path, format!("{} {}\n", free_port(), free_port())).unwrap();
+    }
+}
+
 /// Opens a migrated single-node store in `data_dir`.
 pub async fn open_store(data_dir: &std::path::Path) -> store::Store {
+    assign_ports(data_dir);
+
     let settings = settings(data_dir).build().unwrap();
     let store = store::Store::open(&settings).await.unwrap();
 
@@ -887,6 +932,8 @@ impl Process {
 
     /// Starts `identity serve` like [`Process::start`], with more variables set.
     pub fn start_with(data_dir: &std::path::Path, variables: &[(&str, &str)]) -> Self {
+        assign_ports(data_dir);
+
         let child = std::process::Command::new(env!("CARGO_BIN_EXE_identity"))
             .arg("serve")
             .env_clear()

@@ -31,6 +31,42 @@ pub struct Cluster {
     directory: super::TempDir,
 }
 
+/// Stops the nodes before their directory is removed.
+impl Drop for Cluster {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// A test on a cluster: its name and the function that runs it.
+pub type Case = (&'static str, fn(&mut Cluster));
+
+/// Makes the tests of one group, which share a cluster and take turns on it.
+///
+/// The cluster starts with the first test that runs and stops after the last one. The turns
+/// have no order, so each test leaves the cluster as any other test of the group needs it.
+pub fn group(cases: &[Case]) -> Vec<libtest_mimic::Trial> {
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(None));
+
+    cases
+        .iter()
+        .map(|&(name, run)| {
+            let shared = shared.clone();
+
+            libtest_mimic::Trial::test(name, move || {
+                // A test that panicked poisons the lock. The next one still gets the cluster.
+                let mut cluster = shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+                run(cluster.get_or_insert_with(Cluster::start));
+
+                Ok(())
+            })
+        })
+        .collect()
+}
+
 /// One node of the test cluster: its settings, and what runs while it is up.
 pub struct Node {
     /// The settings the node starts and restarts with.
@@ -198,9 +234,7 @@ fn member(id: u64) -> config::Node {
     config::Node::new(id, free_address(), free_address())
 }
 
-/// Asks the system for a loopback address whose port is free right now.
+/// Returns a loopback address whose port no other test takes.
 fn free_address() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-
-    listener.local_addr().unwrap().to_string()
+    format!("127.0.0.1:{}", super::free_port())
 }
