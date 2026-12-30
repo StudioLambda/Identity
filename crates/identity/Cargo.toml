@@ -41,11 +41,16 @@ totp-rs = { version = "6", default-features = false, features = ["otpauth", "zer
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hiqlite = { version = "0.17", default-features = false, features = ["sqlite", "ring", "macros"] }
 libtest-mimic = "0.8"
+studiolambda-identity-client = { path = "../identity-client" }
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 
 # Targets that share one store between their tests bring their own `main`, written with
 # `common::harness!`. Every other target uses the standard harness.
+[[test]]
+name = "rust_client"
+harness = false
+
 [[test]]
 name = "api"
 harness = false

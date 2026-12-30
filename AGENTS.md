@@ -8,7 +8,8 @@ the HTTP server, the container image, key storage and rotation, JWKS, discovery,
 groups, passwords, sessions, the login page, one-time links, the first administrator, clients, the
 authorization code flow with PKCE, refresh tokens, client credentials, consent, UserInfo, revocation,
 introspection, logout, the cleanup of expired rows, scheduled key rotation, and limits on failed logins and
-on requests per address. The management API comes next. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
+on requests per address. The management API covers users, groups, clients, keys, the audit log and a user's own
+account, and has a Rust client. A second factor and the console come next. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
 the GitHub milestones have the order of the work.
 
 ## Principles
@@ -48,6 +49,7 @@ say so to change one.
 | Email             | None in 1.0. The API returns one-time links               | No outbound dependency and no abuse surface                                   |
 | Migrations        | At start, through the Raft log, once for the cluster      | An embedded store has no database for a separate command to connect to        |
 | TLS               | Terminated by the proxy. Identity listens on plain HTTP   | Fewer dependencies and a smaller image                                        |
+| HTTP client       | reqwest with rustls and ring, in the Rust client only     | The most used, and ring is already built. aws-lc would be a second one        |
 | OpenAPI           | A hand-written file, written first                        | The contract leads, and no macro crate is added                               |
 
 Defaults with no specification behind them, free to change: access tokens of 5 minutes, codes of 60 seconds,
@@ -80,11 +82,14 @@ the root `Cargo.toml`.
 - `conformance/`: runs the OpenID conformance suite against the server. Its README has the result and the
   reason for each accepted warning.
 
-Paths in the issues are relative to `crates/identity`, except `api/` and `ui/`, which sit at the root. A Rust
-client joins as `crates/identity-client` with the management API.
+- `crates/identity-client`: the Rust client of the management API, one file for each resource. Its package is
+  `studiolambda-identity-client`, since `identity-client` is taken on crates.io, and its library is
+  `identity_client`. A new operation in the contract needs a method here: `tests/rust_client.rs` of the server
+  fails without one.
 
-A crate that others depend on, such as a Rust client, becomes its own crate here, and never pulls in the
-server's dependencies.
+Paths in the issues are relative to `crates/identity`, except `api/` and `ui/`, which sit at the root.
+
+A crate that others depend on becomes its own crate here, and never pulls in the server's dependencies.
 
 ## Skills
 

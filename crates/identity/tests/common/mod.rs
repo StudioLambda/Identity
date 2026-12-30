@@ -23,6 +23,7 @@ use identity::user;
 use tower::ServiceExt;
 
 pub mod cluster;
+pub mod contract;
 
 /// How often [`poll`] checks its condition.
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
