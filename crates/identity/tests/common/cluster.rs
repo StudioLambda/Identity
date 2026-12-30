@@ -10,6 +10,9 @@ use identity::config;
 use identity::server;
 use identity::store;
 
+/// The first administrator every node of the test cluster is told to create.
+pub const BOOTSTRAP_EMAIL: &str = "first-admin@example.com";
+
 /// The number of nodes in the test cluster.
 const SIZE: u64 = 3;
 
@@ -90,7 +93,11 @@ impl Node {
         }
 
         let cluster = cluster.with_drain(config::MIN_STORE_DRAIN);
-        let settings = super::settings(data_dir).cluster(cluster).build().unwrap();
+        let settings = super::settings(data_dir)
+            .cluster(cluster)
+            .bootstrap_email(BOOTSTRAP_EMAIL)
+            .build()
+            .unwrap();
 
         Self {
             settings,

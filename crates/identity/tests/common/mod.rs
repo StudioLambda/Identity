@@ -416,6 +416,11 @@ impl Drop for Process {
 impl Process {
     /// Starts `identity serve` on a port chosen by the system, with its output captured.
     pub fn start(data_dir: &std::path::Path) -> Self {
+        Self::start_with(data_dir, &[])
+    }
+
+    /// Starts `identity serve` like [`Process::start`], with more variables set.
+    pub fn start_with(data_dir: &std::path::Path, variables: &[(&str, &str)]) -> Self {
         let child = std::process::Command::new(env!("CARGO_BIN_EXE_identity"))
             .arg("serve")
             .env_clear()
@@ -423,6 +428,7 @@ impl Process {
             .env(config::MASTER_KEY, MASTER_KEY_HEX)
             .env(config::LISTEN, "127.0.0.1:0")
             .env(config::DATA_DIR, data_dir)
+            .envs(variables.iter().copied())
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
@@ -498,6 +504,50 @@ pub fn start_binary(data_dir: &std::path::Path) -> (Process, String) {
     std::thread::spawn(move || lines.for_each(drop));
 
     (process, address)
+}
+
+/// A binary that has started, and everything it logged until it was ready.
+pub struct Started {
+    /// The running process.
+    pub process: Process,
+
+    /// The address the process listens on.
+    pub address: String,
+
+    /// The log events from the start up to the one that says `ready`.
+    pub events: Vec<serde_json::Value>,
+}
+
+/// Starts the binary with more variables set, and reads its log until it is ready.
+pub fn start_binary_with(data_dir: &std::path::Path, variables: &[(&str, &str)]) -> Started {
+    use std::io::BufRead;
+
+    let mut process = Process::start_with(data_dir, variables);
+    let stdout = process.0.stdout.take().unwrap();
+    let mut lines = std::io::BufReader::new(stdout).lines();
+    let mut events = Vec::new();
+    let has = |events: &[serde_json::Value], message: &str| {
+        events.iter().any(|event| event["message"] == message)
+    };
+
+    // The two can come in either order: one is the socket, the other the store.
+    while !(has(&events, "listening") && has(&events, "ready")) {
+        let line = lines.next().expect("the process ended before it was ready");
+
+        events.push(serde_json::from_str(&line.unwrap()).unwrap());
+    }
+
+    let listening = events.iter().find(|event| event["message"] == "listening");
+    let address = listening.unwrap()["address"].as_str().unwrap().to_owned();
+
+    // Keep reading, so the process never blocks on a full pipe.
+    std::thread::spawn(move || lines.for_each(drop));
+
+    Started {
+        process,
+        address,
+        events,
+    }
 }
 
 /// Reads a whole response body as JSON.

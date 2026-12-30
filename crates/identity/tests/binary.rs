@@ -79,3 +79,40 @@ fn binary_with_a_missing_setting_names_it_and_fails() {
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr.contains(identity::config::ISSUER), "{stderr}");
 }
+
+#[test]
+fn binary_logs_the_link_of_the_first_administrator_once() {
+    let directory = common::TempDir::new();
+    let variables = [(identity::config::BOOTSTRAP_EMAIL, "Admin@Example.com")];
+    let message = "created the first administrator, who sets a password at this link";
+    let created = |events: &[serde_json::Value]| -> Vec<serde_json::Value> {
+        let made = events.iter().filter(|event| event["message"] == message);
+
+        made.cloned().collect()
+    };
+
+    let first = common::start_binary_with(directory.path(), &variables);
+    let logged = created(&first.events);
+
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0]["email"], "admin@example.com");
+
+    let link = logged[0]["link"].as_str().unwrap();
+    let path = link.strip_prefix("http://localhost:8080").unwrap();
+    let page = common::http_get(&first.address, path).unwrap();
+
+    assert!(path.starts_with("/link/"));
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body
+            .contains("Choose a password for admin@example.com.")
+    );
+
+    common::signal(&first.process, "KILL");
+    drop(first);
+
+    let second = common::start_binary_with(directory.path(), &variables);
+
+    assert_eq!(created(&second.events).len(), 0);
+    assert_eq!(common::http_get(&second.address, path).unwrap().status, 200);
+}

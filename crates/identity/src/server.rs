@@ -15,6 +15,7 @@ use axum::routing;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
+use crate::bootstrap;
 use crate::config;
 use crate::key;
 use crate::link;
@@ -49,6 +50,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///         server::Error::Signal(_) => "the signal handler could not be installed",
 ///         server::Error::Store(_) => "the store could not be opened or closed",
 ///         server::Error::Key(_) => "the first signing keys could not be created",
+///         server::Error::Bootstrap(_) => "the first administrator could not be created",
 ///     }
 /// }
 /// # let _ = describe;
@@ -74,6 +76,10 @@ pub enum Error {
     /// The first signing keys could not be created.
     #[error(transparent)]
     Key(#[from] key::Error),
+
+    /// The first administrator could not be created.
+    #[error(transparent)]
+    Bootstrap(#[from] bootstrap::Error),
 }
 
 /// A listen address that could not be bound, and the reason the system gave.
@@ -343,7 +349,8 @@ pub async fn run(settings: config::Settings) -> Result<()> {
 }
 
 /// Brings the store to what this binary needs, trying again until it succeeds: the
-/// migrations, then the first signing keys. After that it keeps the key cache fresh, so it
+/// migrations, the first signing keys, then the first administrator when the settings name
+/// one. After that it keeps the key cache fresh, so it
 /// only ends when [`run`] aborts it.
 ///
 /// A failure here is usually a leader change in the middle, which the next try survives.
@@ -368,8 +375,8 @@ async fn prepare(state: State, started: std::time::Instant) {
     refresh.await;
 }
 
-/// Applies the migrations, creates the first signing keys where none exist, and loads the
-/// keys into memory.
+/// Applies the migrations, creates the first signing keys where none exist, loads the
+/// keys into memory, and creates the first administrator where there is none.
 async fn prepare_once(state: &State) -> Result<()> {
     state.store.migrate().await?;
     key::ensure(&state.store, &state.settings.master_key).await?;
@@ -377,6 +384,7 @@ async fn prepare_once(state: &State) -> Result<()> {
         .keys
         .refresh(&state.store, &state.settings.master_key)
         .await?;
+    bootstrap::run(&state.store, &state.settings, store::now()).await?;
 
     Ok(())
 }
