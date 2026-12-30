@@ -1,0 +1,41 @@
+# Checked by `cargo deny check`, locally and in CI.
+
+[graph]
+# The targets the container is built for, plus the one contributors develop on.
+targets = [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+]
+
+[advisories]
+# An advisory with no fix that does not reach Identity is listed here, with the reason.
+ignore = []
+
+[licenses]
+# Permissive licenses only: Identity is Apache-2.0 and ships as one static binary.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+unused-allowed-license = "allow"
+
+[bans]
+# Two versions of one crate grow the binary, so they are reported. They cannot fail the build:
+# the store brings several of its own.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

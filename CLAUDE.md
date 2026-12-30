@@ -42,5 +42,7 @@ the skill in the same change.
 - `cargo test --workspace`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo fmt --all`
+- `cargo deny check` (install it with `cargo install cargo-deny --locked`)
 
-Before calling work done, run `cargo fmt --all --check`, clippy and the tests, all with no findings.
+Before calling work done, run `cargo fmt --all --check`, clippy and the tests, all with no findings. CI runs the
+same three and `cargo deny check`, with the toolchain that `rust-toolchain.toml` pins.
