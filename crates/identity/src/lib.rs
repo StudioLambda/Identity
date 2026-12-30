@@ -21,6 +21,7 @@
 //! - [`link`]: one-time links that let a user set a password.
 //! - [`login`]: signing in with an email address and a password.
 //! - [`logout`]: signing out, started by a client.
+//! - [`metric`]: the counts of an instance, as Prometheus text.
 //! - [`oauth`]: the protocol routes: JWKS and the discovery documents.
 //! - [`page`]: what the HTML pages share: their policy, CSRF protection and stylesheet.
 //! - [`password`]: the password policy, and Argon2id hashing behind a limit.
@@ -51,6 +52,7 @@ pub mod limiter;
 pub mod link;
 pub mod login;
 pub mod logout;
+pub mod metric;
 pub mod oauth;
 pub mod page;
 pub mod password;

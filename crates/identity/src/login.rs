@@ -14,6 +14,7 @@ use axum::routing;
 
 use crate::event;
 use crate::limiter;
+use crate::metric;
 use crate::page;
 use crate::password;
 use crate::server;
@@ -189,6 +190,8 @@ async fn submit(
 
     event::record(state.store(), entry).await;
 
+    state.metrics().count_login(metric::Login::Succeeded);
+
     // On the way back to a client the answer is a page that sends the browser on, not a
     // redirect: see `page::forward`.
     let mut response = match page::local_destination(&form.return_to) {
@@ -217,6 +220,8 @@ async fn attempt(
 ) -> Result<Option<user::User>, page::Error> {
     // An address that is none belongs to no account, and there is nothing to count.
     let Ok(account) = user::normalize_email(email) else {
+        state.metrics().count_login(metric::Login::Failed);
+
         return authenticate(state, email, password).await;
     };
 
@@ -224,11 +229,13 @@ async fn attempt(
 
     let throttle::Gate::Open(before) = gate else {
         state.passwords().verify(password, None).await?;
+        state.metrics().count_login(metric::Login::Locked);
 
         return Ok(None);
     };
 
     let Some(user) = authenticate(state, email, password).await? else {
+        state.metrics().count_login(metric::Login::Failed);
         count_failure(state, &account, address).await?;
 
         return Ok(None);

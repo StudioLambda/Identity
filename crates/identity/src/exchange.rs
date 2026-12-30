@@ -268,11 +268,17 @@ async fn respond(
         address,
     };
 
-    match grant {
+    let issued = match grant {
         client::Grant::AuthorizationCode => authorization_code(state, &sender, parameters).await,
         client::Grant::RefreshToken => refresh_token(state, &sender, parameters).await,
         client::Grant::ClientCredentials => client_credentials(state, &sender, parameters).await,
-    }
+    };
+
+    let tokens = issued?;
+
+    state.metrics().count_tokens(grant);
+
+    Ok(tokens)
 }
 
 /// Trades the code of a login for tokens.

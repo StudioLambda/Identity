@@ -30,6 +30,7 @@ use crate::limiter;
 use crate::link;
 use crate::login;
 use crate::logout;
+use crate::metric;
 use crate::oauth;
 use crate::page;
 use crate::password;
@@ -153,6 +154,9 @@ pub struct State {
 
     /// The requests of each client address, or `None` when they are not limited.
     limiter: Option<limiter::Limiter>,
+
+    /// What this instance counts, shared by every clone.
+    metrics: metric::Registry,
 }
 
 /// Provides construction of the state and access to its parts.
@@ -181,6 +185,7 @@ impl State {
             keys,
             passwords,
             limiter: per_minute.map(limiter::Limiter::new),
+            metrics: metric::Registry::new(),
         }
     }
 
@@ -285,6 +290,19 @@ impl State {
     pub fn limiter(&self) -> Option<&limiter::Limiter> {
         self.limiter.as_ref()
     }
+
+    /// Returns the counts of this instance.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(state: &identity::server::State) {
+    /// println!("{}", state.metrics().render());
+    /// # }
+    /// ```
+    pub fn metrics(&self) -> &metric::Registry {
+        &self.metrics
+    }
 }
 
 /// Builds every route of the server.
@@ -303,11 +321,13 @@ impl State {
 pub fn router(state: State) -> axum::Router {
     let settings = state.settings.clone();
     let limited = axum::middleware::from_fn_with_state(state.clone(), limiter::limit);
+    let measured = axum::middleware::from_fn_with_state(state.metrics.clone(), metric::measure);
     let shared = axum::middleware::from_fn_with_state(state.clone(), cors::share);
 
     let routes = axum::Router::new()
         .route("/healthz", routing::get(healthz))
         .route("/readyz", routing::get(readyz))
+        .merge(metric::routes())
         .merge(oauth::routes())
         .merge(page::routes())
         .merge(login::routes())
@@ -323,7 +343,7 @@ pub fn router(state: State) -> axum::Router {
         .layer(limited)
         .with_state(state);
 
-    middleware::apply(routes, &settings)
+    middleware::apply(routes, &settings).layer(measured)
 }
 
 /// Answers `GET /healthz`: the process is alive and its runtime answers.
