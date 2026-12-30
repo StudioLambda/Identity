@@ -9,3 +9,7 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+thiserror = "2"
+url = { version = "2", default-features = false }
