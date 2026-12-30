@@ -4,6 +4,7 @@
 //! tests reach the same public API. Each module is one idea and keeps its types and its
 //! `Error` together:
 //!
+//! - [`api`]: the management API and its contract.
 //! - [`authorize`]: the authorization endpoint, where a client sends a browser to sign in.
 //! - [`bootstrap`]: the first administrator, made at the first start.
 //! - [`cleanup`]: removing the rows that have expired.
@@ -30,6 +31,7 @@
 //! - [`user`]: the people who sign in, and their groups.
 //! - [`userinfo`]: what a scope tells a client about a user, and the `UserInfo` endpoint.
 
+pub mod api;
 pub mod authorize;
 pub mod bootstrap;
 pub mod cleanup;

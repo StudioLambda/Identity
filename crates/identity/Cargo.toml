@@ -45,6 +45,10 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 # Targets that share one store between their tests bring their own `main`, written with
 # `common::harness!`. Every other target uses the standard harness.
 [[test]]
+name = "api"
+harness = false
+
+[[test]]
 name = "server"
 harness = false
 
