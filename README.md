@@ -20,3 +20,7 @@ It needs a stable [Rust](https://rustup.rs) toolchain.
 ```sh
 cargo run
 ```
+
+## License
+
+[Apache 2.0](LICENSE)
