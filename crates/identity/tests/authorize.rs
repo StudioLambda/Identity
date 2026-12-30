@@ -108,7 +108,7 @@ async fn signed_in_user_goes_back_with_a_code(app: common::App) {
 
     assert_eq!(response.status(), http::StatusCode::FOUND);
     assert_eq!(response.headers()["cache-control"], "no-store");
-    assert_eq!(response.headers()["referrer-policy"], "no-referrer");
+    assert_eq!(response.headers()["referrer-policy"], "same-origin");
 
     let location = response.headers()["location"].to_str().unwrap();
     let answer = common::location_query(&response);

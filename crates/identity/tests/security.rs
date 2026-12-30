@@ -676,8 +676,9 @@ async fn no_page_can_be_framed(app: common::App) {
 
 async fn no_page_leaks_its_address(app: common::App) {
     // The address of a link page is a credential, and that of a login names the client.
+    // Our own origin may see it: a stricter policy makes browsers hide the origin of a form.
     for (name, page) in every_page(&app).await {
-        assert_eq!(page.headers()["referrer-policy"], "no-referrer", "{name}");
+        assert_eq!(page.headers()["referrer-policy"], "same-origin", "{name}");
     }
 }
 

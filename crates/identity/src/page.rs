@@ -29,7 +29,7 @@ use crate::user;
 
 /// The content security policy of every HTML page: our stylesheet, forms that post back
 /// to us, and nothing else. No script runs, inline or not, and no inline style applies.
-pub const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+pub const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /// The path of the stylesheet of the pages.
 pub const STYLESHEET_PATH: &str = "/assets/login.css";
