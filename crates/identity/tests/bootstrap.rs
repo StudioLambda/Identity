@@ -9,6 +9,7 @@
 
 use axum::http;
 use identity::bootstrap;
+use identity::client;
 use identity::config;
 use identity::link;
 use identity::store;
@@ -21,6 +22,7 @@ mod common;
 harness![
     first_start_creates_one_administrator_whose_link_sets_a_password,
     start_without_the_setting_creates_nobody,
+    start_with_a_client_secret_registers_the_first_client_once,
 ];
 
 /// The password the administrator sets.
@@ -111,4 +113,38 @@ async fn start_without_the_setting_creates_nobody(app: common::App) {
             .unwrap(),
         None
     );
+}
+
+async fn start_with_a_client_secret_registers_the_first_client_once(app: common::App) {
+    let now = store::now();
+    let register = async |settings: config::Builder| {
+        let settings = settings.build().unwrap();
+
+        bootstrap::register_client(&app.store, &settings, now)
+            .await
+            .unwrap()
+    };
+    let settings = || common::settings("unused");
+    let (first, second) = (
+        "the first secret of the first client",
+        "another secret that comes too late",
+    );
+
+    assert!(!register(settings()).await);
+
+    let started = tokio::join!(
+        register(settings().bootstrap_client_secret(first)),
+        register(settings().bootstrap_client_secret(first)),
+    );
+
+    assert!(started.0 ^ started.1);
+    assert!(!register(settings().bootstrap_client_secret(second)).await);
+
+    let found = client::find(&app.store, bootstrap::CLIENT_ID).await;
+    let found = found.unwrap().unwrap();
+
+    assert!(found.verify_secret(first));
+    assert!(!found.verify_secret(second));
+    assert_eq!(found.scopes, ["identity:manage"]);
+    assert_eq!(found.grants, [client::Grant::ClientCredentials]);
 }

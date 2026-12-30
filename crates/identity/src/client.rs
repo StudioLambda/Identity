@@ -459,6 +459,10 @@ pub struct Draft {
     /// Whether the client can keep a secret.
     kind: Kind,
 
+    /// The digest of a secret that is known before the registration, or `None` to have one
+    /// made.
+    secret: Option<secret::Digest>,
+
     /// What can change after the registration.
     settings: Settings,
 }
@@ -503,8 +507,29 @@ impl Draft {
             id: None,
             name: name.into(),
             kind,
+            secret: None,
             settings: Settings::default(),
         }
+    }
+
+    /// Sets the secret of a confidential client to one that is known already, by its
+    /// digest. Without it [`create`] makes one. A public client has none either way.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::client;
+    /// use identity::secret;
+    ///
+    /// let digest = secret::Digest::of("a secret from the vault of the deployment");
+    /// let draft = client::Draft::new("Billing job", client::Kind::Confidential).secret(digest);
+    /// # let _ = draft;
+    /// ```
+    #[must_use]
+    pub fn secret(mut self, digest: secret::Digest) -> Self {
+        self.secret = Some(digest);
+
+        self
     }
 
     /// Chooses the `client_id`, for an app that has to know it before it is registered.
@@ -693,7 +718,8 @@ pub struct Created {
     /// The client as it is stored.
     pub client: Client,
 
-    /// The secret of a confidential client, or `None` for a public one.
+    /// The secret made for a confidential client, or `None` for a public one and for one
+    /// whose secret came with the draft.
     pub secret: Option<secret::Token>,
 }
 
@@ -888,7 +914,8 @@ fn grant_text(grants: &[Grant]) -> String {
     names.join(" ")
 }
 
-/// Registers a client. A confidential one gets a secret, returned here and never again.
+/// Registers a client. A confidential one gets a secret, returned here and never again,
+/// unless the draft brings one.
 ///
 /// # Errors
 ///
@@ -928,12 +955,15 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Cre
         .clone()
         .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
 
-    let secret = match draft.kind {
-        Kind::Confidential => Some(secret::Token::generate()?),
-        Kind::Public => None,
+    let secret = match (draft.kind, draft.secret) {
+        (Kind::Confidential, None) => Some(secret::Token::generate()?),
+        _ => None,
     };
 
-    let digest = secret.as_ref().map(secret::Token::digest);
+    let digest = match draft.kind {
+        Kind::Confidential => secret.as_ref().map(secret::Token::digest).or(draft.secret),
+        Kind::Public => None,
+    };
 
     // The condition keeps the outcome a row count, as for the address of a user.
     let insert = sql!(

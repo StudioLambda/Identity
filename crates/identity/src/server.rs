@@ -422,7 +422,8 @@ async fn prepare(state: State, started: std::time::Instant) {
 }
 
 /// Applies the migrations, creates the first signing keys where none exist, loads the
-/// keys into memory, and creates the first administrator where there is none.
+/// keys into memory, and creates the first administrator and the first client where there
+/// are none.
 async fn prepare_once(state: &State) -> Result<()> {
     state.store.migrate().await?;
     key::ensure(&state.store, &state.settings.master_key).await?;
@@ -431,6 +432,7 @@ async fn prepare_once(state: &State) -> Result<()> {
         .refresh(&state.store, &state.settings.master_key)
         .await?;
     bootstrap::run(&state.store, &state.settings, store::now()).await?;
+    bootstrap::register_client(&state.store, &state.settings, store::now()).await?;
 
     Ok(())
 }
