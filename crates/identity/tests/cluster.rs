@@ -103,7 +103,7 @@ fn write(node: &common::cluster::Node) -> Option<String> {
     let written = node.block_on(async {
         let client = node.store().client();
         let insert = client.execute(
-            "INSERT INTO cluster_probe (id) VALUES ($1)",
+            "INSERT INTO cluster_probe (id) VALUES (?1)",
             params!(id.clone()),
         );
 
@@ -120,7 +120,7 @@ fn has(node: &common::cluster::Node, id: &str) -> bool {
 
         client
             .query_raw(
-                "SELECT id FROM cluster_probe WHERE id = $1",
+                "SELECT id FROM cluster_probe WHERE id = ?1",
                 params!(id.to_owned()),
             )
             .await
