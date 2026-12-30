@@ -11,6 +11,9 @@
 //!    `refresh_token` it is the refresh token of an earlier answer, which is used up and
 //!    replaced.
 //!
+//!    For `client_credentials` it is nothing but the secret: a machine gets an access
+//!    token for itself, with no person, no ID token and no refresh token.
+//!
 //! A refresh token lives as long as its session: until the absolute end of the session,
 //! and no longer than the idle limit of the session after its last use. A token that is
 //! presented twice ends every token of its login.
@@ -239,9 +242,7 @@ async fn respond(
     match grant {
         client::Grant::AuthorizationCode => authorization_code(state, &client, parameters).await,
         client::Grant::RefreshToken => refresh_token(state, &client, parameters).await,
-        client::Grant::ClientCredentials => Err(Failure::unsupported_grant_type(
-            "this grant type is not available yet",
-        )),
+        client::Grant::ClientCredentials => client_credentials(state, &client, parameters),
     }
 }
 
@@ -444,49 +445,124 @@ impl Login {
     ) -> Result<Tokens, Failure> {
         let settings = state.settings();
         let keys = state.keys().snapshot();
-        let lifetime = settings.access_token_ttl.as_secs();
-        let expires_at = now.saturating_add(i64::try_from(lifetime).unwrap_or(i64::MAX));
-
-        let access = token::AccessClaims {
-            iss: settings.issuer.clone(),
-            sub: self.user.id.clone(),
-            // No resource is named, so the token is for Identity itself: UserInfo and the API.
-            aud: settings.issuer.clone(),
-            client_id: client.id.clone(),
-            scope: scope.to_owned(),
-            iat: now,
-            exp: expires_at,
-            jti: uuid::Uuid::now_v7().to_string(),
-            sid: Some(self.session.id.clone()),
+        let subject = Subject {
+            id: &self.user.id,
+            session_id: Some(&self.session.id),
         };
-
-        let access_token = token::sign_access(&keys, client.signing_algorithm, &access)
-            .map_err(|error| Failure::fault(&error))?;
+        let mut tokens = access_token(state, client, &subject, scope, now)?;
+        let lifetime = i64::try_from(tokens.expires_in).unwrap_or(i64::MAX);
 
         let id = token::IdClaims {
             iss: settings.issuer.clone(),
             sub: self.user.id.clone(),
             aud: client.id.clone(),
             iat: now,
-            exp: expires_at,
+            exp: now.saturating_add(lifetime),
             auth_time: self.session.created_at,
             nonce,
             amr: self.session.amr.clone(),
             sid: Some(self.session.id.clone()),
-            at_hash: Some(token::access_token_hash(&access_token)),
+            at_hash: Some(token::access_token_hash(&tokens.access_token)),
             ..token::IdClaims::default()
         };
 
         let id_token = token::sign_id(&keys, client.signing_algorithm, &id)
             .map_err(|error| Failure::fault(&error))?;
 
-        Ok(Tokens {
-            access_token,
-            token_type: "Bearer",
-            expires_in: lifetime,
-            scope: scope.to_owned(),
-            id_token: Some(id_token),
-            refresh_token: None,
-        })
+        tokens.id_token = Some(id_token);
+
+        Ok(tokens)
     }
+}
+
+/// Whom an access token is about.
+struct Subject<'a> {
+    /// The `sub` claim: the id of a user, or of a client that acts for itself.
+    id: &'a str,
+
+    /// The session the token belongs to, when a person signed in.
+    session_id: Option<&'a str>,
+}
+
+/// Signs an access token (RFC 9068) with the algorithm the client is registered for, and
+/// returns the answer that carries it and nothing else.
+fn access_token(
+    state: &server::State,
+    client: &client::Client,
+    subject: &Subject<'_>,
+    scope: &str,
+    now: i64,
+) -> Result<Tokens, Failure> {
+    let settings = state.settings();
+    let lifetime = settings.access_token_ttl.as_secs();
+
+    let claims = token::AccessClaims {
+        iss: settings.issuer.clone(),
+        sub: subject.id.to_owned(),
+        // No resource is named, so the token is for Identity itself: UserInfo and the API.
+        aud: settings.issuer.clone(),
+        client_id: client.id.clone(),
+        scope: scope.to_owned(),
+        iat: now,
+        exp: now.saturating_add(i64::try_from(lifetime).unwrap_or(i64::MAX)),
+        jti: uuid::Uuid::now_v7().to_string(),
+        sid: subject.session_id.map(str::to_owned),
+    };
+
+    let keys = state.keys().snapshot();
+    let signed = token::sign_access(&keys, client.signing_algorithm, &claims);
+
+    Ok(Tokens {
+        access_token: signed.map_err(|error| Failure::fault(&error))?,
+        token_type: "Bearer",
+        expires_in: lifetime,
+        scope: scope.to_owned(),
+        id_token: None,
+        refresh_token: None,
+    })
+}
+
+/// Gives a machine an access token for itself.
+///
+/// The token is about the client: `sub` is its id, and there is no session. Its scopes
+/// are the ones the request asks for, which must all be registered for the client, or
+/// every registered scope when the request names none.
+fn client_credentials(
+    state: &server::State,
+    client: &client::Client,
+    parameters: &oauth::Parameters,
+) -> Result<Tokens, Failure> {
+    // Registration refuses this grant for a public client. This holds even if a row says
+    // otherwise.
+    if client.kind != client::Kind::Confidential {
+        return Err(Failure::unauthorized_client(
+            "only a confidential client may use client_credentials",
+        ));
+    }
+
+    let asked = parameters.get("scope").unwrap_or_default();
+    let mut scopes: Vec<&str> = Vec::new();
+
+    for scope in asked.split(' ').filter(|scope| !scope.is_empty()) {
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+    }
+
+    if !scopes.iter().all(|scope| client.allows_scope(scope)) {
+        return Err(Failure::invalid_scope(
+            "a scope is not registered for the client",
+        ));
+    }
+
+    if scopes.is_empty() {
+        scopes = client.scopes.iter().map(String::as_str).collect();
+    }
+
+    let subject = Subject {
+        id: &client.id,
+        session_id: None,
+    };
+
+    access_token(state, client, &subject, &scopes.join(" "), store::now())
 }

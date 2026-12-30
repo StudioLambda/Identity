@@ -46,6 +46,12 @@ harness![
     code_of_a_disabled_user_is_refused,
     parameters_in_the_query_are_ignored,
     endpoint_only_answers_post,
+    machine_gets_an_access_token_for_itself,
+    machine_token_verifies_and_has_no_session,
+    machine_gets_only_the_scopes_it_asks_for,
+    machine_cannot_ask_for_an_unregistered_scope,
+    public_client_cannot_use_client_credentials,
+    machine_needs_its_secret,
 ];
 
 async fn scene_with(app: &common::App, more: &[(&str, &str)]) -> common::Scene {
@@ -699,4 +705,137 @@ async fn endpoint_only_answers_post(app: common::App) {
     let response = common::get(&app.router(), "/oauth/token").await;
 
     assert_eq!(response.status(), http::StatusCode::METHOD_NOT_ALLOWED);
+}
+
+/// Registers a machine: a confidential client with the grant and the scope of the API.
+async fn machine(app: &common::App) -> client::Created {
+    let draft = client::Draft::new("Billing job", client::Kind::Confidential)
+        .scope("identity:manage")
+        .scope("identity:account")
+        .grant(client::Grant::ClientCredentials);
+
+    client::create(&app.store, &draft, store::now())
+        .await
+        .unwrap()
+}
+
+/// Sends a `client_credentials` request for a machine, with its secret in the header.
+async fn ask_as(
+    app: &common::App,
+    machine: &client::Created,
+    more: &[(&str, &str)],
+) -> http::Response<axum::body::Body> {
+    let secret = machine.secret.as_ref().unwrap().expose();
+    let auth = common::ClientAuth::Basic(&machine.client.id, secret);
+    let mut fields = vec![("grant_type", "client_credentials")];
+
+    fields.extend_from_slice(more);
+
+    common::post_form(&app.router(), "/oauth/token", &auth, &fields).await
+}
+
+async fn machine_gets_an_access_token_for_itself(app: common::App) {
+    let machine = machine(&app).await;
+    let response = ask_as(&app, &machine, &[]).await;
+
+    assert_eq!(response.status(), http::StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+
+    let body = common::json(response).await;
+
+    assert_eq!(body["token_type"], "Bearer");
+    assert_eq!(body["expires_in"], 300);
+    assert_eq!(body["scope"], "identity:manage identity:account");
+    assert!(body.get("id_token").is_none());
+    assert!(body.get("refresh_token").is_none());
+}
+
+async fn machine_token_verifies_and_has_no_session(app: common::App) {
+    let machine = machine(&app).await;
+    let body = common::json(ask_as(&app, &machine, &[]).await).await;
+    let access_token = body["access_token"].as_str().unwrap();
+    let now = store::now();
+    let expected = token::Expected {
+        issuer: "http://localhost:8080",
+        audience: "http://localhost:8080",
+        now,
+    };
+    let claims = token::verify_access(&app.keys.snapshot(), &expected, access_token).unwrap();
+
+    assert_eq!(common::jwt_part(access_token, 0)["typ"], "at+jwt");
+    assert_eq!(claims.sub, machine.client.id);
+    assert_eq!(claims.client_id, machine.client.id);
+    assert_eq!(claims.sid, None);
+    assert_eq!(claims.exp - claims.iat, 300);
+    assert!(claims.has_scope("identity:manage"));
+}
+
+async fn machine_gets_only_the_scopes_it_asks_for(app: common::App) {
+    let machine = machine(&app).await;
+    let more = [("scope", "identity:account  identity:account")];
+    let body = common::json(ask_as(&app, &machine, &more).await).await;
+    let claims = common::jwt_part(body["access_token"].as_str().unwrap(), 1);
+
+    assert_eq!(body["scope"], "identity:account");
+    assert_eq!(claims["scope"], "identity:account");
+}
+
+async fn machine_cannot_ask_for_an_unregistered_scope(app: common::App) {
+    let machine = machine(&app).await;
+
+    for scope in ["openid", "identity:manage groups", "everything"] {
+        let response = ask_as(&app, &machine, &[("scope", scope)]).await;
+
+        assert_error(response, http::StatusCode::BAD_REQUEST, "invalid_scope").await;
+    }
+}
+
+async fn public_client_cannot_use_client_credentials(app: common::App) {
+    // A public client cannot even be registered for the grant.
+    let draft = client::Draft::new("Phone app", client::Kind::Public)
+        .grant(client::Grant::ClientCredentials);
+    let refused = client::create(&app.store, &draft, store::now()).await;
+
+    assert!(matches!(refused, Err(client::Error::InvalidGrants(_))));
+
+    // And one that is registered for other grants is not let through.
+    let scene = public_scene(&app).await;
+    let fields = [
+        ("grant_type", "client_credentials"),
+        ("client_id", scene.client.id.as_str()),
+    ];
+    let response = common::post_form(
+        &app.router(),
+        "/oauth/token",
+        &common::ClientAuth::Form,
+        &fields,
+    )
+    .await;
+
+    assert_error(
+        response,
+        http::StatusCode::BAD_REQUEST,
+        "unauthorized_client",
+    )
+    .await;
+}
+
+async fn machine_needs_its_secret(app: common::App) {
+    let machine = machine(&app).await;
+    let fields = [
+        ("grant_type", "client_credentials"),
+        ("client_id", machine.client.id.as_str()),
+    ];
+    let nameless = common::post_form(
+        &app.router(),
+        "/oauth/token",
+        &common::ClientAuth::Form,
+        &fields,
+    )
+    .await;
+    let auth = common::ClientAuth::Basic(&machine.client.id, "not the secret");
+    let wrong = common::post_form(&app.router(), "/oauth/token", &auth, &fields[..1]).await;
+
+    assert_error(nameless, http::StatusCode::UNAUTHORIZED, "invalid_client").await;
+    assert_error(wrong, http::StatusCode::UNAUTHORIZED, "invalid_client").await;
 }
