@@ -1,6 +1,6 @@
 //! The HTTP server: its shared state, its routes and how it starts and stops.
 //!
-//! [`router`] builds every route from a [`State`], and is public so tests call it with no
+//! [`router`] builds every route from a [`State`] and wraps it in [`middleware`], and is public so tests call it with no
 //! socket. [`serve`] binds the listen address, serves the router, and on SIGTERM or
 //! Ctrl-C stops accepting, lets requests in flight finish for up to [`DRAIN_TIMEOUT`], and
 //! returns. [`run`] wraps it with the life of the store. [`init_logs`] sends structured logs to standard output, one JSON object a line.
@@ -17,6 +17,8 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::config;
 use crate::store;
+
+pub mod middleware;
 
 /// How long requests in flight may take to finish after a shutdown signal.
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -178,10 +180,14 @@ impl State {
 /// # }
 /// ```
 pub fn router(state: State) -> axum::Router {
-    axum::Router::new()
+    let settings = state.settings.clone();
+
+    let routes = axum::Router::new()
         .route("/healthz", routing::get(healthz))
         .route("/readyz", routing::get(readyz))
-        .with_state(state)
+        .with_state(state);
+
+    middleware::apply(routes, &settings)
 }
 
 /// Answers `GET /healthz`: the process is alive and its runtime answers.
