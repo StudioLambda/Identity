@@ -39,7 +39,7 @@ say so to change one.
 | Login pages       | Built into the binary, always on                          | A provider that cannot log anyone in is not usable alone                      |
 | Login page script | React and Design in the browser, only from our own origin | One component library for every page. Erik chose it over server templates     |
 | Tenancy           | One issuer per deployment, no realms                      | Simpler everywhere. Realms later would be a migration of every table          |
-| Crates            | A Cargo workspace                                         | A Rust client must not pull in the server's dependencies                      |
+| Repository layout | A Cargo workspace                                         | A Rust client must not pull in the server's dependencies                      |
 | Pull requests     | Opened and merged without review                          | Erik asked for it                                                             |
 | Database access   | Hiqlite's `sql!` macros                                   | SQL errors at compile time, with nothing added to the tree                    |
 | Signing algorithm | ES256 by default, RS256 for each client that asks         | Small keys and fast signing. RS256 is what the specification requires of all  |
@@ -47,6 +47,7 @@ say so to change one.
 | Console sign-in   | A public client in the browser, with PKCE                 | Keeps the console a pure API client                                           |
 | Console packaging | A `-console` image built with a Cargo feature             | The default image stays free of it                                            |
 | Second factor     | TOTP in 1.0, passkeys in 1.1                              | TOTP is small and needs no hardware                                           |
+| Crates            | Never on crates.io: `publish = false` in every crate      | Erik decided it. Identity ships as a container image                          |
 | Email             | None in 1.0. The API returns one-time links               | No outbound dependency and no abuse surface                                   |
 | Migrations        | At start, through the Raft log, once for the cluster      | An embedded store has no database for a separate command to connect to        |
 | TLS               | Terminated by the proxy. Identity listens on plain HTTP   | Fewer dependencies and a smaller image                                        |
@@ -95,7 +96,7 @@ the root `Cargo.toml`.
 - `load/`: the load test, with its results and what was decided from them.
 
 - `crates/identity-client`: the Rust client of the management API, one file for each resource. Its package is
-  `studiolambda-identity-client`, since `identity-client` is taken on crates.io, and its library is
+  `studiolambda-identity-client`, and its library is
   `identity_client`. A new operation in the contract needs a method here: `tests/suite/rust_client.rs` of the server
   fails without one.
 

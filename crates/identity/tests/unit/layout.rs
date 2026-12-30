@@ -47,3 +47,19 @@ fn every_test_file_is_declared() {
         }
     }
 }
+
+#[test]
+fn no_crate_can_be_published_to_crates_io() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+
+    for entry in std::fs::read_dir(crates).unwrap() {
+        let manifest = entry.unwrap().path().join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+
+        assert!(
+            text.contains("\npublish = false\n"),
+            "`{}` needs `publish = false`",
+            manifest.display()
+        );
+    }
+}

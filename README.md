@@ -72,7 +72,8 @@ three as a StatefulSet.
 Everything can be managed over `/api/v1`. The contract is [`api/openapi.yaml`](api/openapi.yaml), and every instance
 serves it at `/api/v1/openapi.json`.
 
-A Rust app can use the client in [`crates/identity-client`](crates/identity-client/src/lib.rs). Register a client
+A Rust app can use the client in [`crates/identity-client`](crates/identity-client/src/lib.rs). It is not on crates.io, so
+add it with `cargo add --git https://github.com/StudioLambda/Identity studiolambda-identity-client`. Register a client
 for the grant `client_credentials` with the scope `identity:manage`, and give it the id and the secret:
 
 ```rust
