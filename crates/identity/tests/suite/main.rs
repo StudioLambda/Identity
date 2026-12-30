@@ -25,6 +25,7 @@ mod link;
 mod login;
 mod logout;
 mod management;
+mod metric;
 mod oauth;
 mod refresh;
 mod rotation;
@@ -65,6 +66,7 @@ fn main() -> std::process::ExitCode {
         login::cases(),
         logout::cases(),
         management::cases(),
+        metric::cases(),
         oauth::cases(),
         refresh::cases(),
         rotation::cases(),
