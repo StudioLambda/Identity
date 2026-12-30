@@ -1,0 +1,24 @@
+# The notes of a release, written from the commits since the last one.
+
+[changelog]
+body = """
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits %}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | upper_first }}\
+{% endfor %}
+{% endfor %}
+"""
+
+[git]
+# A candidate such as v1.0.0-rc.1 is no release, so the notes of the release cover it.
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+filter_commits = true
+commit_parsers = [
+  # A breaking change is listed whatever its type is.
+  { field = "breaking", pattern = "true", group = "<!-- 0 -->Breaking changes" },
+  { message = "^feat", group = "<!-- 1 -->Features" },
+  { message = "^fix", group = "<!-- 2 -->Bug fixes" },
+  { message = "^perf", group = "<!-- 3 -->Performance" },
+  { message = "^revert", group = "<!-- 4 -->Reverts" },
+]

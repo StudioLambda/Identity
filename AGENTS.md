@@ -133,3 +133,10 @@ pull request.
 
 Before calling work done, run `cargo fmt --all --check`, clippy and the tests, all with no findings. CI runs the
 same three and `cargo deny check`, with the toolchain that `rust-toolchain.toml` pins.
+
+## Releases
+
+A tag such as `v1.0.0` publishes everything through `.github/workflows/release.yml`: both images for both
+architectures, signed, and a GitHub release with the console, checksums and notes that git-cliff writes from the
+commits. A tag with a hyphen, such as `v1.0.0-rc.1`, is a candidate and does not move `latest`. Start the workflow by
+hand for a dry run, which publishes nothing. Never edit the notes or the version by hand. Only Erik decides to tag.
