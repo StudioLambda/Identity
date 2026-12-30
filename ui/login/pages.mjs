@@ -4,10 +4,10 @@
 // for each request, and escapes every value. React leaves it alone.
 
 import { createElement as h } from 'react'
-import { Alert, Box, Button, Container, Field, Heading, Input, Stack, Text } from '@studiolambda/design'
+import { Alert, Box, Button, CheckList, Container, Field, Heading, Input, Stack, Text } from '@studiolambda/design'
 
 /** The components the pages use. The stylesheet holds their styles and nothing else. */
-export const components = ['Alert', 'Box', 'Button', 'Container', 'Field', 'Heading', 'Input', 'Stack', 'Text']
+export const components = ['Alert', 'Box', 'Button', 'CheckList', 'Container', 'Field', 'Heading', 'Input', 'Stack', 'Text']
 
 /** Wraps a page in the narrow, centered card every login page shares. */
 function Page({ title, lead, children }) {
@@ -119,6 +119,27 @@ function Notice() {
   )
 }
 
+/** Asks whether an application may see what it asks for. */
+function Consent() {
+  return h(
+    Page,
+    { title: '{{ client }} wants to sign you in', lead: 'You are signed in as {{ email }}. It will be able to:' },
+    h(CheckList, null, '{% for line in scopes %}', h('li', null, '{{ line }}'), '{% endfor %}'),
+    h(
+      'form',
+      { method: 'post', action: '/consent' },
+      h(
+        Stack,
+        { gap: 'small' },
+        h('input', { type: 'hidden', name: 'csrf', value: '{{ csrf }}' }),
+        h('input', { type: 'hidden', name: 'return_to', value: '{{ return_to }}' }),
+        h(Button, { type: 'submit', name: 'decision', value: 'approve', variant: 'solid' }, 'Allow'),
+        h(Button, { type: 'submit', name: 'decision', value: 'deny', variant: 'soft' }, 'Deny'),
+      ),
+    ),
+  )
+}
+
 /** Sends the browser on after a form. The link is for a browser that does not follow. */
 function Forward() {
   return h(
@@ -132,6 +153,7 @@ export const pages = {
   login: { title: 'Sign in', body: Login },
   'signed-in': { title: 'Signed in', body: SignedIn },
   'set-password': { title: 'Set your password', body: SetPassword },
+  consent: { title: 'Allow {{ client }}', body: Consent },
   notice: { title: '{{ title }}', body: Notice },
   forward: {
     title: 'One moment',

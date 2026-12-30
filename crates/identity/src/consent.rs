@@ -1,0 +1,387 @@
+//! What each user allowed each client to see, and the page that asks.
+//!
+//! A client that is not trusted gets only what the person approved. The authorization
+//! endpoint sends the browser here when a request asks for more than that:
+//!
+//! - `GET /consent` names the client and says, in plain words, what each scope lets it do.
+//! - `POST /consent` records an approval and sends the browser back to the request, or
+//!   sends a refusal to the client as `access_denied`.
+//! - [`covers`] tells whether a stored approval covers a request, and [`record`] adds to
+//!   it. A user is asked once per client, and again only when the client wants more.
+//!
+//! The form has the CSRF protection of the login form: a page of another site cannot
+//! approve for the person.
+
+use askama::Template;
+use axum::extract;
+use axum::http;
+use axum::routing;
+use hiqlite::macros::params;
+use hiqlite::macros::sql;
+
+use crate::authorize;
+use crate::oauth;
+use crate::page;
+use crate::server;
+use crate::store;
+use crate::user;
+
+/// The path of the consent page.
+pub const PATH: &str = "/consent";
+
+/// Why a consent could not be read or written.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store) {
+/// use identity::consent;
+///
+/// let scopes = ["openid".to_owned()];
+///
+/// if let Err(consent::Error::Store(cause)) = consent::covers(store, "user", "client", &scopes).await {
+///     println!("the store failed: {cause}");
+/// }
+/// # }
+/// ```
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The store refused a statement or could not be reached.
+    #[error("reading or writing a consent")]
+    Store(#[source] hiqlite::Error),
+}
+
+/// The result of a function of this module.
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// One row with the scopes a user approved for a client.
+struct ScopesRow {
+    /// The scopes, separated by a space.
+    scopes: String,
+}
+
+/// Reads the scopes from a row with the column `scopes`.
+impl From<&mut hiqlite::Row<'_>> for ScopesRow {
+    fn from(row: &mut hiqlite::Row<'_>) -> Self {
+        Self {
+            scopes: row.get("scopes"),
+        }
+    }
+}
+
+/// Returns what one scope lets a client do, in words for the person who decides.
+///
+/// # Examples
+///
+/// ```
+/// use identity::consent;
+///
+/// assert_eq!(consent::describe("email"), "See your email address");
+/// ```
+pub fn describe(scope: &str) -> &'static str {
+    match scope {
+        "openid" => "Know that it is you",
+        "profile" => "See your name",
+        "email" => "See your email address",
+        "groups" => "See which groups you are in",
+        "offline_access" => "Stay signed in while you are away",
+        oauth::MANAGE_SCOPE => "Manage the users, applications and keys of this server",
+        oauth::ACCOUNT_SCOPE => "Manage your account here",
+        _ => "Use a permission this page cannot describe",
+    }
+}
+
+/// Tells whether the user has approved every one of `scopes` for the client.
+///
+/// The local copy answers first. It can trail an approval that another instance just
+/// recorded, so a no is asked again through the leader.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when a read fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store) -> Result<(), identity::consent::Error> {
+/// let scopes = ["openid".to_owned(), "email".to_owned()];
+///
+/// if !identity::consent::covers(store, "user", "client", &scopes).await? {
+///     println!("ask the person");
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub async fn covers(
+    store: &store::Store,
+    user_id: &str,
+    client_id: &str,
+    scopes: &[String],
+) -> Result<bool> {
+    let within = |approved: &[String]| scopes.iter().all(|scope| approved.contains(scope));
+    let query = sql!("SELECT scopes FROM consents WHERE user_id = ?1 AND client_id = ?2");
+    let parameters = params!(user_id.to_owned(), client_id.to_owned());
+    let local: Option<ScopesRow> = store
+        .client()
+        .query_map_optional(query, parameters)
+        .await
+        .map_err(Error::Store)?;
+
+    if local.is_some_and(|row| within(&split(&row.scopes))) {
+        return Ok(true);
+    }
+
+    Ok(within(&approved(store, user_id, client_id).await?))
+}
+
+/// Splits stored scopes into a list.
+fn split(scopes: &str) -> Vec<String> {
+    let items = scopes.split(' ').filter(|scope| !scope.is_empty());
+
+    items.map(str::to_owned).collect()
+}
+
+/// Returns the scopes the user approved for the client, as the leader holds them.
+async fn approved(store: &store::Store, user_id: &str, client_id: &str) -> Result<Vec<String>> {
+    let query = sql!("SELECT scopes FROM consents WHERE user_id = ?1 AND client_id = ?2");
+    let parameters = params!(user_id.to_owned(), client_id.to_owned());
+    let policy = hiqlite::ReadPolicy::ReadIndex;
+    let rows: Vec<ScopesRow> = store
+        .client()
+        .query_consistent_map(query, parameters, policy)
+        .await
+        .map_err(Error::Store)?;
+
+    Ok(rows.first().map_or_default(|row| split(&row.scopes)))
+}
+
+/// Records that the user approved `scopes` for the client, on top of what they approved
+/// before.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the read or the write fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store) -> Result<(), identity::consent::Error> {
+/// let scopes = ["openid".to_owned()];
+///
+/// identity::consent::record(store, "user", "client", &scopes, identity::store::now()).await?;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn record(
+    store: &store::Store,
+    user_id: &str,
+    client_id: &str,
+    scopes: &[String],
+    now: i64,
+) -> Result<()> {
+    let mut all = approved(store, user_id, client_id).await?;
+
+    for scope in scopes {
+        if !all.contains(scope) {
+            all.push(scope.clone());
+        }
+    }
+
+    let upsert = sql!(
+        "INSERT INTO consents (user_id, client_id, scopes, granted_at) VALUES (?1, ?2, ?3, ?4)
+        ON CONFLICT (user_id, client_id) DO UPDATE SET scopes = ?3, granted_at = ?4"
+    );
+
+    let parameters = params!(user_id.to_owned(), client_id.to_owned(), all.join(" "), now);
+
+    store
+        .client()
+        .execute(upsert, parameters)
+        .await
+        .map_err(Error::Store)?;
+
+    Ok(())
+}
+
+/// The page that asks.
+#[derive(Template)]
+#[template(path = "consent.html")]
+struct ConsentPage<'a> {
+    /// The name of the client.
+    client: &'a str,
+
+    /// The address of the person who is signed in.
+    email: &'a str,
+
+    /// What the client will be able to do, one line per scope.
+    scopes: Vec<&'static str>,
+
+    /// The value of the hidden CSRF field.
+    csrf: &'a str,
+
+    /// The request to go back to.
+    return_to: &'a str,
+}
+
+/// The query of `GET /consent`.
+#[derive(serde::Deserialize)]
+struct Query {
+    /// The request of the client that waits for an answer: its address on this server.
+    #[serde(default)]
+    return_to: String,
+}
+
+/// The fields of the consent form.
+#[derive(serde::Deserialize)]
+struct Form {
+    /// The hidden CSRF field.
+    #[serde(default)]
+    csrf: String,
+
+    /// The request to go back to.
+    #[serde(default)]
+    return_to: String,
+
+    /// `approve`, or anything else for no.
+    #[serde(default)]
+    decision: String,
+}
+
+/// Returns the routes of the consent page, for [`server::router`] to merge.
+///
+/// # Examples
+///
+/// ```
+/// let routes = identity::consent::routes();
+/// # let _ = routes;
+/// ```
+pub fn routes() -> axum::Router<server::State> {
+    axum::Router::new().route(PATH, routing::get(show).post(submit))
+}
+
+/// A request that waits for the answer of a person: who is asked, and about what.
+struct Question {
+    /// The person who is signed in.
+    user: user::User,
+
+    /// The request, checked again as the authorization endpoint checks it.
+    pending: authorize::Pending,
+}
+
+/// What became of the request a consent page was opened for.
+enum Asked {
+    /// The request is not one we would ask about: our own error page answers.
+    Invalid,
+
+    /// Nobody is signed in any more: the authorization endpoint takes over again.
+    SignedOut,
+
+    /// There is a question to ask.
+    Ready(Box<Question>),
+}
+
+/// Reads the request behind `return_to` and the person who is signed in.
+///
+/// `return_to` comes from the browser, so nothing in it is trusted: it must be the
+/// address of the authorization endpoint, and its parameters go through every check
+/// again.
+async fn asked(
+    state: &server::State,
+    headers: &http::HeaderMap,
+    return_to: &str,
+) -> std::result::Result<Asked, page::Error> {
+    let prefix = format!("{}?", oauth::AUTHORIZE_PATH);
+    let local = page::local_destination(return_to);
+
+    let Some(query) = local.and_then(|path| path.strip_prefix(&prefix)) else {
+        return Ok(Asked::Invalid);
+    };
+
+    let parameters = oauth::Parameters::parse(query.as_bytes());
+
+    let authorize::Checked::Valid(pending) = authorize::check(state, &parameters).await? else {
+        return Ok(Asked::Invalid);
+    };
+
+    let Some(current) = authorize::signed_in(state, headers, store::now()).await? else {
+        return Ok(Asked::SignedOut);
+    };
+
+    let Some(user) = user::find(state.store(), &current.user_id).await? else {
+        return Ok(Asked::SignedOut);
+    };
+
+    Ok(Asked::Ready(Box::new(Question {
+        user,
+        pending: *pending,
+    })))
+}
+
+/// Answers `GET /consent`: the question, for a request that has one.
+async fn show(
+    extract::State(state): extract::State<server::State>,
+    extract::Query(query): extract::Query<Query>,
+    headers: http::HeaderMap,
+) -> std::result::Result<axum::response::Response, page::Error> {
+    let question = match asked(&state, &headers, &query.return_to).await? {
+        Asked::Invalid => return Ok(authorize::invalid()),
+        Asked::SignedOut => return Ok(page::see_other(&query.return_to)),
+        Asked::Ready(question) => question,
+    };
+
+    let csrf = page::Csrf::issue(state.settings(), &headers)?;
+    let scopes = question.pending.scopes();
+    let form = ConsentPage {
+        client: &question.pending.client().name,
+        email: &question.user.email,
+        scopes: scopes.iter().map(|scope| describe(scope)).collect(),
+        csrf: csrf.field(),
+        return_to: &query.return_to,
+    };
+
+    Ok(csrf.attach(page::html(http::StatusCode::OK, &form)?))
+}
+
+/// Answers `POST /consent`: records a yes and goes back to the request, or tells the
+/// client that the person said no.
+async fn submit(
+    extract::State(state): extract::State<server::State>,
+    headers: http::HeaderMap,
+    extract::Form(form): extract::Form<Form>,
+) -> std::result::Result<axum::response::Response, page::Error> {
+    if let Err(refusal) = page::check_post(state.settings(), &headers, &form.csrf) {
+        return Ok(axum::response::IntoResponse::into_response(refusal));
+    }
+
+    let question = match asked(&state, &headers, &form.return_to).await? {
+        Asked::Invalid => return Ok(authorize::invalid()),
+        Asked::SignedOut => return page::forward(&form.return_to),
+        Asked::Ready(question) => question,
+    };
+
+    let pending = &question.pending;
+
+    if form.decision != "approve" {
+        let denied = pending.denied(&state.settings().issuer);
+
+        return denied.map_or_else(
+            || Ok(authorize::invalid()),
+            |location| page::forward(&location),
+        );
+    }
+
+    let client_id = &pending.client().id;
+    let scopes = pending.scopes();
+
+    record(
+        state.store(),
+        &question.user.id,
+        client_id,
+        scopes,
+        store::now(),
+    )
+    .await?;
+
+    // The answer to a form cannot be a redirect that ends at the client: see `page::forward`.
+    page::forward(&form.return_to)
+}

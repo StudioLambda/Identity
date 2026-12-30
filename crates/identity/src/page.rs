@@ -17,6 +17,7 @@ use axum::routing;
 
 use crate::client;
 use crate::config;
+use crate::consent;
 use crate::grant;
 use crate::link;
 use crate::password;
@@ -89,6 +90,10 @@ pub enum Error {
     /// An authorization code could not be issued.
     #[error(transparent)]
     Grant(#[from] grant::Error),
+
+    /// A consent could not be read or written.
+    #[error(transparent)]
+    Consent(#[from] consent::Error),
 }
 
 /// Logs the fault and answers with a page that says nothing about it.
