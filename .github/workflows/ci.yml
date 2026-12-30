@@ -86,5 +86,6 @@ jobs:
           cache-dependency-path: api/package-lock.json
       - run: npm ci
       - run: npm run build
-      # The server serves the JSON, which is committed for the same reason as the pages.
-      - run: git diff --exit-code -- ../crates/identity/assets/openapi.json
+      # The server serves the JSON and the console uses the types. Both are committed for
+      # the same reason as the pages.
+      - run: git diff --exit-code -- ../crates/identity/assets/openapi.json ../ui/console/src/api/schema.ts

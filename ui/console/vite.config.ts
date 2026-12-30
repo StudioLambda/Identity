@@ -39,8 +39,9 @@ function prerender(): Plugin {
   }
 }
 
-export default defineConfig({
-  base: './',
+export default defineConfig(({ command }) => ({
+  // Relative in the build, so that the console works in any folder of a host.
+  base: command === 'serve' ? '/console/' : './',
   resolve: {
     alias: [{ find: /^console:(.*)/, replacement: `${source}/$1` }],
   },
@@ -73,4 +74,4 @@ export default defineConfig({
     environment: 'happy-dom',
     setupFiles: './setupTests.ts',
   },
-})
+}))

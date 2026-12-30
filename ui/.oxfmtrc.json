@@ -10,5 +10,5 @@
   "singleQuote": true,
   "semi": false,
   "quoteProps": "consistent",
-  "ignorePatterns": ["node_modules", "dist", "login"]
+  "ignorePatterns": ["node_modules", "dist", "login", "console/src/api/schema.ts"]
 }
