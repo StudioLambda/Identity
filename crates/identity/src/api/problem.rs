@@ -34,6 +34,9 @@ pub(crate) enum Kind {
     /// The access token does not allow this.
     Forbidden,
 
+    /// The login has no second factor, and this needs one.
+    SecondFactorRequired,
+
     /// Nothing has this id, or there is no such route.
     NotFound,
 
@@ -70,6 +73,7 @@ impl Kind {
             Self::Malformed => "malformed",
             Self::Unauthenticated => "unauthenticated",
             Self::Forbidden => "forbidden",
+            Self::SecondFactorRequired => "second-factor-required",
             Self::NotFound => "not-found",
             Self::MethodNotAllowed => "method-not-allowed",
             Self::Conflict => "conflict",
@@ -88,6 +92,7 @@ impl Kind {
             Self::Malformed => "The request cannot be read",
             Self::Unauthenticated => "The access token is missing or not good",
             Self::Forbidden => "The access token does not allow this",
+            Self::SecondFactorRequired => "This needs a login with a second factor",
             Self::NotFound => "There is nothing here",
             Self::MethodNotAllowed => "The method is not allowed here",
             Self::Conflict => "What is stored does not allow this",
@@ -105,7 +110,7 @@ impl Kind {
         match self {
             Self::Malformed => http::StatusCode::BAD_REQUEST,
             Self::Unauthenticated => http::StatusCode::UNAUTHORIZED,
-            Self::Forbidden => http::StatusCode::FORBIDDEN,
+            Self::Forbidden | Self::SecondFactorRequired => http::StatusCode::FORBIDDEN,
             Self::NotFound => http::StatusCode::NOT_FOUND,
             Self::MethodNotAllowed => http::StatusCode::METHOD_NOT_ALLOWED,
             Self::Conflict => http::StatusCode::CONFLICT,
@@ -236,6 +241,13 @@ impl Problem {
         Self::new(Kind::Forbidden)
             .with_detail(format!("this needs the scope {scope}"))
             .with_challenge(challenge)
+    }
+
+    /// The login of an administrator has no second factor.
+    pub(crate) fn second_factor_required() -> Self {
+        Self::new(Kind::SecondFactorRequired).with_detail(
+            "sign in with your second factor, or add one to your account if it has none",
+        )
     }
 
     /// Nothing has the id of the request.

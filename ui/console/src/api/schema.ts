@@ -728,7 +728,7 @@ export interface components {
              * @description The kind of the problem, for programs.
              * @enum {string}
              */
-            type: "urn:identity:problem:malformed" | "urn:identity:problem:unauthenticated" | "urn:identity:problem:forbidden" | "urn:identity:problem:not-found" | "urn:identity:problem:method-not-allowed" | "urn:identity:problem:conflict" | "urn:identity:problem:too-large" | "urn:identity:problem:invalid" | "urn:identity:problem:throttled" | "urn:identity:problem:timeout" | "urn:identity:problem:internal" | "urn:identity:problem:unavailable";
+            type: "urn:identity:problem:malformed" | "urn:identity:problem:unauthenticated" | "urn:identity:problem:forbidden" | "urn:identity:problem:second-factor-required" | "urn:identity:problem:not-found" | "urn:identity:problem:method-not-allowed" | "urn:identity:problem:conflict" | "urn:identity:problem:too-large" | "urn:identity:problem:invalid" | "urn:identity:problem:throttled" | "urn:identity:problem:timeout" | "urn:identity:problem:internal" | "urn:identity:problem:unavailable";
             /** @description The kind of the problem, for people. It is the same for every problem of a type. */
             title: string;
             /** @description The HTTP status. */
@@ -1196,6 +1196,7 @@ export interface components {
          *       "has_password": true,
          *       "has_totp": false,
          *       "recovery_codes_left": 0,
+         *       "needs_second_factor": false,
          *       "groups": [
          *         "admins"
          *       ],
@@ -1214,6 +1215,8 @@ export interface components {
             has_totp: boolean;
             /** @description How many recovery codes are not used yet. */
             recovery_codes_left: number;
+            /** @description Whether you are an administrator who cannot manage in this login, because it has no second factor. */
+            needs_second_factor: boolean;
             /** @description The names of your groups. */
             groups: string[];
             created_at: components["schemas"]["Time"];
@@ -1395,7 +1398,9 @@ export interface components {
         };
         /**
          * @description The token lacks the scope of this route, or its user may not use the scope any more.
-         *     `type` is `urn:identity:problem:forbidden`.
+         *     `type` is `urn:identity:problem:forbidden`. For an administrator whose login has no
+         *     second factor it is `urn:identity:problem:second-factor-required`, on the routes of
+         *     `identity:manage` and on those that change the factors they already have.
          */
         Forbidden: {
             headers: {

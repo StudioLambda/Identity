@@ -15,6 +15,10 @@ use crate::users::Session;
 /// The account of a user, as the user sees it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each one is a field of the contract, and none excludes another"
+)]
 pub struct Profile {
     /// The id of the user.
     pub id: String,
@@ -36,6 +40,10 @@ pub struct Profile {
 
     /// How many recovery codes are not used yet.
     pub recovery_codes_left: u32,
+
+    /// Whether the user is an administrator who cannot manage in this login, because it has
+    /// no second factor.
+    pub needs_second_factor: bool,
 
     /// The names of the groups of the user.
     pub groups: Vec<String>,

@@ -101,8 +101,17 @@ pub async fn web_client(store: &store::Store) -> client::Created {
 
 /// Starts a session for a user, as a login with a password does.
 pub async fn session_of(store: &store::Store, user_id: &str) -> session::Started {
+    session_with(store, user_id, &["pwd"]).await
+}
+
+/// Starts a session of a user who signed in with these methods.
+pub async fn session_with(
+    store: &store::Store,
+    user_id: &str,
+    methods: &[&str],
+) -> session::Started {
     let settings = settings("unused").build().unwrap();
-    let login = session::Login::new(user_id.to_owned(), ["pwd"]);
+    let login = session::Login::new(user_id.to_owned(), methods.iter().copied());
 
     session::start(store, &settings, &login, store::now())
         .await
@@ -421,9 +430,20 @@ pub async fn join_admins(app: &App, user_id: &str) {
         .unwrap();
 }
 
-/// Brings a login of a new user, through a client like the console, to its code. The user
-/// is an administrator when `is_admin`.
+/// Brings a login of a new user, through a client like the console, to its code. When
+/// `is_admin` the user is an administrator, who signed in with a second factor.
 pub async fn console_scene(app: &App, is_admin: bool) -> Scene {
+    let methods: &[&str] = if is_admin {
+        &["pwd", "otp", "mfa"]
+    } else {
+        &["pwd"]
+    };
+
+    console_scene_with(app, is_admin, methods).await
+}
+
+/// Like [`console_scene`], for a user who signed in with these methods.
+pub async fn console_scene_with(app: &App, is_admin: bool, methods: &[&str]) -> Scene {
     let draft = CONSOLE_SCOPE
         .split(' ')
         .fold(
@@ -437,7 +457,8 @@ pub async fn console_scene(app: &App, is_admin: bool) -> Scene {
     let created = client::create(&app.store, &draft, store::now())
         .await
         .unwrap();
-    let (mut browser, person) = signed_in_browser(app).await;
+    let person = self::person(&app.store).await;
+    let mut browser = browser_with(app, &person, methods).await;
 
     if is_admin {
         join_admins(app, &person.user.id).await;
@@ -462,13 +483,18 @@ pub async fn console_scene(app: &App, is_admin: bool) -> Scene {
 /// Signs a new user in and returns them as a caller of the management API.
 pub async fn signed_in_api(app: &App, is_admin: bool) -> (Api, Scene) {
     let scene = console_scene(app, is_admin).await;
-    let tokens = tokens_of(app, &scene).await;
-    let api = Api {
+
+    (api_of(app, &scene).await, scene)
+}
+
+/// Returns the user of a scene as a caller of the management API.
+pub async fn api_of(app: &App, scene: &Scene) -> Api {
+    let tokens = tokens_of(app, scene).await;
+
+    Api {
         router: app.router(),
         token: tokens["access_token"].as_str().unwrap().to_owned(),
-    };
-
-    (api, scene)
+    }
 }
 
 /// Returns the session of the browser of a scene.
@@ -497,12 +523,19 @@ pub fn jwt_part(token: &str, index: usize) -> serde_json::Value {
 /// A browser that is signed in as a new user, with that user.
 pub async fn signed_in_browser(app: &App) -> (Browser, Person) {
     let person = person(&app.store).await;
-    let started = session_of(&app.store, &person.user.id).await;
+    let browser = browser_with(app, &person, &["pwd"]).await;
+
+    (browser, person)
+}
+
+/// Returns a browser in which a user signed in with these methods.
+async fn browser_with(app: &App, person: &Person, methods: &[&str]) -> Browser {
+    let started = session_with(&app.store, &person.user.id, methods).await;
     let mut browser = Browser::new(app.router());
 
     browser.set_cookie("identity", started.token.expose());
 
-    (browser, person)
+    browser
 }
 
 /// A browser of a test: it keeps the cookies it is given and sends them back.

@@ -66,7 +66,8 @@ The pages people sign in on need JavaScript in the browser.
 
 Use the image with `-console` at the end of its tag, or build it with `docker build --target console -t identity .`, and
 set `IDENTITY_CONSOLE=true` on every instance. It opens at `/console/`, and an administrator signs in there like in any
-other app. Everything it does is also in the API, so the plain image lacks nothing but the pages.
+other app. At the first login they add a passkey or an authenticator app, which managing needs unless
+`IDENTITY_ADMIN_SECOND_FACTOR=false`. Everything it does is also in the API, so the plain image lacks nothing but the pages.
 
 ## The proxy
 

@@ -37,6 +37,10 @@ pub(super) fn routes() -> axum::Router<server::State> {
 
 /// The account, as its user sees it.
 #[derive(serde::Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each one is a field of the contract, and none excludes another"
+)]
 struct View {
     /// The id of the user.
     id: String,
@@ -59,6 +63,9 @@ struct View {
     /// How many recovery codes are not used yet.
     recovery_codes_left: i64,
 
+    /// Whether the user is an administrator who can manage only after a second factor.
+    needs_second_factor: bool,
+
     /// The names of the groups of the user.
     groups: Vec<String>,
 
@@ -71,8 +78,10 @@ struct View {
 
 /// Provides reading what the account has besides its user.
 impl View {
-    /// Describes the account of a user.
-    async fn of(state: &server::State, user: user::User) -> Result<Self, Problem> {
+    /// Describes the account of a user in their session.
+    async fn of(state: &server::State, person: Person) -> Result<Self, Problem> {
+        let needs_second_factor = person.needs_second_factor(state).await?;
+        let user = person.user;
         let groups = user::groups_of(state.store(), &user.id).await?;
         let factor = totp::find(state.store(), &user.id)
             .await?
@@ -86,6 +95,7 @@ impl View {
             has_password: user.has_password,
             has_totp: factor.is_some(),
             recovery_codes_left: factor.map_or(0, |factor| factor.recovery_codes_left),
+            needs_second_factor,
             groups,
             created_at: Time(user.created_at),
             updated_at: Time(user.updated_at),
@@ -98,7 +108,7 @@ async fn show(
     person: Person,
     extract::State(state): extract::State<server::State>,
 ) -> Result<axum::Json<View>, Problem> {
-    let view = View::of(&state, person.user).await?;
+    let view = View::of(&state, person).await?;
 
     Ok(axum::Json(view))
 }
@@ -132,7 +142,7 @@ async fn update(
 
     event::record(state.store(), entry.detail("fields", fields)).await;
 
-    let view = View::of(&state, user).await?;
+    let view = View::of(&state, Person { user, ..person }).await?;
 
     Ok(axum::Json(view))
 }
@@ -214,7 +224,7 @@ async fn change_password(
     let hash = state.passwords().hash(&change.new_password).await?;
     let id = &person.user.id;
 
-    user::change_password(state.store(), id, &hash, &person.session_id, store::now()).await?;
+    user::change_password(state.store(), id, &hash, &person.session.id, store::now()).await?;
     event::record(state.store(), person.event(event::Kind::PasswordSet)).await;
 
     Ok(http::StatusCode::NO_CONTENT)
@@ -284,7 +294,7 @@ async fn sessions(
     paging: Paging,
     extract::State(state): extract::State<server::State>,
 ) -> Result<axum::Json<List<SessionView>>, Problem> {
-    let current = Some(person.session_id.as_str());
+    let current = Some(person.session.id.as_str());
     let list = session_list(&state, &paging, &person.user.id, current).await?;
 
     Ok(axum::Json(list))
@@ -295,7 +305,7 @@ async fn end_other_sessions(
     person: Person,
     extract::State(state): extract::State<server::State>,
 ) -> Result<http::StatusCode, Problem> {
-    session::revoke_others(state.store(), &person.user.id, &person.session_id).await?;
+    session::revoke_others(state.store(), &person.user.id, &person.session.id).await?;
     event::record(state.store(), person.event(event::Kind::SessionRevoked)).await;
 
     Ok(http::StatusCode::NO_CONTENT)

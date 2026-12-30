@@ -6,6 +6,7 @@ import { OwnSessions } from 'console:account/OwnSessions'
 import { Passkeys } from 'console:account/Passkeys'
 import { Password } from 'console:account/Password'
 import { Profile } from 'console:account/Profile'
+import { SecondFactorAlert } from 'console:account/SecondFactorAlert'
 import { useApi } from 'console:api/ApiContext'
 
 /**
@@ -17,6 +18,7 @@ export function AccountPage() {
 
   return (
     <Profile account={account}>
+      {account.needs_second_factor && <SecondFactorAlert account={account} />}
       <Password hasPassword={account.has_password} hasTotp={account.has_totp} />
       <Passkeys hasPassword={account.has_password} />
       <Authenticator account={account} />
