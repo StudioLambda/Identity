@@ -66,9 +66,12 @@ struct Before {
 
 /// Signs a user in through a new client, and notes what the restore must bring back.
 async fn fill(app: &common::App) -> Before {
-    let scene = common::scene_with(app, &[]).await;
+    let mut scene = common::scene_with(app, &[]).await;
     let tokens = common::tokens_of(app, &scene).await;
     let keys = published_keys(app).await;
+
+    // A browser holds the store it talks to, and would keep a stopped node from ending.
+    scene.browser = common::Browser::new(axum::Router::new());
 
     Before {
         scene,

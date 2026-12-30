@@ -199,6 +199,14 @@ impl Node {
         if let Some(running) = self.running.take() {
             drop(running.store);
             running.runtime.shutdown_timeout(KILL_GRACE);
+
+            // The log writer is a thread and not a task, so it outlives the runtime. It removes
+            // the lock file last, which breaks a node that has already started again here.
+            let lock = self.settings.data_dir.join("logs/lock.hql");
+
+            super::poll("the log writer of the node to end", KILL_GRACE, || {
+                (!lock.exists()).then_some(())
+            });
         }
     }
 
