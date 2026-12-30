@@ -12,6 +12,7 @@ use hiqlite::macros::params;
 use hiqlite::macros::sql;
 
 use crate::config;
+use crate::event;
 use crate::link;
 use crate::secret;
 use crate::store;
@@ -126,6 +127,8 @@ pub async fn run(
 
         return Ok(None);
     }
+
+    event::record(store, event::Entry::new(event::Kind::UserCreated)).await;
 
     let invite = Invite {
         email: email.to_owned(),

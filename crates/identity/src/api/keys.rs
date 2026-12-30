@@ -9,6 +9,7 @@ use super::Administrator;
 use super::List;
 use super::Problem;
 use super::Time;
+use crate::event;
 use crate::key;
 use crate::server;
 use crate::store;
@@ -78,11 +79,20 @@ async fn list(
 /// The other instances learn a change at their next read, within a minute. This one reads
 /// again now, so that the answer shows what the call did.
 async fn rotate(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
 ) -> Result<axum::Json<List<View>>, Problem> {
     let settings = state.settings();
     let steps = key::rotate_now(state.store(), settings, store::now()).await?;
+
+    for step in &steps {
+        let entry = admin
+            .event(step.event_kind())
+            .subject(step.change().id.as_str())
+            .detail("algorithm", step.change().algorithm.as_str());
+
+        event::record(state.store(), entry).await;
+    }
 
     // The write went to the leader, and the copy here can trail it by a moment.
     for _ in 0..POLLS {

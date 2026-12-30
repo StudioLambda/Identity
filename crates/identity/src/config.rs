@@ -67,6 +67,10 @@ pub const CLEANUP_INTERVAL: &str = "IDENTITY_CLEANUP_INTERVAL";
 /// The variable that holds how many expired rows one statement of the cleanup removes.
 pub const CLEANUP_BATCH_SIZE: &str = "IDENTITY_CLEANUP_BATCH_SIZE";
 
+/// The variable that holds how long an event of the audit log is kept, in seconds. Zero
+/// keeps every event for good.
+pub const EVENT_RETENTION: &str = "IDENTITY_EVENT_RETENTION";
+
 /// The variable that holds how long a signing key signs before a new one replaces it, in
 /// seconds. Zero turns scheduled rotation off.
 pub const KEY_ROTATION_INTERVAL: &str = "IDENTITY_KEY_ROTATION_INTERVAL";
@@ -136,6 +140,10 @@ pub const DEFAULT_CLEANUP_INTERVAL: Duration = Duration::from_mins(5);
 /// [`CLEANUP_BATCH_SIZE`] is not set. Every statement is one entry of the Raft log, and a
 /// small one keeps the other writes moving.
 pub const DEFAULT_CLEANUP_BATCH_SIZE: u32 = 500;
+
+/// How long an event of the audit log is kept when [`EVENT_RETENTION`] is not set: 90 days.
+/// Every instance holds all of them, and every login adds some.
+pub const DEFAULT_EVENT_RETENTION: Duration = Duration::from_hours(24 * 90);
 
 /// How long a signing key signs when [`KEY_ROTATION_INTERVAL`] is not set: 90 days.
 pub const DEFAULT_KEY_ROTATION_INTERVAL: Duration = Duration::from_hours(90 * 24);
@@ -777,6 +785,9 @@ pub struct Settings {
     /// How many expired rows one statement of the cleanup removes.
     pub cleanup_batch_size: u32,
 
+    /// How long an event of the audit log is kept. Zero means for good.
+    pub event_retention: Duration,
+
     /// How much work hashing one password is.
     pub password_cost: password::Cost,
 
@@ -839,6 +850,7 @@ impl Settings {
             address_request_limit: DEFAULT_ADDRESS_REQUEST_LIMIT,
             cleanup_interval: DEFAULT_CLEANUP_INTERVAL,
             cleanup_batch_size: DEFAULT_CLEANUP_BATCH_SIZE,
+            event_retention: DEFAULT_EVENT_RETENTION,
             password_cost: password::Cost::default(),
             bootstrap_email: None,
             key_rotation_interval: DEFAULT_KEY_ROTATION_INTERVAL,
@@ -955,6 +967,10 @@ impl Settings {
             variables.parsed(CLEANUP_BATCH_SIZE, "must be a whole number of rows")?
         {
             builder = builder.cleanup_batch_size(size);
+        }
+
+        if let Some(retention) = variables.seconds(EVENT_RETENTION)? {
+            builder = builder.event_retention(retention);
         }
 
         if let Some(email) = variables.text(BOOTSTRAP_EMAIL) {
@@ -1142,6 +1158,9 @@ pub struct Builder {
 
     /// See [`Settings::cleanup_batch_size`].
     cleanup_batch_size: u32,
+
+    /// See [`Settings::event_retention`].
+    event_retention: Duration,
 
     /// See [`Settings::password_cost`].
     password_cost: password::Cost,
@@ -1452,6 +1471,25 @@ impl Builder {
         self
     }
 
+    /// Sets how long an event of the audit log is kept. The default is
+    /// [`DEFAULT_EVENT_RETENTION`], and zero keeps every event for good.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// let builder = identity::config::Settings::builder("data", "https://id.example.com")
+    ///     .event_retention(Duration::from_hours(24 * 365));
+    /// # let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn event_retention(mut self, retention: Duration) -> Self {
+        self.event_retention = retention;
+
+        self
+    }
+
     /// Names the first administrator. At its start, an instance that finds no
     /// administrator creates this user and logs a one-time link that sets their password.
     /// The default is to create none.
@@ -1664,6 +1702,7 @@ impl Builder {
             address_request_limit: self.address_request_limit,
             cleanup_interval: self.cleanup_interval,
             cleanup_batch_size: self.cleanup_batch_size,
+            event_retention: self.event_retention,
             password_cost: self.password_cost,
             bootstrap_email,
             key_rotation_interval: self.key_rotation_interval,

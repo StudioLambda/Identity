@@ -11,6 +11,7 @@ use super::Paging;
 use super::Problem;
 use super::Time;
 use crate::client;
+use crate::event;
 use crate::key;
 use crate::server;
 use crate::store;
@@ -258,7 +259,7 @@ fn draft_of(body: Create) -> Result<(client::Draft, Lists), Problem> {
 
 /// Answers `POST /clients`.
 async fn create(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
     Body(body): Body<Create>,
 ) -> Result<(http::StatusCode, axum::Json<CreatedView>), Problem> {
@@ -266,6 +267,12 @@ async fn create(
     let created = client::create(state.store(), &draft, store::now())
         .await
         .map_err(|error| lists.explain(&error))?;
+
+    let entry = admin
+        .event(event::Kind::ClientCreated)
+        .subject(created.client.id.as_str());
+
+    event::record(state.store(), entry).await;
 
     let view = CreatedView {
         client: created.client.into(),
@@ -322,7 +329,7 @@ struct Update {
 
 /// Answers `PATCH /clients/{id}`.
 async fn update(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(id): extract::Path<String>,
     Body(body): Body<Update>,
@@ -332,6 +339,18 @@ async fn update(
         post_logout_redirect_uris: body.post_logout_redirect_uris.clone().unwrap_or_default(),
         scopes: body.scopes.clone().unwrap_or_default(),
     };
+    let fields = super::fields(&[
+        ("name", body.name.is_some()),
+        ("redirect_uris", body.redirect_uris.is_some()),
+        (
+            "post_logout_redirect_uris",
+            body.post_logout_redirect_uris.is_some(),
+        ),
+        ("scopes", body.scopes.is_some()),
+        ("grants", body.grants.is_some()),
+        ("signing_algorithm", body.signing_algorithm.is_some()),
+        ("trusted", body.trusted.is_some()),
+    ]);
     let algorithm = body.signing_algorithm.as_deref().map(read_algorithm);
     let changes = client::Changes {
         name: body.name,
@@ -347,18 +366,29 @@ async fn update(
         .map_err(|error| lists.explain(&error))?
         .ok_or_else(Problem::not_found)?;
 
+    let entry = admin
+        .event(event::Kind::ClientUpdated)
+        .subject(id)
+        .detail("fields", fields);
+
+    event::record(state.store(), entry).await;
+
     Ok(axum::Json(client.into()))
 }
 
 /// Answers `DELETE /clients/{id}`.
 async fn remove(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(id): extract::Path<String>,
 ) -> Result<http::StatusCode, Problem> {
     if !client::delete(state.store(), &id).await? {
         return Err(Problem::not_found());
     }
+
+    let entry = admin.event(event::Kind::ClientDeleted).subject(id);
+
+    event::record(state.store(), entry).await;
 
     Ok(http::StatusCode::NO_CONTENT)
 }
@@ -372,7 +402,7 @@ struct SecretView {
 
 /// Answers `POST /clients/{id}/secret`.
 async fn rotate_secret(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(id): extract::Path<String>,
 ) -> Result<axum::Json<SecretView>, Problem> {
@@ -383,6 +413,10 @@ async fn rotate_secret(
     let Some(secret) = rotated else {
         return Err(Problem::conflict("a public client has no secret"));
     };
+
+    let entry = admin.event(event::Kind::ClientSecretRotated).subject(id);
+
+    event::record(state.store(), entry).await;
 
     Ok(axum::Json(SecretView {
         secret: secret.expose().to_owned(),

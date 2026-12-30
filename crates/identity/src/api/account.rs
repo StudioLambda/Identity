@@ -13,6 +13,7 @@ use super::Paging;
 use super::Person;
 use super::Problem;
 use super::Time;
+use crate::event;
 use crate::login;
 use crate::password;
 use crate::server;
@@ -114,6 +115,7 @@ async fn update(
     extract::State(state): extract::State<server::State>,
     Body(update): Body<Update>,
 ) -> Result<axum::Json<View>, Problem> {
+    let fields = super::fields(&[("name", update.name.is_some())]);
     let changes = user::Changes {
         name: update.name,
         ..user::Changes::default()
@@ -122,6 +124,10 @@ async fn update(
 
     // The user was deleted since the token was checked.
     let user = stored.ok_or_else(Problem::invalid_token)?;
+    let entry = person.event(event::Kind::UserUpdated);
+
+    event::record(state.store(), entry.detail("fields", fields)).await;
+
     let view = View::of(&state, user).await?;
 
     Ok(axum::Json(view))
@@ -155,7 +161,7 @@ pub(crate) async fn reauthenticate(
     };
 
     if login::authenticate(state, email, password).await?.is_none() {
-        throttle::fail(store, email, now).await?;
+        login::count_failure(state, email, &person.address).await?;
 
         return Err(Problem::invalid("current_password", "is not your password"));
     }
@@ -202,6 +208,7 @@ async fn change_password(
     let id = &person.user.id;
 
     user::change_password(state.store(), id, &hash, &person.session_id, store::now()).await?;
+    event::record(state.store(), person.event(event::Kind::PasswordSet)).await;
 
     Ok(http::StatusCode::NO_CONTENT)
 }
@@ -282,6 +289,7 @@ async fn end_other_sessions(
     extract::State(state): extract::State<server::State>,
 ) -> Result<http::StatusCode, Problem> {
     session::revoke_others(state.store(), &person.user.id, &person.session_id).await?;
+    event::record(state.store(), person.event(event::Kind::SessionRevoked)).await;
 
     Ok(http::StatusCode::NO_CONTENT)
 }
@@ -295,6 +303,10 @@ async fn end_session(
     if !session::revoke_of(state.store(), &person.user.id, &id).await? {
         return Err(Problem::not_found());
     }
+
+    let entry = person.event(event::Kind::SessionRevoked);
+
+    event::record(state.store(), entry.detail("session_id", id)).await;
 
     Ok(http::StatusCode::NO_CONTENT)
 }

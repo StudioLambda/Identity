@@ -63,6 +63,12 @@ its origin is the one of a redirect address of a registered client. Name any oth
 Everything can be managed over `/api/v1`. The contract is [`api/openapi.yaml`](api/openapi.yaml), and every instance
 serves it at `/api/v1/openapi.json`.
 
+### Audit log
+
+`/api/v1/events` tells who signed in, who failed to, and who changed what. Events are kept for 90 days.
+`IDENTITY_EVENT_RETENTION` changes that, in seconds, and `0` keeps them for good. Every instance holds all of
+them.
+
 ## License
 
 [Apache 2.0](LICENSE)

@@ -11,6 +11,7 @@ use super::Paging;
 use super::Problem;
 use super::Time;
 use super::users;
+use crate::event;
 use crate::server;
 use crate::store;
 use crate::user;
@@ -89,11 +90,18 @@ struct Create {
 
 /// Answers `POST /groups`.
 async fn create(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
     Body(body): Body<Create>,
 ) -> Result<(http::StatusCode, axum::Json<View>), Problem> {
     let created = user::create_group(state.store(), &body.name, store::now()).await?;
+
+    let entry = admin
+        .event(event::Kind::GroupCreated)
+        .subject(created.id.as_str())
+        .detail("name", created.name.as_str());
+
+    event::record(state.store(), entry).await;
 
     Ok((http::StatusCode::CREATED, axum::Json(created.into())))
 }
@@ -120,7 +128,7 @@ struct Update {
 
 /// Answers `PATCH /groups/{id}`.
 async fn update(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(id): extract::Path<String>,
     Body(body): Body<Update>,
@@ -133,18 +141,32 @@ async fn update(
 
     let renamed = user::rename_group(state.store(), &group, &name).await?;
 
+    let entry = admin
+        .event(event::Kind::GroupUpdated)
+        .subject(id)
+        .detail("name", renamed.name.as_str());
+
+    event::record(state.store(), entry).await;
+
     Ok(axum::Json(renamed.into()))
 }
 
 /// Answers `DELETE /groups/{id}`.
 async fn remove(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(id): extract::Path<String>,
 ) -> Result<http::StatusCode, Problem> {
     let group = existing(&state, &id).await?;
 
     user::delete_group(state.store(), &group).await?;
+
+    let entry = admin
+        .event(event::Kind::GroupDeleted)
+        .subject(id)
+        .detail("name", group.name);
+
+    event::record(state.store(), entry).await;
 
     Ok(http::StatusCode::NO_CONTENT)
 }
@@ -175,7 +197,7 @@ struct MemberPath {
 
 /// Answers `PUT /groups/{id}/members/{user_id}`.
 async fn add_member(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(path): extract::Path<MemberPath>,
 ) -> Result<http::StatusCode, Problem> {
@@ -184,12 +206,19 @@ async fn add_member(
 
     user::add_member(state.store(), &group.name, &user.id, store::now()).await?;
 
+    let entry = admin
+        .event(event::Kind::MemberAdded)
+        .subject(path.id)
+        .detail("user_id", user.id);
+
+    event::record(state.store(), entry).await;
+
     Ok(http::StatusCode::NO_CONTENT)
 }
 
 /// Answers `DELETE /groups/{id}/members/{user_id}`.
 async fn remove_member(
-    _: Administrator,
+    admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(path): extract::Path<MemberPath>,
 ) -> Result<http::StatusCode, Problem> {
@@ -198,6 +227,13 @@ async fn remove_member(
     if !user::remove_member(state.store(), &group.name, &path.user_id).await? {
         return Err(Problem::not_found());
     }
+
+    let entry = admin
+        .event(event::Kind::MemberRemoved)
+        .subject(path.id)
+        .detail("user_id", path.user_id);
+
+    event::record(state.store(), entry).await;
 
     Ok(http::StatusCode::NO_CONTENT)
 }

@@ -8,6 +8,7 @@ use axum::response;
 use axum::response::IntoResponse;
 
 use crate::client;
+use crate::event;
 use crate::key;
 use crate::link;
 use crate::page;
@@ -355,6 +356,13 @@ impl From<user::Error> for Problem {
             user::Error::Store(_) => Self::fault(&error),
             _ => Self::conflict(words),
         }
+    }
+}
+
+/// Hides a failure to read the audit log.
+impl From<event::Error> for Problem {
+    fn from(error: event::Error) -> Self {
+        Self::fault(&error)
     }
 }
 

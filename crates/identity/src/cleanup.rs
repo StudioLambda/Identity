@@ -1,7 +1,7 @@
 //! Removing the rows that have expired.
 //!
 //! Authorization codes, one-time links, sessions, refresh tokens and the counts of failed
-//! logins all have an end.
+//! logins all have an end, and events are kept for a time.
 //! Nothing reads them after it, and nothing else removes them, so their tables would
 //! grow forever.
 //!
@@ -77,6 +77,9 @@ pub struct Removed {
 
     /// Counts of failed logins that saw no failure for [`throttle::FORGET_AFTER`].
     pub throttles: usize,
+
+    /// The events that are older than [`config::Settings::event_retention`].
+    pub events: usize,
 }
 
 /// Provides the sum, for the log.
@@ -91,7 +94,7 @@ impl Removed {
     pub fn total(&self) -> usize {
         let grants = self.authorization_codes + self.refresh_tokens;
 
-        grants + self.links + self.sessions + self.throttles
+        grants + self.links + self.sessions + self.throttles + self.events
     }
 }
 
@@ -151,6 +154,11 @@ pub async fn run_once(
             (SELECT key FROM throttles WHERE last_failure_at <= ?1 LIMIT ?2)"
     );
 
+    let events = sql!(
+        "DELETE FROM events WHERE id IN
+            (SELECT id FROM events WHERE created_at <= ?1 LIMIT ?2)"
+    );
+
     let forget = i64::try_from(throttle::FORGET_AFTER.as_secs()).unwrap_or(i64::MAX);
     let forgotten = now.saturating_sub(forget);
 
@@ -162,7 +170,19 @@ pub async fn run_once(
         refresh_tokens: drain(store, refresh_tokens, || params!(now, batch), batch).await?,
         sessions: drain(store, sessions, || params!(now, batch, idle_since), batch).await?,
         throttles: drain(store, throttles, || params!(forgotten, batch), batch).await?,
+        events: match oldest_event(settings, now) {
+            Some(oldest) => drain(store, events, || params!(oldest, batch), batch).await?,
+            None => 0,
+        },
     })
+}
+
+/// Returns the time of the newest event that is too old to keep, or `None` when events
+/// are kept for good.
+fn oldest_event(settings: &config::Settings, now: i64) -> Option<i64> {
+    let retention = i64::try_from(settings.event_retention.as_secs()).unwrap_or(i64::MAX);
+
+    (retention > 0).then(|| now.saturating_sub(retention))
 }
 
 /// Runs one `DELETE` again and again until it finds less than a full batch, and returns

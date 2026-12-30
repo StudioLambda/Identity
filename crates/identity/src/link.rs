@@ -21,6 +21,8 @@ use hiqlite::macros::params;
 use hiqlite::macros::sql;
 
 use crate::config;
+use crate::event;
+use crate::limiter;
 use crate::page;
 use crate::password;
 use crate::secret;
@@ -506,6 +508,7 @@ async fn show(
 async fn submit(
     extract::State(state): extract::State<server::State>,
     extract::Path(token): extract::Path<String>,
+    limiter::Address(address): limiter::Address,
     headers: http::HeaderMap,
     extract::Form(form): extract::Form<Form>,
 ) -> std::result::Result<axum::response::Response, page::Error> {
@@ -537,6 +540,14 @@ async fn submit(
     if !redeem(state.store(), &token, &hash, store::now()).await? {
         return Ok(gone());
     }
+
+    let entry = event::Entry::new(event::Kind::PasswordSet)
+        .actor(user.id.as_str())
+        .subject(user.id.as_str())
+        .address(address)
+        .detail("link", true);
+
+    event::record(state.store(), entry).await;
 
     // The person signs in with the new password. The link itself signs nobody in, so a
     // second factor, once there is one, cannot be skipped with it.

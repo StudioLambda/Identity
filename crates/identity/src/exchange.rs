@@ -28,7 +28,9 @@ use axum::routing;
 use base64::Engine;
 
 use crate::client;
+use crate::event;
 use crate::grant;
+use crate::limiter;
 use crate::oauth;
 use crate::oauth::Failure;
 use crate::server;
@@ -198,15 +200,35 @@ pub(crate) async fn authenticate(
     Ok(client)
 }
 
+/// The client that proved itself at the token endpoint, and where it calls from.
+struct Sender<'a> {
+    /// The client.
+    client: &'a client::Client,
+
+    /// The address of the request.
+    address: &'a str,
+}
+
+/// Provides what the audit log needs from the client.
+impl Sender<'_> {
+    /// Starts an event that the client caused.
+    fn event(&self, kind: event::Kind) -> event::Entry {
+        event::Entry::new(kind)
+            .actor(self.client.id.as_str())
+            .address(self.address)
+    }
+}
+
 /// Answers `POST /oauth/token`.
 async fn token(
     extract::State(state): extract::State<server::State>,
+    limiter::Address(address): limiter::Address,
     headers: http::HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let parameters = oauth::Parameters::parse(&body);
 
-    match respond(&state, &headers, &parameters).await {
+    match respond(&state, &headers, &parameters, &address).await {
         Ok(tokens) => axum::Json(tokens).into_response(),
         Err(failure) => failure.into_response(),
     }
@@ -217,6 +239,7 @@ async fn respond(
     state: &server::State,
     headers: &http::HeaderMap,
     parameters: &oauth::Parameters,
+    address: &str,
 ) -> Result<Tokens, Failure> {
     if parameters.has_repeats() {
         return Err(Failure::invalid_request("a parameter is repeated"));
@@ -240,10 +263,15 @@ async fn respond(
         ));
     }
 
+    let sender = Sender {
+        client: &client,
+        address,
+    };
+
     match grant {
-        client::Grant::AuthorizationCode => authorization_code(state, &client, parameters).await,
-        client::Grant::RefreshToken => refresh_token(state, &client, parameters).await,
-        client::Grant::ClientCredentials => client_credentials(state, &client, parameters),
+        client::Grant::AuthorizationCode => authorization_code(state, &sender, parameters).await,
+        client::Grant::RefreshToken => refresh_token(state, &sender, parameters).await,
+        client::Grant::ClientCredentials => client_credentials(state, &sender, parameters).await,
     }
 }
 
@@ -254,9 +282,10 @@ async fn respond(
 /// verifier or a wrong redirect address ends this login.
 async fn authorization_code(
     state: &server::State,
-    client: &client::Client,
+    sender: &Sender<'_>,
     parameters: &oauth::Parameters,
 ) -> Result<Tokens, Failure> {
+    let client = sender.client;
     let required = |name, missing| {
         parameters
             .get(name)
@@ -277,7 +306,7 @@ async fn authorization_code(
             // Whoever traded the code first may not be the client. Its refresh tokens end.
             let reason = "an authorization code was presented twice";
 
-            end_family(state, client, &granted.id, reason).await?;
+            end_family(state, sender, &granted.id, &granted.user_id, reason).await?;
 
             return Err(Failure::invalid_grant("the code is not valid"));
         }
@@ -309,20 +338,34 @@ async fn authorization_code(
         tokens.refresh_token = Some(refresh.expose().to_owned());
     }
 
+    let entry = sender
+        .event(event::Kind::TokensGranted)
+        .subject(granted.user_id.as_str())
+        .detail("grant", client::Grant::AuthorizationCode.as_str())
+        .detail("scope", tokens.scope.as_str());
+
+    event::record(state.store(), entry).await;
+
     Ok(tokens)
 }
 
 /// Ends every refresh token of a login after a sign of theft, and logs why.
 async fn end_family(
     state: &server::State,
-    client: &client::Client,
+    sender: &Sender<'_>,
     family_id: &str,
+    user_id: &str,
     reason: &'static str,
 ) -> Result<(), Failure> {
+    let client = sender.client;
     let revoked = grant::revoke_family(state.store(), family_id).await;
     let ended = revoked.map_err(|error| Failure::fault(&error))?;
 
     tracing::warn!(client = client.id, family = family_id, ended, "{reason}");
+
+    let entry = sender.event(event::Kind::RefreshReused).subject(user_id);
+
+    event::record(state.store(), entry).await;
 
     Ok(())
 }
@@ -353,9 +396,10 @@ fn narrowed_scope(parameters: &oauth::Parameters, granted: &str) -> Result<Strin
 /// person signs in again.
 async fn refresh_token(
     state: &server::State,
-    client: &client::Client,
+    sender: &Sender<'_>,
     parameters: &oauth::Parameters,
 ) -> Result<Tokens, Failure> {
+    let client = sender.client;
     let refused = || Failure::invalid_grant("the refresh token is not valid");
     let twice = "a refresh token was presented twice";
     let presented = parameters
@@ -368,7 +412,7 @@ async fn refresh_token(
         .ok_or_else(refused)?;
 
     if held.rotated_at.is_some() {
-        end_family(state, client, &held.family_id, twice).await?;
+        end_family(state, sender, &held.family_id, &held.user_id, twice).await?;
 
         return Err(refused());
     }
@@ -384,7 +428,7 @@ async fn refresh_token(
 
     // Another request used the token between our read and our write.
     let Some(successor) = rotated.map_err(|error| Failure::fault(&error))? else {
-        end_family(state, client, &held.family_id, twice).await?;
+        end_family(state, sender, &held.family_id, &held.user_id, twice).await?;
 
         return Err(refused());
     };
@@ -543,11 +587,12 @@ fn access_token(
 /// The token is about the client: `sub` is its id, and there is no session. Its scopes
 /// are the ones the request asks for, which must all be registered for the client, or
 /// every registered scope when the request names none.
-fn client_credentials(
+async fn client_credentials(
     state: &server::State,
-    client: &client::Client,
+    sender: &Sender<'_>,
     parameters: &oauth::Parameters,
 ) -> Result<Tokens, Failure> {
+    let client = sender.client;
     // Registration refuses this grant for a public client. This holds even if a row says
     // otherwise.
     if client.kind != client::Kind::Confidential {
@@ -580,5 +625,14 @@ fn client_credentials(
         session_id: None,
     };
 
-    access_token(state, client, &subject, &scopes.join(" "), store::now())
+    let tokens = access_token(state, client, &subject, &scopes.join(" "), store::now())?;
+    let entry = sender
+        .event(event::Kind::TokensGranted)
+        .subject(client.id.as_str())
+        .detail("grant", client::Grant::ClientCredentials.as_str())
+        .detail("scope", tokens.scope.as_str());
+
+    event::record(state.store(), entry).await;
+
+    Ok(tokens)
 }

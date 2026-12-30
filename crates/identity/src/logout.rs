@@ -26,6 +26,8 @@ use axum::response::IntoResponse;
 use axum::routing;
 
 use crate::client;
+use crate::event;
+use crate::limiter;
 use crate::oauth;
 use crate::page;
 use crate::server;
@@ -144,9 +146,29 @@ impl<'a> Request<'a> {
     }
 }
 
+/// Ends the session of the person who signs out, and records it.
+async fn end(
+    state: &server::State,
+    current: &session::Session,
+    address: &str,
+) -> Result<(), page::Error> {
+    session::revoke(state.store(), &current.id).await?;
+
+    let entry = event::Entry::new(event::Kind::LoggedOut)
+        .actor(current.user_id.as_str())
+        .subject(current.user_id.as_str())
+        .address(address)
+        .detail("session_id", current.id.as_str());
+
+    event::record(state.store(), entry).await;
+
+    Ok(())
+}
+
 /// Answers `GET` and `POST /oauth/logout`.
 async fn logout(
     extract::State(state): extract::State<server::State>,
+    limiter::Address(address): limiter::Address,
     headers: http::HeaderMap,
     extract::RawForm(encoded): extract::RawForm,
 ) -> Result<axum::response::Response, page::Error> {
@@ -177,13 +199,13 @@ async fn logout(
             return Ok(refusal.into_response());
         }
 
-        session::revoke(state.store(), &current.id).await?;
+        end(&state, &current, &address).await?;
 
         return finish(&state, &request, Leave::Forward);
     }
 
     if request.proves(&current) {
-        session::revoke(state.store(), &current.id).await?;
+        end(&state, &current, &address).await?;
 
         return finish(&state, &request, Leave::Redirect);
     }
