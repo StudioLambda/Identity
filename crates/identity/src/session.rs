@@ -1,0 +1,607 @@
+//! Browser sessions: what a login leaves behind, and what the next request shows.
+//!
+//! A session is a row of `sessions` and a cookie. The cookie carries a random
+//! [`secret::Token`], the row holds its digest, and nothing else is kept in the browser.
+//! Every instance reads the same table, so any of them recognizes the session, and
+//! deleting the row ends it everywhere.
+//!
+//! - [`start`] creates a session at a login. Every login gets a new one.
+//! - [`find`] turns the cookie of a request back into a [`Session`], and refuses one that
+//!   has expired or has been idle too long.
+//! - [`revoke`] and [`revoke_all`] end sessions before their time.
+
+use std::time::Duration;
+
+use axum::http;
+use hiqlite::macros::params;
+use hiqlite::macros::sql;
+
+use crate::config;
+use crate::secret;
+use crate::store;
+
+/// The name of the session cookie. The `__Host-` prefix makes a browser refuse it unless
+/// it is `Secure`, has `Path=/` and no `Domain`, so no other host or subdomain can set it.
+pub const COOKIE: &str = "__Host-identity";
+
+/// The name of the session cookie on an issuer without TLS, which only a loopback address
+/// may be. A browser accepts the `__Host-` prefix only over TLS.
+pub const INSECURE_COOKIE: &str = "identity";
+
+/// How often the last use of a session is written. Every write is replicated to every
+/// instance, so a busy session costs one write a minute and not one per request.
+pub const TOUCH_INTERVAL: Duration = Duration::from_mins(1);
+
+/// The longest user agent kept with a session, in bytes. It is shown to the user to tell
+/// sessions apart and has no other use.
+const MAX_USER_AGENT_LENGTH: usize = 256;
+
+/// The result of an operation on sessions.
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Why an operation on sessions failed.
+///
+/// # Examples
+///
+/// ```
+/// use identity::session;
+///
+/// fn status(error: &session::Error) -> u16 {
+///     match error {
+///         session::Error::Token(_) => 500,
+///         session::Error::Store(_) => 503,
+///     }
+/// }
+/// # let _ = status;
+/// ```
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The system gave no random bytes for the cookie value.
+    #[error("making a session id")]
+    Token(#[from] secret::Error),
+
+    /// The store refused a read or a write.
+    #[error("querying the store for sessions")]
+    Store(#[source] hiqlite::Error),
+}
+
+/// A session of a signed-in user.
+///
+/// # Examples
+///
+/// ```no_run
+/// # fn run(session: &identity::session::Session) {
+/// println!("{} signed in at {} with {:?}", session.user_id, session.created_at, session.amr);
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Session {
+    /// The id of the session, a UUID version 7. It is the `sid` of tokens and is no secret.
+    pub id: String,
+
+    /// The user who signed in.
+    pub user_id: String,
+
+    /// When the user signed in, in Unix seconds.
+    pub created_at: i64,
+
+    /// How the user signed in, as RFC 8176 values: `pwd`, and `otp` and `mfa` with a
+    /// second factor.
+    pub amr: Vec<String>,
+
+    /// When the session ends whatever its use, in Unix seconds.
+    pub expires_at: i64,
+
+    /// When the session was last used, to the minute.
+    pub last_seen_at: i64,
+
+    /// The user agent of the browser that signed in.
+    pub user_agent: String,
+
+    /// The address the login came from.
+    pub address: String,
+}
+
+/// Reads a session from its columns.
+impl From<&mut hiqlite::Row<'_>> for Session {
+    fn from(row: &mut hiqlite::Row<'_>) -> Self {
+        let amr: String = row.get("amr");
+
+        Self {
+            id: row.get("id"),
+            user_id: row.get("user_id"),
+            created_at: row.get("created_at"),
+            amr: amr
+                .split(' ')
+                .filter(|method| !method.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            expires_at: row.get("expires_at"),
+            last_seen_at: row.get("last_seen_at"),
+            user_agent: row.get("user_agent"),
+            address: row.get("address"),
+        }
+    }
+}
+
+/// What a login knows when it starts a session.
+///
+/// # Examples
+///
+/// ```
+/// use identity::session;
+///
+/// let login = session::Login::new("a-user-id", ["pwd"])
+///     .user_agent("Mozilla/5.0")
+///     .address("203.0.113.7");
+/// # let _ = login;
+/// ```
+#[derive(Debug, Clone)]
+pub struct Login {
+    /// The user who signed in.
+    user_id: String,
+
+    /// How the user signed in.
+    amr: Vec<String>,
+
+    /// The user agent of the browser, empty when it sent none.
+    user_agent: String,
+
+    /// The address of the browser, empty when it is not known.
+    address: String,
+}
+
+/// Provides the constructor and the two optional facts about the browser.
+impl Login {
+    /// Describes a login of `user_id` with the given authentication methods.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let login = identity::session::Login::new("a-user-id", ["pwd", "otp", "mfa"]);
+    /// # let _ = login;
+    /// ```
+    pub fn new(
+        user_id: impl Into<String>,
+        amr: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            user_id: user_id.into(),
+            amr: amr.into_iter().map(Into::into).collect(),
+            user_agent: String::new(),
+            address: String::new(),
+        }
+    }
+
+    /// Sets the user agent of the browser. Only its first 256 bytes are kept.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let login = identity::session::Login::new("a-user-id", ["pwd"]).user_agent("curl/8");
+    /// # let _ = login;
+    /// ```
+    #[must_use]
+    pub fn user_agent(mut self, user_agent: impl Into<String>) -> Self {
+        let mut text: String = user_agent.into();
+        let mut end = text.len().min(MAX_USER_AGENT_LENGTH);
+
+        // A cut in the middle of a character would panic, so move back to a boundary.
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+
+        text.truncate(end);
+        self.user_agent = text;
+
+        self
+    }
+
+    /// Sets the address the login came from.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let login = identity::session::Login::new("a-user-id", ["pwd"]).address("203.0.113.7");
+    /// # let _ = login;
+    /// ```
+    #[must_use]
+    pub fn address(mut self, address: impl Into<String>) -> Self {
+        self.address = address.into();
+
+        self
+    }
+}
+
+/// A session that was just created, with the one copy of its cookie value.
+///
+/// # Examples
+///
+/// ```no_run
+/// # fn run(started: &identity::session::Started, settings: &identity::config::Settings) {
+/// let header = identity::session::cookie(settings, &started.token);
+/// # let _ = header;
+/// # }
+/// ```
+#[derive(Debug)]
+pub struct Started {
+    /// The session as it was stored.
+    pub session: Session,
+
+    /// The value for the cookie. It exists only here and in the browser.
+    pub token: secret::Token,
+}
+
+/// Returns the number of whole seconds in `duration`.
+fn seconds(duration: Duration) -> i64 {
+    i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
+}
+
+/// Creates a session for a login and returns it with its cookie value.
+///
+/// A login always gets a new session with a new id, even when the browser already had
+/// one, so an id planted before the login is worth nothing after it.
+///
+/// # Errors
+///
+/// Returns [`Error::Token`] when the system has no randomness, and [`Error::Store`] when
+/// the store refuses the write, which includes a user that does not exist.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, settings: &identity::config::Settings)
+/// # -> Result<(), identity::session::Error> {
+/// use identity::session;
+/// use identity::store;
+///
+/// let login = session::Login::new("a-user-id", ["pwd"]);
+/// let started = session::start(store, settings, &login, store::now()).await?;
+///
+/// println!("session {}", started.session.id);
+/// # Ok(())
+/// # }
+/// ```
+pub async fn start(
+    store: &store::Store,
+    settings: &config::Settings,
+    login: &Login,
+    now: i64,
+) -> Result<Started> {
+    let token = secret::Token::generate()?;
+
+    let session = Session {
+        id: uuid::Uuid::now_v7().to_string(),
+        user_id: login.user_id.clone(),
+        created_at: now,
+        amr: login.amr.clone(),
+        expires_at: now.saturating_add(seconds(settings.session_ttl)),
+        last_seen_at: now,
+        user_agent: login.user_agent.clone(),
+        address: login.address.clone(),
+    };
+
+    let insert = sql!(
+        "INSERT INTO sessions
+            (id, token_digest, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?4, ?7, ?8)"
+    );
+
+    let parameters = params!(
+        session.id.clone(),
+        token.digest().to_hex(),
+        session.user_id.clone(),
+        now,
+        session.amr.join(" "),
+        session.expires_at,
+        session.user_agent.clone(),
+        session.address.clone()
+    );
+
+    store
+        .client()
+        .execute(insert, parameters)
+        .await
+        .map_err(Error::Store)?;
+
+    Ok(Started { session, token })
+}
+
+/// Returns the session a cookie value belongs to, if it is still good at `now`.
+///
+/// A session is good until its expiry and while it has been used within
+/// [`config::Settings::session_idle_ttl`]. Using it here counts: when the last recorded
+/// use is older than [`TOUCH_INTERVAL`], the new one is written.
+///
+/// The row is read from the local copy first. When it is not there, the read is repeated
+/// through the leader before the answer is no, because the login may have happened on
+/// another instance a moment ago.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when a read or the write fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, settings: &identity::config::Settings, value: &str)
+/// # -> Result<(), identity::session::Error> {
+/// use identity::session;
+/// use identity::store;
+///
+/// match session::find(store, settings, value, store::now()).await? {
+///     Some(session) => println!("signed in as {}", session.user_id),
+///     None => println!("not signed in"),
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub async fn find(
+    store: &store::Store,
+    settings: &config::Settings,
+    token: &str,
+    now: i64,
+) -> Result<Option<Session>> {
+    // Every real value has this length. Anything else is not worth a read through the leader.
+    if token.len() != secret::TOKEN_LENGTH {
+        return Ok(None);
+    }
+
+    let digest = secret::Digest::of(token).to_hex();
+
+    let query = sql!(
+        "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address
+        FROM sessions WHERE token_digest = ?1"
+    );
+
+    let local = store
+        .client()
+        .query_map_optional(query, params!(digest.clone()))
+        .await;
+
+    let found = match local.map_err(Error::Store)? {
+        Some(session) => Some(session),
+        None => read_through_leader(store, digest).await?,
+    };
+
+    let Some(mut session) = found else {
+        return Ok(None);
+    };
+
+    let idle = now.saturating_sub(session.last_seen_at);
+
+    if now >= session.expires_at || idle >= seconds(settings.session_idle_ttl) {
+        return Ok(None);
+    }
+
+    if idle >= seconds(TOUCH_INTERVAL) {
+        touch(store, &session.id, now).await?;
+        session.last_seen_at = now;
+    }
+
+    Ok(Some(session))
+}
+
+/// Reads a session by its digest through the leader, which sees every committed write.
+async fn read_through_leader(store: &store::Store, digest: String) -> Result<Option<Session>> {
+    let query = sql!(
+        "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address
+        FROM sessions WHERE token_digest = ?1"
+    );
+
+    let policy = hiqlite::ReadPolicy::ReadIndex;
+    let read = store
+        .client()
+        .query_consistent_map(query, params!(digest), policy)
+        .await;
+
+    Ok(read.map_err(Error::Store)?.into_iter().next())
+}
+
+/// Records that a session was used at `now`, unless a later use is already recorded.
+async fn touch(store: &store::Store, id: &str, now: i64) -> Result<()> {
+    let update = sql!("UPDATE sessions SET last_seen_at = ?2 WHERE id = ?1 AND last_seen_at < ?2");
+
+    store
+        .client()
+        .execute(update, params!(id.to_owned(), now))
+        .await
+        .map_err(Error::Store)?;
+
+    Ok(())
+}
+
+/// Ends one session. Returns whether it existed.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the store refuses the write.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, id: &str) -> Result<(), identity::session::Error> {
+/// identity::session::revoke(store, id).await?;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn revoke(store: &store::Store, id: &str) -> Result<bool> {
+    let delete = sql!("DELETE FROM sessions WHERE id = ?1");
+    let deleted = store.client().execute(delete, params!(id.to_owned())).await;
+
+    Ok(deleted.map_err(Error::Store)? > 0)
+}
+
+/// Ends every session of a user, and returns how many there were.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the store refuses the write.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, user_id: &str) -> Result<(), identity::session::Error> {
+/// let ended = identity::session::revoke_all(store, user_id).await?;
+///
+/// println!("{ended} sessions ended");
+/// # Ok(())
+/// # }
+/// ```
+pub async fn revoke_all(store: &store::Store, user_id: &str) -> Result<usize> {
+    let delete = sql!("DELETE FROM sessions WHERE user_id = ?1");
+    let deleted = store
+        .client()
+        .execute(delete, params!(user_id.to_owned()))
+        .await;
+
+    deleted.map_err(Error::Store)
+}
+
+/// Returns the sessions of a user that have not reached their expiry at `now`, newest
+/// first.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the read fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, user_id: &str) -> Result<(), identity::session::Error> {
+/// use identity::store;
+///
+/// for session in identity::session::list(store, user_id, store::now()).await? {
+///     println!("{} from {}", session.id, session.address);
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub async fn list(store: &store::Store, user_id: &str, now: i64) -> Result<Vec<Session>> {
+    let query = sql!(
+        "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address
+        FROM sessions WHERE user_id = ?1 AND expires_at > ?2 ORDER BY id DESC"
+    );
+
+    let rows = store
+        .client()
+        .query_map(query, params!(user_id.to_owned(), now))
+        .await;
+
+    rows.map_err(Error::Store)
+}
+
+/// Returns the name of the session cookie for this deployment: [`COOKIE`], or
+/// [`INSECURE_COOKIE`] when the issuer has no TLS.
+///
+/// # Examples
+///
+/// ```
+/// use identity::config;
+/// use identity::session;
+///
+/// let settings = config::Settings::builder("data", "https://id.example.com")
+///     .master_key(config::MasterKey::new([7; 32]))
+///     .build()?;
+///
+/// assert_eq!(session::cookie_name(&settings), "__Host-identity");
+/// # Ok::<(), config::Error>(())
+/// ```
+pub fn cookie_name(settings: &config::Settings) -> &'static str {
+    if is_secure(settings) {
+        COOKIE
+    } else {
+        INSECURE_COOKIE
+    }
+}
+
+/// Tells whether the issuer is served over TLS, which every issuer but a loopback one is.
+fn is_secure(settings: &config::Settings) -> bool {
+    settings.issuer.starts_with("https://")
+}
+
+/// Builds the `Set-Cookie` value that gives a browser its session.
+///
+/// The cookie is `HttpOnly`, so no script reads it. It is `SameSite=Lax`, so it is sent
+/// when the user arrives from an app, which the authorization flow needs, and not with a
+/// form another site posts. It is `Secure` and host-only over TLS, and it lasts as long as
+/// the session may.
+///
+/// # Examples
+///
+/// ```
+/// use identity::config;
+/// use identity::secret;
+/// use identity::session;
+///
+/// let settings = config::Settings::builder("data", "https://id.example.com")
+///     .master_key(config::MasterKey::new([7; 32]))
+///     .build()?;
+/// let token = secret::Token::generate()?;
+/// let cookie = session::cookie(&settings, &token);
+///
+/// assert!(cookie.starts_with("__Host-identity="));
+/// assert!(cookie.ends_with("; Path=/; HttpOnly; SameSite=Lax; Max-Age=1209600; Secure"));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn cookie(settings: &config::Settings, token: &secret::Token) -> String {
+    let name = cookie_name(settings);
+    let value = token.expose();
+    let max_age = settings.session_ttl.as_secs();
+    let secure = if is_secure(settings) { "; Secure" } else { "" };
+
+    format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}")
+}
+
+/// Builds the `Set-Cookie` value that makes a browser forget its session.
+///
+/// # Examples
+///
+/// ```
+/// use identity::config;
+/// use identity::session;
+///
+/// let settings = config::Settings::builder("data", "http://localhost:8080")
+///     .master_key(config::MasterKey::new([7; 32]))
+///     .build()?;
+///
+/// assert_eq!(
+///     session::clear_cookie(&settings),
+///     "identity=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+/// );
+/// # Ok::<(), config::Error>(())
+/// ```
+pub fn clear_cookie(settings: &config::Settings) -> String {
+    let name = cookie_name(settings);
+    let secure = if is_secure(settings) { "; Secure" } else { "" };
+
+    format!("{name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}")
+}
+
+/// Returns the value of the cookie `name` in the headers of a request, if it is there.
+///
+/// # Examples
+///
+/// ```
+/// use axum::http;
+/// use identity::session;
+///
+/// let mut headers = http::HeaderMap::new();
+///
+/// headers.insert(http::header::COOKIE, http::HeaderValue::from_static("theme=dark; identity=abc"));
+///
+/// assert_eq!(session::read_cookie(&headers, "identity"), Some("abc"));
+/// assert_eq!(session::read_cookie(&headers, "other"), None);
+/// ```
+pub fn read_cookie<'a>(headers: &'a http::HeaderMap, name: &str) -> Option<&'a str> {
+    let lines = headers.get_all(http::header::COOKIE).into_iter();
+    let pairs = lines
+        .filter_map(|line| line.to_str().ok())
+        .flat_map(|line| line.split(';'));
+    let mut values = pairs.filter_map(|pair| pair.trim().split_once('='));
+
+    values
+        .find(|(found, _)| *found == name)
+        .map(|(_, value)| value)
+}

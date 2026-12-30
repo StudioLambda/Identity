@@ -65,3 +65,7 @@ harness = false
 [[test]]
 name = "user"
 harness = false
+
+[[test]]
+name = "session"
+harness = false

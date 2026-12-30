@@ -10,6 +10,7 @@
 //! - [`password`]: the password policy, and Argon2id hashing behind a limit.
 //! - [`secret`]: random tokens, their digests, and sealing under the master key.
 //! - [`server`]: the HTTP server, its shared [`server::State`] and its routes.
+//! - [`session`]: browser sessions, their cookie and their expiry.
 //! - [`store`]: the embedded, replicated SQLite every instance carries.
 //! - [`token`]: the claims of ID and access tokens, signing them and verifying our own.
 //! - [`user`]: the people who sign in, and their groups.
@@ -20,6 +21,7 @@ pub mod oauth;
 pub mod password;
 pub mod secret;
 pub mod server;
+pub mod session;
 pub mod store;
 pub mod token;
 pub mod user;

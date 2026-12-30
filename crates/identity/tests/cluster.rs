@@ -31,7 +31,7 @@ const CREATE: &str =
 type Case = (&'static str, fn(&mut common::cluster::Cluster));
 
 /// The tests, in the order they run.
-const CASES: [Case; 7] = [
+const CASES: [Case; 8] = [
     (
         "nodes_that_start_together_create_one_active_key_per_algorithm",
         nodes_that_start_together_create_one_active_key_per_algorithm,
@@ -43,6 +43,10 @@ const CASES: [Case; 7] = [
     (
         "promotions_started_on_two_nodes_leave_one_active_key",
         promotions_started_on_two_nodes_leave_one_active_key,
+    ),
+    (
+        "session_started_on_one_node_is_accepted_by_the_others_at_once",
+        session_started_on_one_node_is_accepted_by_the_others_at_once,
     ),
     (
         "row_written_through_one_node_is_read_through_the_others",
@@ -435,4 +439,48 @@ fn promotions_started_on_two_nodes_leave_one_active_key(cluster: &mut common::cl
 
     // Leave the table as the other tests expect it: only active keys.
     rotate(cluster.node(1), start + 10 * 60 + 60 * 60);
+}
+
+fn session_started_on_one_node_is_accepted_by_the_others_at_once(
+    cluster: &mut common::cluster::Cluster,
+) {
+    let now = identity::store::now();
+
+    // Many rounds, so that some lookups arrive before the row has reached the local copy
+    // of the node that is asked, and the read through the leader has to answer.
+    for round in 0..40 {
+        let writer = round % 3 + 1;
+        let node = cluster.node(writer);
+        let draft = identity::user::Draft::new(common::unique_email());
+        let user = node
+            .block_on(identity::user::create(node.store(), &draft, now))
+            .unwrap();
+        let login = identity::session::Login::new(user.id, ["pwd"]);
+        let started = node
+            .block_on(identity::session::start(
+                node.store(),
+                node.settings(),
+                &login,
+                now,
+            ))
+            .unwrap();
+
+        for reader in (1..=3).filter(|&id| id != writer) {
+            let node = cluster.node(reader);
+            let found = node
+                .block_on(identity::session::find(
+                    node.store(),
+                    node.settings(),
+                    started.token.expose(),
+                    now,
+                ))
+                .unwrap();
+
+            assert_eq!(
+                found.as_ref(),
+                Some(&started.session),
+                "node {reader}, round {round}"
+            );
+        }
+    }
 }
