@@ -454,6 +454,19 @@ impl Pending {
 
         self.target.location(issuer, &answer)
     }
+
+    /// Drops the scopes the person who is signed in may not grant.
+    pub(crate) async fn limit_scopes(
+        &mut self,
+        state: &server::State,
+        user_id: &str,
+    ) -> Result<(), page::Error> {
+        let asked = std::mem::take(&mut self.request.scopes);
+
+        self.request.scopes = user::allowed_scopes(state.store(), user_id, asked).await?;
+
+        Ok(())
+    }
 }
 
 /// What the checks that need no session make of a request.
@@ -503,23 +516,28 @@ async fn authorize(
     let parameters = oauth::Parameters::parse(&encoded);
     let issuer = state.settings().issuer.as_str();
 
-    let pending = match check(&state, &parameters).await? {
+    let mut pending = match check(&state, &parameters).await? {
         Checked::Invalid => return Ok(invalid()),
         Checked::Refused(response) => return Ok(response),
         Checked::Valid(pending) => *pending,
     };
+
+    let now = store::now();
+    let current = signed_in(&state, &headers, now).await?;
+
+    let Some(current) = current.filter(|current| pending.request.accepts(current, now)) else {
+        let prompt = pending.request.prompt;
+
+        return Ok(ask_to_sign_in(&parameters, &pending.target, issuer, prompt));
+    };
+
+    pending.limit_scopes(&state, &current.user_id).await?;
 
     let Pending {
         client,
         target,
         request,
     } = pending;
-    let now = store::now();
-    let current = signed_in(&state, &headers, now).await?;
-
-    let Some(current) = current.filter(|current| request.accepts(current, now)) else {
-        return Ok(ask_to_sign_in(&parameters, &target, issuer, request.prompt));
-    };
 
     if needs_consent(&state, &client, &current.user_id, &request).await? {
         return Ok(ask_for_consent(

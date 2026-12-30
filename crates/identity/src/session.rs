@@ -560,8 +560,27 @@ pub async fn revoke_all(store: &store::Store, user_id: &str) -> Result<usize> {
     deleted.map_err(Error::Store)
 }
 
-/// Returns the sessions of a user that have not reached their expiry at `now`, newest
-/// first.
+/// Ends one session of a user. Returns whether the user had it, so that the id of a session
+/// of someone else is as good as none.
+pub(crate) async fn revoke_of(store: &store::Store, user_id: &str, id: &str) -> Result<bool> {
+    let delete = sql!("DELETE FROM sessions WHERE id = ?1 AND user_id = ?2");
+    let parameters = params!(id.to_owned(), user_id.to_owned());
+    let deleted = store.client().execute(delete, parameters).await;
+
+    Ok(deleted.map_err(Error::Store)? > 0)
+}
+
+/// Ends every session of a user but the one with the id `kept`.
+pub(crate) async fn revoke_others(store: &store::Store, user_id: &str, kept: &str) -> Result<()> {
+    let delete = sql!("DELETE FROM sessions WHERE user_id = ?1 AND id != ?2");
+    let parameters = params!(user_id.to_owned(), kept.to_owned());
+    let deleted = store.client().execute(delete, parameters).await;
+
+    deleted.map(|_| ()).map_err(Error::Store)
+}
+
+/// Returns a page of the sessions of a user that are still good at `now`, the newest first.
+/// The page goes on after the id in [`store::Page::after`].
 ///
 /// # Errors
 ///
@@ -570,25 +589,43 @@ pub async fn revoke_all(store: &store::Store, user_id: &str) -> Result<usize> {
 /// # Examples
 ///
 /// ```no_run
-/// # async fn run(store: &identity::store::Store, user_id: &str) -> Result<(), identity::session::Error> {
+/// # async fn run(state: &identity::server::State, user_id: &str) -> Result<(), identity::session::Error> {
+/// use identity::session;
 /// use identity::store;
 ///
-/// for session in identity::session::list(store, user_id, store::now()).await? {
+/// let page = store::Page::first(50);
+/// let settings = state.settings();
+///
+/// for session in session::list(state.store(), settings, user_id, &page, store::now()).await? {
 ///     println!("{} from {}", session.id, session.address);
 /// }
 /// # Ok(())
 /// # }
 /// ```
-pub async fn list(store: &store::Store, user_id: &str, now: i64) -> Result<Vec<Session>> {
+pub async fn list(
+    store: &store::Store,
+    settings: &config::Settings,
+    user_id: &str,
+    page: &store::Page,
+    now: i64,
+) -> Result<Vec<Session>> {
     let query = sql!(
         "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address
-        FROM sessions WHERE user_id = ?1 AND expires_at > ?2 ORDER BY id DESC"
+        FROM sessions
+        WHERE user_id = ?1 AND expires_at > ?2 AND last_seen_at > ?3 AND (?4 IS NULL OR id < ?4)
+        ORDER BY id DESC LIMIT ?5"
     );
 
-    let rows = store
-        .client()
-        .query_map(query, params!(user_id.to_owned(), now))
-        .await;
+    let idle_since = now.saturating_sub(seconds(settings.session_idle_ttl));
+    let parameters = params!(
+        user_id.to_owned(),
+        now,
+        idle_since,
+        page.after.clone(),
+        i64::from(page.limit)
+    );
+
+    let rows = store.client().query_map(query, parameters).await;
 
     rows.map_err(Error::Store)
 }

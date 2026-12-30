@@ -11,6 +11,7 @@
 //! - [`client`]: the registered applications, their secrets and their redirect rules.
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
 //! - [`consent`]: what each user allowed each client to see, and the page that asks.
+//! - `cors`: which web applications may read answers from a browser.
 //! - [`exchange`]: the token endpoint, where a client trades a code for tokens.
 //! - [`grant`]: what a login grants a client, and the authorization code that carries it.
 //! - [`introspect`]: ending a token, and asking whether one is still good.
@@ -38,6 +39,7 @@ pub mod cleanup;
 pub mod client;
 pub mod config;
 pub mod consent;
+mod cors;
 pub mod exchange;
 pub mod grant;
 pub mod introspect;

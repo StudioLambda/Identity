@@ -1160,6 +1160,35 @@ pub async fn rotate(
     Ok(steps)
 }
 
+/// Rotates because someone asked: takes the steps that are due, and publishes a successor
+/// of every active key that has none and was not promoted by this very call.
+///
+/// Asking twice does no more than asking once, because the successor is there already.
+/// [`rotate`] promotes it when its delay has passed.
+pub(crate) async fn rotate_now(
+    store: &store::Store,
+    settings: &config::Settings,
+    now: i64,
+) -> Result<Vec<Step>> {
+    let mut steps = rotate(store, settings, now).await?;
+
+    for algorithm in Algorithm::ALL {
+        let is_promoted =
+            |step: &Step| matches!(step, Step::Promoted(change) if change.algorithm == algorithm);
+
+        if steps.iter().any(is_promoted) {
+            continue;
+        }
+
+        let prepared = prepare(store, &settings.master_key, algorithm).await?;
+        let step = prepared.map(|id| Step::Prepared(Change { algorithm, id }));
+
+        steps.extend(step);
+    }
+
+    Ok(steps)
+}
+
 /// Performs the rotation writes that are due, once per
 /// [`config::Settings::key_refresh_interval`], for as long as it is polled, on the
 /// instance that leads the cluster. It never returns: the caller drops it at shutdown.

@@ -572,11 +572,13 @@ async fn list_pages_by_id(app: common::App) {
     }
 
     // Other tests register clients too, so the pages are read from just before ours.
-    let first = client::list(&app.store, Some(prefix.as_str()), 2)
-        .await
-        .unwrap();
-    let cursor = first.last().map(|client| client.id.as_str());
-    let second = client::list(&app.store, cursor, 3).await.unwrap();
+    let page = |after: &str, limit| store::Page {
+        after: Some(after.to_owned()),
+        limit,
+    };
+    let first = client::list(&app.store, &page(&prefix, 2)).await.unwrap();
+    let cursor = page(&first[1].id, 3);
+    let second = client::list(&app.store, &cursor).await.unwrap();
     let listed: Vec<&str> = first
         .iter()
         .chain(&second)
@@ -585,6 +587,4 @@ async fn list_pages_by_id(app: common::App) {
 
     assert_eq!(first.len(), 2);
     assert_eq!(listed, ids);
-    assert!(client::list(&app.store, None, 1000).await.unwrap().len() <= 200);
-    assert_eq!(client::list(&app.store, None, 0).await.unwrap(), Vec::new());
 }

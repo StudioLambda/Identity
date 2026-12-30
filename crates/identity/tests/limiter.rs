@@ -18,6 +18,8 @@ use axum::extract;
 use axum::http;
 use identity::config;
 use identity::limiter;
+use identity::session;
+use identity::store;
 
 mod common;
 
@@ -123,6 +125,11 @@ async fn refusal_is_a_page_at_the_login_and_json_elsewhere(app: common::App) {
     let router = router(&app, 1);
 
     open_login(&router, "203.0.113.7", None).await;
+
+    let api = send_from(&router, "203.0.113.7", None, "GET", "/api/v1/users").await;
+
+    assert!(api.headers().contains_key("retry-after"));
+    assert_eq!(common::problem_of(api).await.0, "throttled");
 
     let page = send_from(&router, "203.0.113.7", None, "GET", "/login").await;
     let token = send_from(&router, "203.0.113.7", None, "POST", "/oauth/token").await;
@@ -274,7 +281,10 @@ async fn session_records_the_address_of_the_client(app: common::App) {
 
     assert_eq!(response.status(), http::StatusCode::SEE_OTHER);
 
-    let sessions = identity::session::list(&app.store, &person.user.id, identity::store::now());
+    let settings = common::settings("unused").build().unwrap();
+    let page = store::Page::first(1);
+    let now = store::now();
+    let sessions = session::list(&app.store, &settings, &person.user.id, &page, now);
 
     assert_eq!(sessions.await.unwrap()[0].address, "198.51.100.1");
 }

@@ -299,7 +299,7 @@ async fn asked(
 
     let parameters = oauth::Parameters::parse(query.as_bytes());
 
-    let authorize::Checked::Valid(pending) = authorize::check(state, &parameters).await? else {
+    let authorize::Checked::Valid(mut pending) = authorize::check(state, &parameters).await? else {
         return Ok(Asked::Invalid);
     };
 
@@ -310,6 +310,8 @@ async fn asked(
     let Some(user) = user::find(state.store(), &current.user_id).await? else {
         return Ok(Asked::SignedOut);
     };
+
+    pending.limit_scopes(state, &user.id).await?;
 
     Ok(Asked::Ready(Box::new(Question {
         user,

@@ -201,7 +201,7 @@ impl IntoResponse for Refusal {
 
 /// Returns the token of an `Authorization: Bearer` header. The scheme matches in any
 /// case, as HTTP asks.
-fn bearer(headers: &http::HeaderMap) -> Option<&str> {
+pub(crate) fn bearer(headers: &http::HeaderMap) -> Option<&str> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = value.split_once(' ')?;
     let token = token.trim();

@@ -147,6 +147,9 @@ fn environment_rejects_malformed_values() {
         (config::CLEANUP_BATCH_SIZE, "many"),
         (config::TRUSTED_PROXIES, "10.0.0.0/33"),
         (config::TRUSTED_PROXIES, "proxy.internal"),
+        (config::CORS_ORIGINS, "admin.example.com"),
+        (config::CORS_ORIGINS, "https://admin.example.com/"),
+        (config::CORS_ORIGINS, "*"),
         (config::MASTER_KEY, "abc"),
         (config::MASTER_KEY, &"zz".repeat(32)),
     ];
@@ -397,5 +400,20 @@ fn environment_with_a_first_administrator_that_is_no_address_names_it() {
     assert_eq!(
         error.to_string(),
         "IDENTITY_BOOTSTRAP_EMAIL must be an email address"
+    );
+}
+
+#[test]
+fn cors_origins_are_a_list() {
+    let mut variables = variables();
+    let origins = "https://admin.example.com, http://localhost:5173";
+
+    variables.insert(config::CORS_ORIGINS, origins.to_owned());
+
+    let settings = read(&variables).unwrap();
+
+    assert_eq!(
+        settings.cors_origins,
+        ["https://admin.example.com", "http://localhost:5173"]
     );
 }

@@ -69,6 +69,10 @@ the root `Cargo.toml`.
   `npm ci && npm run build` there checks it and writes `crates/identity/assets/openapi.json`, which the server
   serves and CI compares.
 
+- `crates/identity/src/api.rs`: what every API handler shares. A handler takes `Administrator` or `Person` as
+  an argument to be allowed in, reads its body with `Body` and answers errors with `Problem`. One file in `api/`
+  holds the routes of one resource.
+
 Paths in the issues are relative to `crates/identity`, except `api/` and `ui/`, which sit at the root. A Rust
 client joins as `crates/identity-client` with the management API.
 

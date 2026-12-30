@@ -52,6 +52,17 @@ One address may send 600 requests a minute to the login page, the token endpoint
 `IDENTITY_ADDRESS_REQUEST_LIMIT` changes that, and `0` turns it off. Each instance counts on its own, so
 with three instances an address can reach three times the setting.
 
+### Applications in the browser
+
+An application that runs in the browser may read the answers of the token endpoint, UserInfo and the API when
+its origin is the one of a redirect address of a registered client. Name any other origin in
+`IDENTITY_CORS_ORIGINS`, separated by commas.
+
+## Management API
+
+Everything can be managed over `/api/v1`. The contract is [`api/openapi.yaml`](api/openapi.yaml), and every instance
+serves it at `/api/v1/openapi.json`.
+
 ## License
 
 [Apache 2.0](LICENSE)

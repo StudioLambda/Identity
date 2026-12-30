@@ -47,6 +47,10 @@ pub const SESSION_IDLE_TTL: &str = "IDENTITY_SESSION_IDLE_TTL";
 /// The variable that holds the networks whose `X-Forwarded-For` header is believed.
 pub const TRUSTED_PROXIES: &str = "IDENTITY_TRUSTED_PROXIES";
 
+/// The variable that holds the origins of web applications that may read answers of the API
+/// and the token endpoint from a browser, besides the origins of registered clients.
+pub const CORS_ORIGINS: &str = "IDENTITY_CORS_ORIGINS";
+
 /// The variable that holds the largest request body accepted, in bytes.
 pub const REQUEST_BODY_LIMIT: &str = "IDENTITY_REQUEST_BODY_LIMIT";
 
@@ -749,6 +753,10 @@ pub struct Settings {
     /// means the header is never believed.
     pub trusted_proxies: Vec<Network>,
 
+    /// The origins, such as `https://admin.example.com`, that may read answers from a
+    /// browser, besides the ones of registered clients.
+    pub cors_origins: Vec<String>,
+
     /// The largest request body accepted, in bytes. A larger one is refused with 413.
     pub request_body_limit: usize,
 
@@ -824,6 +832,7 @@ impl Settings {
             session_ttl: DEFAULT_SESSION_TTL,
             session_idle_ttl: DEFAULT_SESSION_IDLE_TTL,
             trusted_proxies: Vec::new(),
+            cors_origins: Vec::new(),
             request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             key_refresh_interval: DEFAULT_KEY_REFRESH_INTERVAL,
@@ -956,6 +965,10 @@ impl Settings {
             builder = builder.trusted_proxy(network.parse()?);
         }
 
+        for origin in variables.list(CORS_ORIGINS) {
+            builder = builder.cors_origin(origin);
+        }
+
         if let Some(cluster) = variables.cluster()? {
             builder = builder.cluster(cluster);
         }
@@ -1062,7 +1075,8 @@ impl Variables<'_> {
 
 /// Collects the settings of an instance and validates them all in [`Builder::build`].
 ///
-/// A setter replaces what an earlier call set, except [`Builder::trusted_proxy`], which
+/// A setter replaces what an earlier call set, except [`Builder::trusted_proxy`] and
+/// [`Builder::cors_origin`], which
 /// adds one network per call. The builder does no I/O.
 ///
 /// # Examples
@@ -1107,6 +1121,9 @@ pub struct Builder {
 
     /// See [`Settings::trusted_proxies`].
     trusted_proxies: Vec<Network>,
+
+    /// See [`Settings::cors_origins`].
+    cors_origins: Vec<String>,
 
     /// See [`Settings::request_body_limit`].
     request_body_limit: usize,
@@ -1283,6 +1300,29 @@ impl Builder {
     #[must_use]
     pub fn trusted_proxy(mut self, network: Network) -> Self {
         self.trusted_proxies.push(network);
+
+        self
+    }
+
+    /// Adds an origin whose web applications may read answers from a browser. A registered
+    /// client needs none: the origins it gets its answers on are allowed already.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let settings = config::Settings::builder("data", "https://id.example.com")
+    ///     .master_key(config::MasterKey::new([7; 32]))
+    ///     .cors_origin("https://admin.example.com")
+    ///     .build()?;
+    ///
+    /// assert_eq!(settings.cors_origins, ["https://admin.example.com"]);
+    /// # Ok::<(), config::Error>(())
+    /// ```
+    #[must_use]
+    pub fn cors_origin(mut self, origin: impl Into<String>) -> Self {
+        self.cors_origins.push(origin.into());
 
         self
     }
@@ -1595,6 +1635,12 @@ impl Builder {
             cluster.validate()?;
         }
 
+        if let Some(wrong) = self.cors_origins.iter().find(|origin| !is_origin(origin)) {
+            let reason = format!("`{wrong}` is not an origin such as https://admin.example.com");
+
+            return Err(InvalidError::new(CORS_ORIGINS, reason).into());
+        }
+
         let bootstrap_email = self
             .bootstrap_email
             .map(|email| user::normalize_email(&email))
@@ -1611,6 +1657,7 @@ impl Builder {
             session_ttl: self.session_ttl,
             session_idle_ttl: self.session_idle_ttl,
             trusted_proxies: self.trusted_proxies,
+            cors_origins: self.cors_origins,
             request_body_limit: self.request_body_limit,
             request_timeout: self.request_timeout,
             key_refresh_interval: self.key_refresh_interval,
@@ -1659,6 +1706,16 @@ fn validate_issuer(text: &str) -> Result<String> {
         )),
         _ => Err(invalid("must use https")),
     }
+}
+
+/// Returns whether `text` is an origin, written the way a browser writes it: a scheme, a
+/// host in lower case, and a port when it is not the usual one.
+fn is_origin(text: &str) -> bool {
+    url::Url::parse(text).is_ok_and(|url| {
+        let origin = url.origin();
+
+        origin.is_tuple() && origin.ascii_serialization() == text
+    })
 }
 
 /// Returns whether a host can only be reached from the machine itself.

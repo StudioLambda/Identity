@@ -1,13 +1,14 @@
 //! What every request passes through before and after its handler.
 //!
-//! [`apply`] wraps a router in three protections, from the outside in:
+//! [`apply`] wraps a router in four layers, from the outside in:
 //!
 //! 1. A request id, made here, that is on every log line of the request and on the response
 //!    as `x-request-id`, so an operator can match a report to its logs.
 //! 2. Limits: a body larger than [`config::Settings::request_body_limit`] is refused with
 //!    413, and a request slower than [`config::Settings::request_timeout`] is answered with
 //!    408 and its handler dropped.
-//! 3. The baseline browser headers, on every response that did not set its own.
+//! 3. The format of the errors of the management API, for the ones that no handler made.
+//! 4. The baseline browser headers, on every response that did not set its own.
 
 use axum::extract;
 use axum::http;
@@ -16,6 +17,7 @@ use axum::middleware;
 use axum::response;
 use tracing::Instrument;
 
+use crate::api::problem;
 use crate::config;
 
 /// The header that carries the request id on the response.
@@ -68,6 +70,7 @@ pub fn apply(router: axum::Router, settings: &config::Settings) -> axum::Router 
         .layer(extract::DefaultBodyLimit::max(settings.request_body_limit))
         .layer(timeout)
         .layer(limit)
+        .layer(middleware::from_fn(problem::problems))
         .layer(middleware::from_fn(move |request, next| {
             security_headers(strict_transport, request, next)
         }))
