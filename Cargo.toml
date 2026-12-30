@@ -27,9 +27,9 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
-# Making an RSA key is prime search, which an unoptimized build stretches from a fraction
-# of a second to many. These crates do that arithmetic, so they are optimized in every
-# profile, and the tests that start on an empty store stay fast.
+# Making an RSA key and hashing a password are heavy arithmetic, which an unoptimized build
+# stretches from a fraction of a second to many. The crates that do it are optimized in
+# every profile, so the tests that start on an empty store or sign in stay fast.
 [profile.dev.package.crypto-bigint]
 opt-level = 3
 
@@ -37,4 +37,10 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.rsa]
+opt-level = 3
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
 opt-level = 3

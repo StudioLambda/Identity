@@ -17,6 +17,8 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
+use crate::password;
+
 /// The variable that holds the directory of the embedded store.
 pub const DATA_DIR: &str = "IDENTITY_DATA_DIR";
 
@@ -730,6 +732,9 @@ pub struct Settings {
     /// reads it signs and publishes from memory.
     pub key_refresh_interval: Duration,
 
+    /// How much work hashing one password is.
+    pub password_cost: password::Cost,
+
     /// How long a signing key signs before a rotation prepares its successor.
     pub key_rotation_interval: Duration,
 
@@ -780,6 +785,7 @@ impl Settings {
             request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             key_refresh_interval: DEFAULT_KEY_REFRESH_INTERVAL,
+            password_cost: password::Cost::default(),
             key_rotation_interval: DEFAULT_KEY_ROTATION_INTERVAL,
             key_promotion_delay: DEFAULT_KEY_PROMOTION_DELAY,
             key_retirement_delay: DEFAULT_KEY_RETIREMENT_DELAY,
@@ -1045,6 +1051,9 @@ pub struct Builder {
     /// See [`Settings::key_refresh_interval`].
     key_refresh_interval: Duration,
 
+    /// See [`Settings::password_cost`].
+    password_cost: password::Cost,
+
     /// See [`Settings::key_rotation_interval`].
     key_rotation_interval: Duration,
 
@@ -1263,6 +1272,27 @@ impl Builder {
         self
     }
 
+    /// Sets how much work hashing one password is. The default is the OWASP minimum,
+    /// [`password::Cost::default`]. Raising it upgrades each user at their next login.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    /// use identity::password;
+    ///
+    /// let builder = config::Settings::builder("data", "https://id.example.com")
+    ///     .password_cost(password::Cost::new(64 * 1024, 3, 1)?);
+    /// # let _ = builder;
+    /// # Ok::<(), password::Error>(())
+    /// ```
+    #[must_use]
+    pub fn password_cost(mut self, cost: password::Cost) -> Self {
+        self.password_cost = cost;
+
+        self
+    }
+
     /// Sets how long a signing key signs before its successor is prepared. The default is
     /// [`DEFAULT_KEY_ROTATION_INTERVAL`].
     ///
@@ -1404,6 +1434,7 @@ impl Builder {
             request_body_limit: self.request_body_limit,
             request_timeout: self.request_timeout,
             key_refresh_interval: self.key_refresh_interval,
+            password_cost: self.password_cost,
             key_rotation_interval: self.key_rotation_interval,
             key_promotion_delay: self.key_promotion_delay,
             key_retirement_delay: self.key_retirement_delay,
