@@ -31,7 +31,7 @@ const CREATE: &str =
 type Case = (&'static str, fn(&mut common::cluster::Cluster));
 
 /// The tests, in the order they run.
-const CASES: [Case; 14] = [
+const CASES: [Case; 15] = [
     (
         "nodes_that_start_together_create_one_active_key_per_algorithm",
         nodes_that_start_together_create_one_active_key_per_algorithm,
@@ -79,6 +79,10 @@ const CASES: [Case; 14] = [
     (
         "node_started_on_an_empty_directory_copies_the_data",
         node_started_on_an_empty_directory_copies_the_data,
+    ),
+    (
+        "failed_logins_counted_on_every_node_are_one_count",
+        failed_logins_counted_on_every_node_are_one_count,
     ),
     (
         "expired_rows_are_removed_also_when_the_leader_stops_halfway",
@@ -1034,4 +1038,35 @@ fn scheduled_rotation_goes_on_through_a_change_of_leader(cluster: &mut common::c
 
     cluster.nodes[leader].start();
     cluster.nodes[leader].wait_until_ready();
+}
+
+fn failed_logins_counted_on_every_node_are_one_count(cluster: &mut common::cluster::Cluster) {
+    let key = common::unique_email();
+    let now = identity::store::now();
+    let mut seen = Vec::new();
+
+    // Failures alternate between the nodes, with no wait for replication in between.
+    for round in 0..12 {
+        let node = &cluster.nodes[round % cluster.nodes.len()];
+        let gate = node.block_on(identity::throttle::check(node.store(), &key, now + 3_600));
+
+        // Every node sees every failure so far before it counts its own.
+        assert!(
+            matches!(gate.unwrap(), identity::throttle::Gate::Open(count) if count.failures == i64::try_from(round).unwrap()),
+            "round {round}"
+        );
+
+        let counted = node.block_on(identity::throttle::fail(node.store(), &key, now));
+
+        seen.push(counted.unwrap().failures);
+    }
+
+    assert_eq!(seen, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+
+    // The account is locked on every node at once.
+    for node in &cluster.nodes {
+        let gate = node.block_on(identity::throttle::check(node.store(), &key, now));
+
+        assert_eq!(gate.unwrap(), identity::throttle::Gate::Blocked(now + 900));
+    }
 }

@@ -16,6 +16,7 @@ use identity::grant;
 use identity::link;
 use identity::session;
 use identity::store;
+use identity::throttle;
 
 mod common;
 
@@ -449,4 +450,28 @@ async fn single_node_leads_and_cleans_in_the_background() {
     }
 
     task.abort();
+}
+
+#[tokio::test]
+async fn failed_login_count_is_removed_when_it_is_forgotten_and_not_before() {
+    let app = Private::open().await;
+    let failed_at = store::now() - 3 * DAY;
+    let forgotten_at = failed_at + i64::try_from(throttle::FORGET_AFTER.as_secs()).unwrap();
+
+    throttle::fail(&app.store, "ada@example.com", failed_at)
+        .await
+        .unwrap();
+    clean(&app, &settings(500), forgotten_at - 1).await;
+
+    assert_eq!(
+        count(&app.store, "throttles", "key", "ada@example.com").await,
+        1
+    );
+
+    clean(&app, &settings(500), forgotten_at).await;
+
+    assert_eq!(
+        count(&app.store, "throttles", "key", "ada@example.com").await,
+        0
+    );
 }

@@ -24,6 +24,7 @@ use crate::password;
 use crate::secret;
 use crate::server;
 use crate::session;
+use crate::throttle;
 use crate::user;
 
 /// The content security policy of every HTML page: our stylesheet, forms that post back
@@ -94,6 +95,10 @@ pub enum Error {
     /// A consent could not be read or written.
     #[error(transparent)]
     Consent(#[from] consent::Error),
+
+    /// The failed logins of an account could not be read or written.
+    #[error(transparent)]
+    Throttle(#[from] throttle::Error),
 }
 
 /// Logs the fault and answers with a page that says nothing about it.
