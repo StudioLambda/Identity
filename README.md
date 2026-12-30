@@ -23,4 +23,4 @@ cargo run
 
 ## License
 
-[MIT](LICENSE)
+[Apache 2.0](LICENSE)
