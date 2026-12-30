@@ -1,6 +1,7 @@
 //! Removing the rows that have expired.
 //!
-//! Authorization codes, one-time links, sessions and refresh tokens all have an end.
+//! Authorization codes, one-time links, sessions, refresh tokens and the counts of failed
+//! logins all have an end.
 //! Nothing reads them after it, and nothing else removes them, so their tables would
 //! grow forever.
 //!
@@ -21,6 +22,7 @@ use hiqlite::macros::sql;
 
 use crate::config;
 use crate::store;
+use crate::throttle;
 
 /// Why a cleanup stopped early.
 ///
@@ -72,6 +74,9 @@ pub struct Removed {
 
     /// Refresh tokens past their expiry, used or not.
     pub refresh_tokens: usize,
+
+    /// Counts of failed logins that saw no failure for [`throttle::FORGET_AFTER`].
+    pub throttles: usize,
 }
 
 /// Provides the sum, for the log.
@@ -84,7 +89,9 @@ impl Removed {
     /// assert_eq!(identity::cleanup::Removed::default().total(), 0);
     /// ```
     pub fn total(&self) -> usize {
-        self.authorization_codes + self.links + self.sessions + self.refresh_tokens
+        let grants = self.authorization_codes + self.refresh_tokens;
+
+        grants + self.links + self.sessions + self.throttles
     }
 }
 
@@ -139,6 +146,14 @@ pub async fn run_once(
             (SELECT id FROM sessions WHERE expires_at <= ?1 OR last_seen_at <= ?3 LIMIT ?2)"
     );
 
+    let throttles = sql!(
+        "DELETE FROM throttles WHERE key IN
+            (SELECT key FROM throttles WHERE last_failure_at <= ?1 LIMIT ?2)"
+    );
+
+    let forget = i64::try_from(throttle::FORGET_AFTER.as_secs()).unwrap_or(i64::MAX);
+    let forgotten = now.saturating_sub(forget);
+
     Ok(Removed {
         authorization_codes: drain(store, codes, || params!(now, batch), batch).await?,
         links: drain(store, links, || params!(now, batch), batch).await?,
@@ -146,6 +161,7 @@ pub async fn run_once(
         // and this keeps that statement small.
         refresh_tokens: drain(store, refresh_tokens, || params!(now, batch), batch).await?,
         sessions: drain(store, sessions, || params!(now, batch, idle_since), batch).await?,
+        throttles: drain(store, throttles, || params!(forgotten, batch), batch).await?,
     })
 }
 

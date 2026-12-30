@@ -17,6 +17,7 @@ use crate::password;
 use crate::server;
 use crate::session;
 use crate::store;
+use crate::throttle;
 use crate::user;
 
 /// The path of the login page.
@@ -150,7 +151,7 @@ async fn submit(
         return Ok(axum::response::IntoResponse::into_response(refusal));
     }
 
-    let Some(user) = authenticate(&state, &form.email, &form.password).await? else {
+    let Some(user) = attempt(&state, &form.email, &form.password).await? else {
         let return_to = page::local_destination(&form.return_to).unwrap_or_default();
         let page = LoginPage {
             error: Some(FAILED),
@@ -187,6 +188,47 @@ async fn submit(
     }
 
     Ok(response)
+}
+
+/// Makes one try to sign in, under the limit on failed logins of the account, and
+/// returns the user, or `None`.
+///
+/// An account that has to wait is refused like a wrong password, with the same work and
+/// the same words, and the try is not counted. Every other failure is counted, also for
+/// an address nobody has, so the limit tells nothing about who has an account.
+async fn attempt(
+    state: &server::State,
+    email: &str,
+    password: &str,
+) -> Result<Option<user::User>, page::Error> {
+    // An address that is none belongs to no account, and there is nothing to count.
+    let Ok(account) = user::normalize_email(email) else {
+        return authenticate(state, email, password).await;
+    };
+
+    let gate = throttle::check(state.store(), &account, store::now()).await?;
+
+    let throttle::Gate::Open(before) = gate else {
+        state.passwords().verify(password, None).await?;
+
+        return Ok(None);
+    };
+
+    let Some(user) = authenticate(state, email, password).await? else {
+        let count = throttle::fail(state.store(), &account, store::now()).await?;
+
+        if count.failures == throttle::LOCK_AFTER {
+            tracing::warn!(account, "an account is locked after too many failed logins");
+        }
+
+        return Ok(None);
+    };
+
+    if before.failures > 0 {
+        throttle::clear(state.store(), &account).await?;
+    }
+
+    Ok(Some(user))
 }
 
 /// Returns the user an address and a password belong to, or `None`.
