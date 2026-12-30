@@ -18,7 +18,7 @@ to use.
 It needs a stable [Rust](https://rustup.rs) toolchain.
 
 ```sh
-cargo run
+IDENTITY_ISSUER=http://localhost:8080 IDENTITY_MASTER_KEY=$(openssl rand -hex 32) cargo run -- serve
 ```
 
 ## License

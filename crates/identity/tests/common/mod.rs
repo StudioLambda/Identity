@@ -1,0 +1,154 @@
+//! Helpers shared by the test targets.
+
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "each test target uses only part of this file, and helpers panic to fail the test"
+)]
+
+use std::time::Duration;
+use std::time::Instant;
+
+use axum::body::Body;
+use axum::http;
+use identity::config;
+use identity::server;
+use tower::ServiceExt;
+
+/// How often [`poll`] checks its condition.
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+/// A master key for tests, as the hexadecimal text the environment carries.
+pub const MASTER_KEY_HEX: &str = "0707070707070707070707070707070707070707070707070707070707070707";
+
+/// Returns a builder with test settings: a loopback issuer and a fixed master key.
+pub fn settings(data_dir: impl Into<std::path::PathBuf>) -> config::Builder {
+    let builder = config::Settings::builder(data_dir, "http://localhost:8080");
+
+    builder.master_key(config::MasterKey::new([7; 32]))
+}
+
+/// Builds the router of a server with test settings and no store.
+pub fn router() -> axum::Router {
+    let settings = settings("unused").build().unwrap();
+
+    server::router(server::State::new(settings))
+}
+
+/// Sends one request into a router, with no socket, and returns the response.
+pub async fn send(router: &axum::Router, request: http::Request<Body>) -> http::Response<Body> {
+    router.clone().oneshot(request).await.unwrap()
+}
+
+/// Sends `GET path` into a router and returns the response.
+pub async fn get(router: &axum::Router, path: &str) -> http::Response<Body> {
+    let request = http::Request::get(path).body(Body::empty()).unwrap();
+
+    send(router, request).await
+}
+
+/// Reads a whole response body as text.
+pub async fn text(response: http::Response<Body>) -> String {
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+/// Calls `check` on a short interval until it returns a value, and panics at the deadline.
+///
+/// Tests wait with this, never with a fixed sleep: it returns as soon as the condition holds.
+pub fn poll<T>(what: &str, deadline: Duration, mut check: impl FnMut() -> Option<T>) -> T {
+    let started = Instant::now();
+
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+
+        assert!(started.elapsed() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// A directory under the system temporary directory that is removed on drop, so a test
+/// cleans up when it passes and when it panics.
+pub struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    /// Creates a directory whose name no other test or process can pick.
+    pub fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("identity-test-{}-{serial}-{}", std::process::id(), unique());
+        let path = std::env::temp_dir().join(name);
+
+        std::fs::create_dir_all(&path).unwrap();
+
+        Self(path)
+    }
+
+    /// Returns the path of the directory.
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        // A directory that is already gone is the state wanted here.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Returns text that differs on every call and in every process, for names tests own.
+pub fn unique() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+
+    format!("{:x}", now.as_nanos())
+}
+
+/// A running `identity` binary that is killed when the test ends, even by a panic.
+pub struct Process(pub std::process::Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // Both fail when the process already exited, which is the outcome wanted here.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Process {
+    /// Starts `identity serve` on a port chosen by the system, with its output captured.
+    pub fn start(data_dir: &std::path::Path) -> Self {
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_identity"))
+            .arg("serve")
+            .env_clear()
+            .env(config::ISSUER, "http://localhost:8080")
+            .env(config::MASTER_KEY, MASTER_KEY_HEX)
+            .env(config::LISTEN, "127.0.0.1:0")
+            .env(config::DATA_DIR, data_dir)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        Self(child)
+    }
+}
+
+/// Reads the JSON log lines of the process until one carries `message`, and returns it.
+pub fn wait_for_log(
+    lines: &mut impl Iterator<Item = std::io::Result<String>>,
+    message: &str,
+) -> serde_json::Value {
+    lines
+        .map(|line| serde_json::from_str::<serde_json::Value>(&line.unwrap()).unwrap())
+        .find(|event| event["message"] == message)
+        .unwrap_or_else(|| panic!("the process ended before logging `{message}`"))
+}
