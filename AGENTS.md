@@ -57,6 +57,10 @@ A Cargo workspace. Every crate lives in `crates/` and inherits its version, edit
 the root `Cargo.toml`.
 
 - `crates/identity`: the server, a library plus a thin binary.
+- `ui/login`: the login pages, written with Design components. `npm ci && npm run render` there writes
+  them as static templates into `crates/identity/templates/` and one stylesheet into
+  `crates/identity/assets/login.css`. Both are committed, so `cargo build` never needs Node, and CI fails
+  when they differ from their source.
 
 Paths in the issues are relative to `crates/identity`, except `api/` and `ui/`, which sit at the root. A Rust
 client joins as `crates/identity-client` with the management API.
