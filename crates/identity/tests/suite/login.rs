@@ -18,7 +18,7 @@ use identity::user;
 use crate::common;
 
 crate::harness![
-    login_page_is_a_form_with_no_script,
+    login_page_is_a_form,
     login_page_sets_the_policy_for_html,
     right_password_starts_a_session,
     login_returns_to_a_local_destination,
@@ -68,14 +68,13 @@ async fn sign_in(
     (browser, response)
 }
 
-async fn login_page_is_a_form_with_no_script(app: common::App) {
+async fn login_page_is_a_form(app: common::App) {
     let mut browser = common::Browser::new(app.router());
     let page = common::text(browser.get("/login").await).await;
 
     assert!(page.contains(r#"<form action="/login" method="post">"#));
     assert!(page.contains(r#"name="email""#));
     assert!(page.contains(r#"type="password""#));
-    assert!(!page.contains("<script"));
     assert!(!page.contains(" style="));
     assert!(!page.contains(login::FAILED));
     assert_eq!(common::hidden_field(&page, "csrf").len(), 64);
@@ -89,7 +88,7 @@ async fn login_page_sets_the_policy_for_html(app: common::App) {
 
     assert_eq!(
         headers["content-security-policy"],
-        page::CONTENT_SECURITY_POLICY
+        page::SCRIPT_CONTENT_SECURITY_POLICY
     );
     assert_eq!(headers["content-type"], "text/html; charset=utf-8");
     assert_eq!(headers["x-frame-options"], "DENY");
@@ -339,7 +338,7 @@ async fn typed_email_is_escaped_in_the_page(app: common::App) {
     let (_, response) = sign_in(&app, typed, "any password whatsoever").await;
     let page = common::text(response).await;
 
-    assert!(!page.contains("<script"));
+    assert!(!page.contains("<script>"));
     assert!(page.contains("&#60;script&#62;"));
 }
 

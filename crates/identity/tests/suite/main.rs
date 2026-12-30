@@ -17,6 +17,7 @@ mod consent;
 mod contract;
 mod event;
 mod exchange;
+mod factors;
 mod grant;
 mod introspect;
 mod key;
@@ -27,9 +28,12 @@ mod logout;
 mod management;
 mod metric;
 mod oauth;
+mod passkey;
+mod passkey_login;
 mod refresh;
 mod rotation;
 mod rust_client;
+mod second_factor;
 mod security;
 mod server;
 mod session;
@@ -58,6 +62,7 @@ fn main() -> std::process::ExitCode {
         contract::cases(),
         event::cases(),
         exchange::cases(),
+        factors::cases(),
         grant::cases(),
         introspect::cases(),
         key::cases(),
@@ -68,9 +73,12 @@ fn main() -> std::process::ExitCode {
         management::cases(),
         metric::cases(),
         oauth::cases(),
+        passkey::cases(),
+        passkey_login::cases(),
         refresh::cases(),
         rotation::cases(),
         rust_client::cases(),
+        second_factor::cases(),
         security::cases(),
         server::cases(),
         session::cases(),

@@ -56,6 +56,8 @@ crate::harness![
     id_token_is_not_an_access_token,
     // 4.7: cross-site request forgery, on every form.
     login_form_cannot_be_forged,
+    code_form_cannot_be_forged,
+    passkey_forms_cannot_be_forged,
     link_form_cannot_be_forged,
     consent_form_cannot_be_forged,
     logout_form_cannot_be_forged,
@@ -535,6 +537,34 @@ async fn assert_form_cannot_be_forged(
             "{path} without the field"
         );
     }
+}
+
+async fn passkey_forms_cannot_be_forged(app: common::App) {
+    let mut browser = common::Browser::new(app.router());
+    let page = common::text(browser.get("/login").await).await;
+    let csrf = common::hidden_field(&page, "csrf");
+
+    for path in ["/login/passkey/options", "/login/passkey"] {
+        assert_form_cannot_be_forged(&mut browser, path, &csrf, &[]).await;
+    }
+}
+
+async fn code_form_cannot_be_forged(app: common::App) {
+    let guarded = common::guarded(&app.store).await;
+    let mut browser = common::Browser::new(app.router());
+    let page = common::text(browser.get("/login").await).await;
+    let csrf = common::hidden_field(&page, "csrf");
+    let password = [
+        ("csrf", csrf.as_str()),
+        ("email", guarded.person.user.email.as_str()),
+        ("password", guarded.person.password.as_str()),
+    ];
+
+    browser.post("/login", &password).await;
+
+    let fields = [("code", guarded.recovery_codes[0].as_str())];
+
+    assert_form_cannot_be_forged(&mut browser, "/login/totp", &csrf, &fields).await;
 }
 
 async fn login_form_cannot_be_forged(app: common::App) {

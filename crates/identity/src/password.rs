@@ -134,11 +134,7 @@ impl fmt::Display for Weakness {
 /// ```
 pub fn check(password: &str, has_second_factor: bool) -> std::result::Result<(), Weakness> {
     let length = password.chars().count();
-    let minimum = if has_second_factor {
-        MIN_LENGTH_WITH_SECOND_FACTOR
-    } else {
-        MIN_LENGTH
-    };
+    let minimum = min_length(has_second_factor);
 
     if length < minimum {
         return Err(Weakness::TooShort(minimum));
@@ -153,6 +149,25 @@ pub fn check(password: &str, has_second_factor: bool) -> std::result::Result<(),
     }
 
     Ok(())
+}
+
+/// Returns the fewest characters a password may have: [`MIN_LENGTH`], or
+/// [`MIN_LENGTH_WITH_SECOND_FACTOR`] for a user whose logins need a code too.
+///
+/// # Examples
+///
+/// ```
+/// use identity::password;
+///
+/// assert_eq!(password::min_length(false), 15);
+/// assert_eq!(password::min_length(true), 8);
+/// ```
+pub fn min_length(has_second_factor: bool) -> usize {
+    if has_second_factor {
+        MIN_LENGTH_WITH_SECOND_FACTOR
+    } else {
+        MIN_LENGTH
+    }
 }
 
 /// Tells whether a password is on the embedded list, whatever its case.

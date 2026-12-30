@@ -87,11 +87,21 @@ const extracted = rules.map(function (style, index) {
 })
 
 const css = stylesheet(components) + extracted.join('') + '\n'
-const version = createHash('sha256').update(css).digest('hex').slice(0, 12)
+const script = readFileSync(resolve(here, 'passkey.js'), 'utf8')
+
+/**
+ * Returns the address of an asset, with a hash of its content so a browser can keep it.
+ */
+function address(name, content) {
+  const version = createHash('sha256').update(content).digest('hex').slice(0, 12)
+
+  return `/assets/${name}?v=${version}`
+}
 
 mkdirSync(resolve(crate, 'assets'), { recursive: true })
 mkdirSync(resolve(crate, 'templates'), { recursive: true })
 writeFileSync(resolve(crate, 'assets/login.css'), css)
+writeFileSync(resolve(crate, 'assets/passkey.js'), script)
 
 for (const { name, title, head, body } of documents) {
   const html = [
@@ -102,8 +112,8 @@ for (const { name, title, head, body } of documents) {
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<meta name="robots" content="noindex">',
     `<title>${title}</title>`,
-    `<link rel="stylesheet" href="/assets/login.css?v=${version}">`,
-    ...head,
+    `<link rel="stylesheet" href="${address('login.css', css)}">`,
+    ...head.map((line) => line.replace('%passkey.js%', address('passkey.js', script))),
     '</head>',
     `<body>${body}</body>`,
     '</html>',
@@ -115,4 +125,4 @@ for (const { name, title, head, body } of documents) {
   console.log(`${name}.html ${Buffer.byteLength(html)} bytes`)
 }
 
-console.log(`login.css ${Buffer.byteLength(css)} bytes, version ${version}`)
+console.log(`login.css ${Buffer.byteLength(css)} bytes, ${address('login.css', css)}`)

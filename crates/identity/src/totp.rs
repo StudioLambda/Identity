@@ -662,6 +662,30 @@ pub async fn find(store: &store::Store, user_id: &str) -> Result<Option<Factor>>
     found.map_err(Error::Store)
 }
 
+/// Tells whether a login of the user needs a code: whether the factor is confirmed.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the read fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, user_id: &str) -> Result<(), identity::totp::Error> {
+/// use identity::password;
+/// use identity::totp;
+///
+/// let minimum = password::min_length(totp::is_required(store, user_id).await?);
+/// # let _ = minimum;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn is_required(store: &store::Store, user_id: &str) -> Result<bool> {
+    let factor = find(store, user_id).await?;
+
+    Ok(factor.is_some_and(|factor| factor.is_confirmed()))
+}
+
 /// Removes the factor of a user, pending or confirmed, with its recovery codes. Returns
 /// whether there was one.
 ///

@@ -26,6 +26,8 @@ crate::harness![
     login_and_its_tokens_are_recorded,
     refresh_is_not_recorded,
     failed_logins_and_the_lock_are_recorded,
+    login_succeeds_only_after_the_code,
+    factor_that_comes_and_goes_is_recorded,
     failed_login_never_repeats_what_was_typed,
     reused_refresh_token_is_recorded,
     consent_is_recorded,
@@ -166,6 +168,68 @@ async fn failed_logins_and_the_lock_are_recorded(app: common::App) {
 
     assert_eq!(only(&events, "login_failed")["actor"], Value::Null);
     assert_eq!(only(&events, "account_locked")["actor"], Value::Null);
+}
+
+async fn login_succeeds_only_after_the_code(app: common::App) {
+    let api = common::manager(&app).await;
+    let guarded = common::guarded(&app.store).await;
+    let person = &guarded.person;
+    let mut browser = common::Browser::new(app.router());
+    let page = common::text(browser.get("/login").await).await;
+    let csrf = common::hidden_field(&page, "csrf");
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("email", person.user.email.as_str()),
+        ("password", person.password.as_str()),
+    ];
+
+    browser.post("/login", &fields).await;
+
+    let events = about(&api, &person.user.id).await;
+
+    assert_eq!(events, Vec::<Value>::new());
+
+    let wrong = common::totp_code(&guarded.secret, store::now() - 3_600);
+    let right = common::totp_code(&guarded.secret, store::now());
+
+    for code in [wrong, right] {
+        let page = common::text(browser.get("/login/totp").await).await;
+        let csrf = common::hidden_field(&page, "csrf");
+
+        browser
+            .post("/login/totp", &[("csrf", &csrf), ("code", &code)])
+            .await;
+    }
+
+    let events = about(&api, &person.user.id).await;
+
+    assert_eq!(kinds(&events), ["login_failed", "login_succeeded"]);
+}
+
+async fn factor_that_comes_and_goes_is_recorded(app: common::App) {
+    let api = common::manager(&app).await;
+    let (own, scene) = common::signed_in_api(&app, false).await;
+    let proof = json!({ "current_password": scene.person.password });
+    let setup = done(&own, "POST", "/account/totp", proof.clone()).await;
+    let code = common::totp_code(setup["secret"].as_str().unwrap(), store::now());
+
+    done(
+        &own,
+        "POST",
+        "/account/totp/confirm",
+        json!({ "code": code }),
+    )
+    .await;
+    done(&own, "POST", "/account/totp/remove", proof).await;
+
+    let events = about(&api, &scene.person.user.id).await;
+
+    for kind in ["factor_added", "factor_removed"] {
+        let event = only(&events, kind);
+
+        assert_eq!(event["actor"], scene.person.user.id);
+        assert_eq!(event["details"], json!({ "factor": "totp" }));
+    }
 }
 
 async fn failed_login_never_repeats_what_was_typed(app: common::App) {

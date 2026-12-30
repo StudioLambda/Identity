@@ -20,6 +20,7 @@ use crate::server;
 use crate::session;
 use crate::store;
 use crate::throttle;
+use crate::totp;
 use crate::user;
 
 /// Returns the routes of the account.
@@ -56,7 +57,7 @@ struct View {
     has_totp: bool,
 
     /// How many recovery codes are not used yet.
-    recovery_codes_left: u32,
+    recovery_codes_left: i64,
 
     /// The names of the groups of the user.
     groups: Vec<String>,
@@ -73,6 +74,9 @@ impl View {
     /// Describes the account of a user.
     async fn of(state: &server::State, user: user::User) -> Result<Self, Problem> {
         let groups = user::groups_of(state.store(), &user.id).await?;
+        let factor = totp::find(state.store(), &user.id)
+            .await?
+            .filter(totp::Factor::is_confirmed);
 
         Ok(Self {
             id: user.id,
@@ -80,8 +84,8 @@ impl View {
             email_verified: user.email_verified,
             name: user.name,
             has_password: user.has_password,
-            has_totp: false,
-            recovery_codes_left: 0,
+            has_totp: factor.is_some(),
+            recovery_codes_left: factor.map_or(0, |factor| factor.recovery_codes_left),
             groups,
             created_at: Time(user.created_at),
             updated_at: Time(user.updated_at),
@@ -198,7 +202,9 @@ async fn change_password(
         ));
     }
 
-    if let Err(weakness) = password::check(&change.new_password, false) {
+    let has_factor = totp::is_required(state.store(), &person.user.id).await?;
+
+    if let Err(weakness) = password::check(&change.new_password, has_factor) {
         return Err(Problem::invalid("new_password", weakness.to_string()));
     }
 

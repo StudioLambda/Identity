@@ -66,7 +66,7 @@ jobs:
       - run: npm run render
       # The rendered files are committed so that `cargo build` never needs Node. A
       # difference here means a page or Design changed and the render was not committed.
-      - run: git diff --exit-code -- ../crates/identity/templates ../crates/identity/assets/login.css
+      - run: git diff --exit-code -- ../crates/identity/templates ../crates/identity/assets
 
   contract:
     name: The API contract is valid and built

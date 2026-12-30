@@ -14,6 +14,7 @@ use crate::common;
 
 crate::harness![
     logins_and_tokens_are_counted,
+    login_with_a_second_step_counts_once,
     requests_are_counted_by_route_and_never_by_path,
     durations_form_a_histogram,
     a_ready_leader_says_so,
@@ -72,6 +73,41 @@ async fn logins_and_tokens_are_counted(app: common::App) {
     );
     assert!(!text.contains(&person.user.email));
     assert!(!text.contains(&created.client.id));
+}
+
+async fn login_with_a_second_step_counts_once(app: common::App) {
+    let router = app.router();
+    let mut browser = common::Browser::new(router.clone());
+    let guarded = common::guarded(&app.store).await;
+    let page = common::text(browser.get("/login").await).await;
+    let csrf = common::hidden_field(&page, "csrf");
+    let password = [
+        ("csrf", csrf.as_str()),
+        ("email", guarded.person.user.email.as_str()),
+        ("password", guarded.person.password.as_str()),
+    ];
+
+    browser.post("/login", &password).await;
+
+    assert_line(
+        &scrape(&router).await,
+        r#"identity_logins_total{outcome="succeeded"} 0"#,
+    );
+
+    for code in ["not a code", &guarded.recovery_codes[0]] {
+        let fields = [("csrf", csrf.as_str()), ("code", code)];
+
+        browser.post("/login/totp", &fields).await;
+    }
+
+    browser
+        .post("/login/passkey", &[("csrf", csrf.as_str())])
+        .await;
+
+    let text = scrape(&router).await;
+
+    assert_line(&text, r#"identity_logins_total{outcome="succeeded"} 1"#);
+    assert_line(&text, r#"identity_logins_total{outcome="failed"} 2"#);
 }
 
 async fn requests_are_counted_by_route_and_never_by_path(app: common::App) {

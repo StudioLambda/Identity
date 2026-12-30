@@ -655,7 +655,7 @@ pub fn cookie_name(settings: &config::Settings) -> &'static str {
 }
 
 /// Tells whether the issuer is served over TLS, which every issuer but a loopback one is.
-fn is_secure(settings: &config::Settings) -> bool {
+pub(crate) fn is_secure(settings: &config::Settings) -> bool {
     settings.issuer.starts_with("https://")
 }
 

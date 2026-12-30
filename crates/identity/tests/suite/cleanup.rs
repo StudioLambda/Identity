@@ -14,6 +14,7 @@ use identity::cleanup;
 use identity::config;
 use identity::grant;
 use identity::link;
+use identity::passkey;
 use identity::session;
 use identity::store;
 use identity::throttle;
@@ -31,7 +32,8 @@ crate::harness![
     more_rows_than_a_batch_are_all_removed,
     rows_of_now_are_never_removed,
     single_node_leads_and_cleans_in_the_background,
-    failed_login_count_is_removed_when_it_is_forgotten_and_not_before
+    failed_login_count_is_removed_when_it_is_forgotten_and_not_before,
+    unanswered_passkey_challenges_are_removed
 ];
 
 /// A store that one test has to itself.
@@ -477,4 +479,27 @@ async fn failed_login_count_is_removed_when_it_is_forgotten_and_not_before(_app:
         count(&app.store, "throttles", "key", "ada@example.com").await,
         0
     );
+}
+
+async fn unanswered_passkey_challenges_are_removed(_app: common::App) {
+    let app = Private::open().await;
+    let settings = settings(1);
+    let now = store::now();
+    let first = passkey::start_login(&app.store, &settings, now)
+        .await
+        .unwrap();
+    let second = passkey::start_login(&app.store, &settings, now)
+        .await
+        .unwrap();
+    let later = passkey::start_login(&app.store, &settings, now + 1)
+        .await
+        .unwrap();
+
+    clean(&app, &settings, first.expires_at).await;
+
+    for (ceremony, left) in [(first, 0), (second, 0), (later, 1)] {
+        let rows = count(&app.store, "passkey_ceremonies", "id", &ceremony.id).await;
+
+        assert_eq!(rows, left);
+    }
 }

@@ -2,9 +2,11 @@
 //! protected.
 //!
 //! The pages are the few a browser needs to sign in. They come from `templates/`, which
-//! `ui/login` renders from Design components, and they carry no script.
+//! `ui/login` renders from Design components. They carry no script, except the login page
+//! where passkeys are possible: a browser hands one only to a script.
 //!
 //! - [`html`] renders a template under [`CONTENT_SECURITY_POLICY`].
+//! - [`html_with_script`] does the same under [`SCRIPT_CONTENT_SECURITY_POLICY`].
 //! - [`Csrf`] ties a form to the browser it was shown to, and [`check_post`] refuses a
 //!   form that fails that check or comes from another origin.
 //! - [`local_destination`] decides where a browser may be sent after a form.
@@ -20,11 +22,13 @@ use crate::config;
 use crate::consent;
 use crate::grant;
 use crate::link;
+use crate::passkey;
 use crate::password;
 use crate::secret;
 use crate::server;
 use crate::session;
 use crate::throttle;
+use crate::totp;
 use crate::user;
 
 /// The content security policy of every HTML page: our stylesheet, the icons written into
@@ -32,11 +36,21 @@ use crate::user;
 /// inline style applies.
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
+/// The policy of a page with a script: a file of ours may run and may ask us, and still
+/// nothing inline and nothing from elsewhere.
+pub const SCRIPT_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
 /// The path of the stylesheet of the pages.
 pub const STYLESHEET_PATH: &str = "/assets/login.css";
 
 /// The stylesheet, rendered by `ui/login` from the Design components the pages use.
 const STYLESHEET: &str = include_str!("../assets/login.css");
+
+/// The path of the script that signs in with a passkey.
+pub const PASSKEY_SCRIPT_PATH: &str = "/assets/passkey.js";
+
+/// The script, copied by `ui/login` from its source there.
+const PASSKEY_SCRIPT: &str = include_str!("../assets/passkey.js");
 
 /// The name of the cookie that holds the CSRF secret of a browser. See
 /// [`session::COOKIE`] for what the prefix does.
@@ -100,6 +114,14 @@ pub enum Error {
     /// The failed logins of an account could not be read or written.
     #[error(transparent)]
     Throttle(#[from] throttle::Error),
+
+    /// A second factor could not be read or checked.
+    #[error(transparent)]
+    Totp(#[from] totp::Error),
+
+    /// A login with a passkey could not be started or checked.
+    #[error(transparent)]
+    Passkey(#[from] passkey::Error),
 }
 
 /// Logs the fault and answers with a page that says nothing about it.
@@ -153,11 +175,49 @@ pub fn html(
     status: http::StatusCode,
     template: &impl Template,
 ) -> Result<axum::response::Response, Error> {
+    html_under(CONTENT_SECURITY_POLICY, status, template)
+}
+
+/// Renders a template like [`html`], for a page that runs a script of ours.
+///
+/// # Errors
+///
+/// Returns [`Error::Render`] when the template fails.
+///
+/// # Examples
+///
+/// ```
+/// use axum::http;
+/// use identity::page;
+///
+/// #[derive(askama::Template)]
+/// #[template(source = "<p>Hello</p>", ext = "html")]
+/// struct Hello;
+///
+/// let response = page::html_with_script(http::StatusCode::OK, &Hello)?;
+/// let policy = &response.headers()["content-security-policy"];
+///
+/// assert_eq!(policy, page::SCRIPT_CONTENT_SECURITY_POLICY);
+/// # Ok::<(), page::Error>(())
+/// ```
+pub fn html_with_script(
+    status: http::StatusCode,
+    template: &impl Template,
+) -> Result<axum::response::Response, Error> {
+    html_under(SCRIPT_CONTENT_SECURITY_POLICY, status, template)
+}
+
+/// Renders a template as an HTML response under a content security policy.
+fn html_under(
+    policy: &'static str,
+    status: http::StatusCode,
+    template: &impl Template,
+) -> Result<axum::response::Response, Error> {
     let body = template.render()?;
 
     let headers = [
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-        (header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY),
+        (header::CONTENT_SECURITY_POLICY, policy),
     ];
 
     Ok((status, headers, body).into_response())
@@ -215,7 +275,7 @@ pub fn forward(location: &str) -> Result<axum::response::Response, Error> {
     html(http::StatusCode::OK, &ForwardPage { location })
 }
 
-/// Returns the routes every page needs: the stylesheet.
+/// Returns the routes the pages need: the stylesheet and the script.
 ///
 /// # Examples
 ///
@@ -224,18 +284,30 @@ pub fn forward(location: &str) -> Result<axum::response::Response, Error> {
 /// # let _ = routes;
 /// ```
 pub fn routes() -> axum::Router<server::State> {
-    axum::Router::new().route(STYLESHEET_PATH, routing::get(stylesheet))
+    axum::Router::new()
+        .route(STYLESHEET_PATH, routing::get(stylesheet))
+        .route(PASSKEY_SCRIPT_PATH, routing::get(passkey_script))
 }
 
 /// Answers `GET /assets/login.css`. The pages link it with a hash of its content in the
 /// query, so a browser may keep it for good.
 async fn stylesheet() -> impl IntoResponse {
+    asset("text/css; charset=utf-8", STYLESHEET)
+}
+
+/// Answers `GET /assets/passkey.js`, linked in the same way.
+async fn passkey_script() -> impl IntoResponse {
+    asset("text/javascript; charset=utf-8", PASSKEY_SCRIPT)
+}
+
+/// Builds the answer with a file whose address changes with its content.
+fn asset(content_type: &'static str, content: &'static str) -> impl IntoResponse {
     let headers = [
-        (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+        (header::CONTENT_TYPE, content_type),
         (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
     ];
 
-    (headers, STYLESHEET)
+    (headers, content)
 }
 
 /// The CSRF protection of one browser: a secret in a cookie, and its digest in each form.

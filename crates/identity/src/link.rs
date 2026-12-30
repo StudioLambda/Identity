@@ -28,6 +28,7 @@ use crate::password;
 use crate::secret;
 use crate::server;
 use crate::store;
+use crate::totp;
 use crate::user;
 
 /// The path every link starts with. The token follows it.
@@ -429,6 +430,9 @@ struct SetPasswordPage<'a> {
     /// The address of the link itself, which the form posts back to.
     action: &'a str,
 
+    /// The fewest characters the password may have.
+    minimum: usize,
+
     /// The address of the user, so that the person sees whose password this is.
     email: &'a str,
 }
@@ -491,12 +495,14 @@ async fn show(
         return Ok(gone());
     };
 
+    let has_factor = totp::is_required(state.store(), &user.id).await?;
     let csrf = page::Csrf::issue(state.settings(), &headers)?;
     let action = format!("{PATH_PREFIX}{token}");
     let form = SetPasswordPage {
         error: None,
         csrf: csrf.field(),
         action: &action,
+        minimum: password::min_length(has_factor),
         email: &user.email,
     };
 
@@ -522,13 +528,16 @@ async fn submit(
         return Ok(gone());
     };
 
-    if let Err(weakness) = password::check(&form.password, false) {
+    let has_factor = totp::is_required(state.store(), &user.id).await?;
+
+    if let Err(weakness) = password::check(&form.password, has_factor) {
         let error = sentence(&weakness.to_string());
         let action = format!("{PATH_PREFIX}{token}");
         let page = SetPasswordPage {
             error: Some(&error),
             csrf: &form.csrf,
             action: &action,
+            minimum: password::min_length(has_factor),
             email: &user.email,
         };
 
@@ -550,7 +559,7 @@ async fn submit(
     event::record(state.store(), entry).await;
 
     // The person signs in with the new password. The link itself signs nobody in, so a
-    // second factor, once there is one, cannot be skipped with it.
+    // second factor cannot be skipped with it.
     let message = "Sign in with it now.";
     let done = page::notice(http::StatusCode::OK, "Your password is set", message);
 

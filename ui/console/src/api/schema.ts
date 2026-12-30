@@ -589,7 +589,8 @@ export interface paths {
         put?: never;
         /**
          * Remove your authenticator app
-         * @description The recovery codes go with it. It is a `POST` because it needs the current password,
+         * @description The recovery codes go with it. A password of fewer than 15 characters has to be
+         *     replaced first, because it would protect the account alone. It is a `POST` because it needs the current password,
          *     and a `DELETE` has no body that every client and proxy passes on.
          */
         post: operations["removeTotp"];
@@ -634,7 +635,8 @@ export interface paths {
         put?: never;
         /**
          * Start adding a passkey
-         * @description The registration can be finished once, within a few minutes.
+         * @description The registration can be finished once, within a few minutes. A deployment whose issuer
+         *     is an IP address answers with a conflict: a passkey belongs to a host name.
          */
         post: operations["startPasskey"];
         delete?: never;
@@ -1280,8 +1282,8 @@ export interface components {
         /**
          * @example {
          *       "recovery_codes": [
-         *         "k7qm-x2fp-9wtd",
-         *         "h3vn-c8rj-5bzs"
+         *         "k7qm-x2fp-9wtd-0a4e",
+         *         "h3vn-c8rj-5bzs-m61y"
          *       ]
          *     }
          */
@@ -2699,6 +2701,7 @@ export interface operations {
             400: components["responses"]["Malformed"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["Invalid"];
             429: components["responses"]["Throttled"];
         };
