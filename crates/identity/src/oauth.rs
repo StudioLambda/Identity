@@ -50,6 +50,28 @@ pub const PUBLIC_CACHE_CONTROL: &str = "public, max-age=300";
 /// claims of the user, and `offline_access` asks for a refresh token.
 pub const SCOPES: [&str; 5] = ["openid", "profile", "email", "groups", "offline_access"];
 
+/// The scope that lets a token manage users, clients and keys through the API.
+pub const MANAGE_SCOPE: &str = "identity:manage";
+
+/// The scope that lets a token manage the account of its own user through the API.
+pub const ACCOUNT_SCOPE: &str = "identity:account";
+
+/// Tells whether `scope` is one Identity knows: one of [`SCOPES`], or one of the two of
+/// its own API.
+///
+/// # Examples
+///
+/// ```
+/// use identity::oauth;
+///
+/// assert!(oauth::is_scope("openid"));
+/// assert!(oauth::is_scope(oauth::MANAGE_SCOPE));
+/// assert!(!oauth::is_scope("admin"));
+/// ```
+pub fn is_scope(scope: &str) -> bool {
+    SCOPES.contains(&scope) || scope == MANAGE_SCOPE || scope == ACCOUNT_SCOPE
+}
+
 /// Returns the protocol routes, for [`server::router`] to merge.
 ///
 /// # Examples

@@ -118,9 +118,10 @@ pub struct CorruptError {
 /// assert_eq!(key::Algorithm::parse("RS256"), Some(key::Algorithm::Rs256));
 /// assert_eq!(key::Algorithm::parse("none"), None);
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Algorithm {
-    /// ECDSA with P-256 and SHA-256.
+    /// ECDSA with P-256 and SHA-256. The default: small keys and fast signing.
+    #[default]
     Es256,
 
     /// RSASSA-PKCS1-v1_5 with SHA-256.
