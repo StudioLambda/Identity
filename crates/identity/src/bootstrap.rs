@@ -1,5 +1,5 @@
-//! What an instance makes at its first start, so that someone can begin: the first
-//! administrator, and the first client of the management API.
+//! What an instance makes at its start, so that people can begin: the first administrator,
+//! the first client of the management API, and the client of the console.
 //!
 //! Everything an administrator does goes through the API, and the API asks for an
 //! administrator. So the first one comes from the settings: when
@@ -13,6 +13,9 @@
 //! takes the API. So [`register_client`] registers the first one, with the secret
 //! [`config::BOOTSTRAP_CLIENT_SECRET`] names. A script or a tool can start from it, with no
 //! person and no console.
+//!
+//! The management console is an ordinary client of Identity. When [`config::CONSOLE`] turns
+//! it on, [`register_console`] registers that client, unless it is registered already.
 
 use hiqlite::macros::params;
 use hiqlite::macros::sql;
@@ -29,7 +32,13 @@ use crate::user;
 /// The id of the first client of the management API.
 pub const CLIENT_ID: &str = "identity-bootstrap";
 
-/// Why the first administrator or the first client could not be made.
+/// The id of the client the management console signs in with.
+pub const CONSOLE_CLIENT_ID: &str = "identity-console";
+
+/// The path the console is served at, which is also where its logins return to.
+pub const CONSOLE_PATH: &str = "/console/";
+
+/// Why the first administrator or a client could not be made.
 ///
 /// # Examples
 ///
@@ -51,8 +60,8 @@ pub enum Error {
     #[error("creating the first administrator")]
     Store(#[source] hiqlite::Error),
 
-    /// The first client could not be read or registered.
-    #[error("registering the first client of the management API")]
+    /// A client could not be read or registered.
+    #[error("registering a client that an instance starts with")]
     Client(#[source] client::Error),
 }
 
@@ -298,29 +307,83 @@ pub async fn register_client(
         return Ok(false);
     };
 
-    let found = client::find(store, CLIENT_ID).await;
-
-    if found.map_err(Error::Client)?.is_some() {
-        return Ok(false);
-    }
-
     let draft = client::Draft::new("First client", client::Kind::Confidential)
         .id(CLIENT_ID)
         .secret(secret)
         .scope(oauth::MANAGE_SCOPE)
         .grant(client::Grant::ClientCredentials);
 
-    match client::create(store, &draft, now).await {
+    register(store, CLIENT_ID, &draft, now).await
+}
+
+/// Registers the client the management console signs in with, when the settings turn the
+/// console on and no client has [`CONSOLE_CLIENT_ID`]. Returns whether it registered one.
+///
+/// It is a public client: it runs in the browser, so it keeps no secret and relies on
+/// PKCE. It is trusted, because it is a part of Identity and has nothing to ask consent
+/// for. A client that exists is left as it is, so an administrator can change it.
+///
+/// # Errors
+///
+/// Returns [`Error::Client`] when the client cannot be read or registered.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, settings: &identity::config::Settings)
+/// # -> Result<(), identity::bootstrap::Error> {
+/// use identity::bootstrap;
+///
+/// let registered = bootstrap::register_console(store, settings, identity::store::now()).await?;
+/// # let _ = registered;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn register_console(
+    store: &store::Store,
+    settings: &config::Settings,
+    now: i64,
+) -> Result<bool> {
+    if !settings.console {
+        return Ok(false);
+    }
+
+    let address = format!("{}{CONSOLE_PATH}", settings.issuer);
+    let draft = client::Draft::new("Identity console", client::Kind::Public)
+        .id(CONSOLE_CLIENT_ID)
+        .redirect_uri(address.clone())
+        .post_logout_redirect_uri(address)
+        .scope("openid")
+        .scope("profile")
+        .scope("email")
+        .scope(oauth::ACCOUNT_SCOPE)
+        .scope(oauth::MANAGE_SCOPE)
+        .grant(client::Grant::AuthorizationCode)
+        .grant(client::Grant::RefreshToken)
+        .trusted(true);
+
+    register(store, CONSOLE_CLIENT_ID, &draft, now).await
+}
+
+/// Registers a client unless one has its id. Returns whether it registered it.
+async fn register(store: &store::Store, id: &str, draft: &client::Draft, now: i64) -> Result<bool> {
+    let found = client::find(store, id).await;
+
+    if found.map_err(Error::Client)?.is_some() {
+        return Ok(false);
+    }
+
+    match client::create(store, draft, now).await {
         Ok(_) => {}
         // Another instance registered it between our read and our write.
         Err(client::Error::IdTaken) => return Ok(false),
         Err(error) => return Err(Error::Client(error)),
     }
 
-    let entry = event::Entry::new(event::Kind::ClientCreated).subject(CLIENT_ID);
+    let entry = event::Entry::new(event::Kind::ClientCreated).subject(id);
 
     event::record(store, entry).await;
-    tracing::info!(client_id = CLIENT_ID, "registered the first client");
+    tracing::info!(client_id = id, "registered a client");
 
     Ok(true)
 }
