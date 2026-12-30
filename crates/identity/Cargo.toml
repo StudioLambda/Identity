@@ -94,3 +94,7 @@ harness = false
 [[test]]
 name = "authorize"
 harness = false
+
+[[test]]
+name = "exchange"
+harness = false

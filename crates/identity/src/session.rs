@@ -365,15 +365,11 @@ pub async fn find(
         None => read_through_leader(store, digest).await?,
     };
 
-    let Some(mut session) = found else {
+    let Some(mut session) = found.filter(|session| is_alive(session, settings, now)) else {
         return Ok(None);
     };
 
     let idle = now.saturating_sub(session.last_seen_at);
-
-    if now >= session.expires_at || idle >= seconds(settings.session_idle_ttl) {
-        return Ok(None);
-    }
 
     if idle >= seconds(TOUCH_INTERVAL) {
         touch(store, &session.id, now).await?;
@@ -381,6 +377,80 @@ pub async fn find(
     }
 
     Ok(Some(session))
+}
+
+/// Tells whether a session is still good at `now`: before its absolute end, and used
+/// within the idle limit.
+fn is_alive(session: &Session, settings: &config::Settings, now: i64) -> bool {
+    let idle = now.saturating_sub(session.last_seen_at);
+
+    now < session.expires_at && idle < seconds(settings.session_idle_ttl)
+}
+
+/// Returns the session with the given id, if it is still good at `now`.
+///
+/// This is for the endpoints that hold a session id and no cookie: the token endpoint
+/// and introspection. It reads like [`find`], the local copy and then the leader, and it
+/// does not count as a use of the session.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when a read fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(state: &identity::server::State, id: &str) -> Result<(), identity::session::Error> {
+/// use identity::session;
+/// use identity::store;
+///
+/// let alive = session::get(state.store(), state.settings(), id, store::now()).await?;
+///
+/// if alive.is_none() {
+///     println!("the session has ended, and so have its tokens");
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub async fn get(
+    store: &store::Store,
+    settings: &config::Settings,
+    id: &str,
+    now: i64,
+) -> Result<Option<Session>> {
+    let query = sql!(
+        "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address
+        FROM sessions WHERE id = ?1"
+    );
+
+    let local: Option<Session> = store
+        .client()
+        .query_map_optional(query, params!(id.to_owned()))
+        .await
+        .map_err(Error::Store)?;
+
+    let found = match local {
+        Some(session) => Some(session),
+        None => get_through_leader(store, id).await?,
+    };
+
+    Ok(found.filter(|session| is_alive(session, settings, now)))
+}
+
+/// Reads a session by its id through the leader, which has seen every write.
+async fn get_through_leader(store: &store::Store, id: &str) -> Result<Option<Session>> {
+    let query = sql!(
+        "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address
+        FROM sessions WHERE id = ?1"
+    );
+
+    let policy = hiqlite::ReadPolicy::ReadIndex;
+    let read = store
+        .client()
+        .query_consistent_map(query, params!(id.to_owned()), policy)
+        .await;
+
+    Ok(read.map_err(Error::Store)?.into_iter().next())
 }
 
 /// Returns the session of a request, read from its cookie, if it is still good at `now`.

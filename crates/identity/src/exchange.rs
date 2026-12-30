@@ -1,0 +1,379 @@
+//! The token endpoint: where a client trades what it holds for tokens.
+//!
+//! `POST /oauth/token` takes a form and answers with JSON. Every request goes through
+//! two steps:
+//!
+//! 1. [`authenticate`] finds out which client is asking. A confidential client proves
+//!    itself with its secret, in the `Authorization` header (`client_secret_basic`) or in
+//!    the form (`client_secret_post`). A public client only names itself.
+//! 2. The `grant_type` decides what is traded. For `authorization_code` it is the code of
+//!    a login, with the PKCE verifier and the redirect address of that login.
+//!
+//! A failure is the JSON of RFC 6749, section 5.2. Nothing here is ever cached.
+
+use axum::extract;
+use axum::http;
+use axum::http::header;
+use axum::response::IntoResponse;
+use axum::routing;
+use base64::Engine;
+
+use crate::client;
+use crate::grant;
+use crate::oauth;
+use crate::oauth::Failure;
+use crate::server;
+use crate::session;
+use crate::store;
+use crate::token;
+use crate::user;
+
+/// What a successful token request is answered with (RFC 6749, section 5.1).
+#[derive(Debug, serde::Serialize)]
+struct Tokens {
+    /// The access token, a JWT.
+    access_token: String,
+
+    /// How the access token is presented: always `Bearer`.
+    token_type: &'static str,
+
+    /// The life of the access token, in seconds.
+    expires_in: u64,
+
+    /// The scopes the tokens carry, separated by a space.
+    scope: String,
+
+    /// The ID token, when a person signed in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id_token: Option<String>,
+}
+
+/// What a client presented to say who it is.
+struct Credentials {
+    /// The `client_id`.
+    id: String,
+
+    /// The secret, when the client sent one.
+    secret: Option<String>,
+
+    /// Whether they came in the `Authorization` header.
+    basic: bool,
+}
+
+/// Returns the token endpoint, for [`server::router`] to merge.
+///
+/// # Examples
+///
+/// ```
+/// let routes = identity::exchange::routes();
+/// # let _ = routes;
+/// ```
+pub fn routes() -> axum::Router<server::State> {
+    axum::Router::new().route(oauth::TOKEN_PATH, routing::post(token))
+}
+
+/// Decodes one half of `Basic` credentials, which RFC 6749 has form-encoded before the
+/// base64. An id or a secret with a bare `&` or `=` is not one of ours.
+fn decode_basic_part(part: &str) -> Option<String> {
+    let mut pairs = url::form_urlencoded::parse(part.as_bytes());
+    let (decoded, rest) = pairs.next()?;
+
+    (rest.is_empty() && pairs.next().is_none()).then(|| decoded.into_owned())
+}
+
+/// Reads the credentials of the `Authorization: Basic` header, when there is one.
+fn basic_credentials(headers: &http::HeaderMap) -> Result<Option<Credentials>, Failure> {
+    let Some(value) = headers.get(header::AUTHORIZATION) else {
+        return Ok(None);
+    };
+
+    let malformed =
+        || Failure::invalid_client("the Authorization header is not Basic credentials", true);
+    let text = value.to_str().map_err(|_| malformed())?;
+    let (scheme, encoded) = text.split_once(' ').ok_or_else(malformed)?;
+
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return Err(malformed());
+    }
+
+    let engine = base64::engine::general_purpose::STANDARD;
+    let bytes = engine.decode(encoded.trim()).map_err(|_| malformed())?;
+    let decoded = String::from_utf8(bytes).map_err(|_| malformed())?;
+    let (id, secret) = decoded.split_once(':').ok_or_else(malformed)?;
+
+    Ok(Some(Credentials {
+        id: decode_basic_part(id).ok_or_else(malformed)?,
+        secret: Some(decode_basic_part(secret).ok_or_else(malformed)?),
+        basic: true,
+    }))
+}
+
+/// Reads what the client presented, from the header or from the form, never from both.
+fn credentials(
+    headers: &http::HeaderMap,
+    parameters: &oauth::Parameters,
+) -> Result<Credentials, Failure> {
+    let in_form = parameters.get("client_id");
+    let secret_in_form = parameters.get("client_secret");
+
+    if let Some(basic) = basic_credentials(headers)? {
+        let other_client = in_form.is_some_and(|id| id != basic.id);
+
+        if secret_in_form.is_some() || other_client {
+            return Err(Failure::invalid_request(
+                "the client authenticated in two ways",
+            ));
+        }
+
+        return Ok(basic);
+    }
+
+    let Some(id) = in_form else {
+        return Err(Failure::invalid_client(
+            "the request names no client",
+            false,
+        ));
+    };
+
+    Ok(Credentials {
+        id: id.to_owned(),
+        secret: secret_in_form.map(str::to_owned),
+        basic: false,
+    })
+}
+
+/// Finds out which client sent a request, and checks its secret.
+///
+/// A confidential client must present its secret, which is compared in constant time. A
+/// public client has none, and one that sends a secret anyway is refused: it is
+/// misconfigured, or it is not the client it names.
+///
+/// # Errors
+///
+/// Returns `invalid_client` with status 401 when the client is unknown or does not prove
+/// itself, `invalid_request` when it authenticates in two ways, and `server_error` when the
+/// store fails.
+pub(crate) async fn authenticate(
+    state: &server::State,
+    headers: &http::HeaderMap,
+    parameters: &oauth::Parameters,
+) -> Result<client::Client, Failure> {
+    let presented = credentials(headers, parameters)?;
+    let refused = |description| Failure::invalid_client(description, presented.basic);
+    let found = client::find(state.store(), &presented.id).await;
+
+    let Some(client) = found.map_err(|error| Failure::fault(&error))? else {
+        return Err(refused("the client is unknown or its secret is wrong"));
+    };
+
+    let proven = match (client.kind, presented.secret.as_deref()) {
+        (client::Kind::Confidential, Some(secret)) => client.verify_secret(secret),
+        (client::Kind::Confidential, None) => false,
+        (client::Kind::Public, None) => true,
+        (client::Kind::Public, Some(_)) => {
+            return Err(refused(
+                "a public client has no secret and must not send one",
+            ));
+        }
+    };
+
+    if !proven {
+        return Err(refused("the client is unknown or its secret is wrong"));
+    }
+
+    Ok(client)
+}
+
+/// Answers `POST /oauth/token`.
+async fn token(
+    extract::State(state): extract::State<server::State>,
+    headers: http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let parameters = oauth::Parameters::parse(&body);
+
+    match respond(&state, &headers, &parameters).await {
+        Ok(tokens) => axum::Json(tokens).into_response(),
+        Err(failure) => failure.into_response(),
+    }
+}
+
+/// Authenticates the client and hands the request to its grant.
+async fn respond(
+    state: &server::State,
+    headers: &http::HeaderMap,
+    parameters: &oauth::Parameters,
+) -> Result<Tokens, Failure> {
+    if parameters.has_repeats() {
+        return Err(Failure::invalid_request("a parameter is repeated"));
+    }
+
+    let client = authenticate(state, headers, parameters).await?;
+
+    let Some(grant_type) = parameters.get("grant_type") else {
+        return Err(Failure::invalid_request("grant_type is required"));
+    };
+
+    let Some(grant) = client::Grant::parse(grant_type) else {
+        return Err(Failure::unsupported_grant_type(
+            "this grant type does not exist here",
+        ));
+    };
+
+    if !client.allows_grant(grant) {
+        return Err(Failure::unauthorized_client(
+            "the client is not registered for this grant type",
+        ));
+    }
+
+    match grant {
+        client::Grant::AuthorizationCode => authorization_code(state, &client, parameters).await,
+        client::Grant::RefreshToken | client::Grant::ClientCredentials => Err(
+            Failure::unsupported_grant_type("this grant type is not available yet"),
+        ),
+    }
+}
+
+/// Trades the code of a login for tokens.
+///
+/// The three parameters are looked at before the code is used, so a request that forgot
+/// one does not burn it. After that the code is spent, whatever the outcome: a wrong
+/// verifier or a wrong redirect address ends this login.
+async fn authorization_code(
+    state: &server::State,
+    client: &client::Client,
+    parameters: &oauth::Parameters,
+) -> Result<Tokens, Failure> {
+    let required = |name, missing| {
+        parameters
+            .get(name)
+            .ok_or(Failure::invalid_request(missing))
+    };
+    let code = required("code", "code is required")?;
+    let redirect_uri = required("redirect_uri", "redirect_uri is required")?;
+    let verifier = required(
+        "code_verifier",
+        "code_verifier is required: every client uses PKCE",
+    )?;
+    let now = store::now();
+    let redeemed = grant::redeem_code(state.store(), code, &client.id, now).await;
+
+    let granted = match redeemed.map_err(|error| Failure::fault(&error))? {
+        grant::Redemption::Redeemed(granted) => granted,
+        grant::Redemption::Reused(granted) => {
+            tracing::warn!(
+                client = client.id,
+                grant = granted.id,
+                "an authorization code was presented twice"
+            );
+
+            return Err(Failure::invalid_grant("the code is not valid"));
+        }
+        grant::Redemption::Refused => return Err(Failure::invalid_grant("the code is not valid")),
+    };
+
+    if granted.redirect_uri != redirect_uri {
+        return Err(Failure::invalid_grant(
+            "redirect_uri is not the one of the login",
+        ));
+    }
+
+    if !granted.verifies(verifier) {
+        return Err(Failure::invalid_grant(
+            "code_verifier does not match the challenge of the login",
+        ));
+    }
+
+    let login = Login::load(state, &granted.session_id, now).await?;
+
+    login.tokens(state, client, &granted.scope, granted.nonce, now)
+}
+
+/// A person who is signed in: the session and its user, both still good.
+struct Login {
+    /// The session the tokens belong to.
+    session: session::Session,
+
+    /// The user of the session.
+    user: user::User,
+}
+
+/// Provides loading a login and signing its tokens.
+impl Login {
+    /// Reads the session and its user, and refuses when either has ended: the session
+    /// was revoked or has expired, or the user was removed or disabled.
+    async fn load(state: &server::State, session_id: &str, now: i64) -> Result<Self, Failure> {
+        let ended = || Failure::invalid_grant("the login this belongs to has ended");
+        let found = session::get(state.store(), state.settings(), session_id, now).await;
+        let session = found
+            .map_err(|error| Failure::fault(&error))?
+            .ok_or_else(ended)?;
+        let owner = user::find(state.store(), &session.user_id).await;
+        let user = owner
+            .map_err(|error| Failure::fault(&error))?
+            .ok_or_else(ended)?;
+
+        if user.is_disabled() {
+            return Err(ended());
+        }
+
+        Ok(Self { session, user })
+    }
+
+    /// Signs an access token and an ID token for this login, with the algorithm the
+    /// client is registered for.
+    fn tokens(
+        &self,
+        state: &server::State,
+        client: &client::Client,
+        scope: &str,
+        nonce: Option<String>,
+        now: i64,
+    ) -> Result<Tokens, Failure> {
+        let settings = state.settings();
+        let keys = state.keys().snapshot();
+        let lifetime = settings.access_token_ttl.as_secs();
+        let expires_at = now.saturating_add(i64::try_from(lifetime).unwrap_or(i64::MAX));
+
+        let access = token::AccessClaims {
+            iss: settings.issuer.clone(),
+            sub: self.user.id.clone(),
+            // No resource is named, so the token is for Identity itself: UserInfo and the API.
+            aud: settings.issuer.clone(),
+            client_id: client.id.clone(),
+            scope: scope.to_owned(),
+            iat: now,
+            exp: expires_at,
+            jti: uuid::Uuid::now_v7().to_string(),
+            sid: Some(self.session.id.clone()),
+        };
+
+        let access_token = token::sign_access(&keys, client.signing_algorithm, &access)
+            .map_err(|error| Failure::fault(&error))?;
+
+        let id = token::IdClaims {
+            iss: settings.issuer.clone(),
+            sub: self.user.id.clone(),
+            aud: client.id.clone(),
+            iat: now,
+            exp: expires_at,
+            auth_time: self.session.created_at,
+            nonce,
+            amr: self.session.amr.clone(),
+            sid: Some(self.session.id.clone()),
+            at_hash: Some(token::access_token_hash(&access_token)),
+            ..token::IdClaims::default()
+        };
+
+        let id_token = token::sign_id(&keys, client.signing_algorithm, &id)
+            .map_err(|error| Failure::fault(&error))?;
+
+        Ok(Tokens {
+            access_token,
+            token_type: "Bearer",
+            expires_in: lifetime,
+            scope: scope.to_owned(),
+            id_token: Some(id_token),
+        })
+    }
+}

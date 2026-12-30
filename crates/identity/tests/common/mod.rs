@@ -185,6 +185,73 @@ pub fn percent_decode(value: &str) -> String {
     String::from_utf8(bytes).unwrap()
 }
 
+/// How a test client proves itself at the token endpoint.
+pub enum ClientAuth<'a> {
+    /// `client_secret_basic`: the id and the secret in the `Authorization` header.
+    Basic(&'a str, &'a str),
+
+    /// Nothing but what the form carries.
+    Form,
+}
+
+/// Posts a form to a protocol endpoint, as a client does from its backend.
+pub async fn post_form(
+    router: &axum::Router,
+    path: &str,
+    auth: &ClientAuth<'_>,
+    fields: &[(&str, &str)],
+) -> http::Response<Body> {
+    use base64::Engine;
+
+    let encoded: Vec<String> = fields
+        .iter()
+        .map(|(name, value)| format!("{name}={}", percent_encode(value)))
+        .collect();
+    let mut request = http::Request::post(path).header(
+        http::header::CONTENT_TYPE,
+        "application/x-www-form-urlencoded",
+    );
+
+    if let ClientAuth::Basic(id, secret) = auth {
+        let pair = format!("{}:{}", percent_encode(id), percent_encode(secret));
+        let value = base64::engine::general_purpose::STANDARD.encode(pair);
+
+        request = request.header(http::header::AUTHORIZATION, format!("Basic {value}"));
+    }
+
+    send(router, request.body(Body::from(encoded.join("&"))).unwrap()).await
+}
+
+/// Sends a login request with a signed-in browser and returns the code the client gets.
+pub async fn code_for(
+    browser: &mut Browser,
+    client_id: &str,
+    challenge: &str,
+    more: &[(&str, &str)],
+) -> String {
+    let response = browser
+        .get(&authorize_url(client_id, challenge, more))
+        .await;
+    let answer = location_query(&response);
+
+    answer
+        .get("code")
+        .unwrap_or_else(|| panic!("no code: {answer:?}"))
+        .clone()
+}
+
+/// Decodes the part of a JWT at `index`: 0 is the header, 1 the claims.
+pub fn jwt_part(token: &str, index: usize) -> serde_json::Value {
+    use base64::Engine;
+
+    let part = token.split('.').nth(index).unwrap();
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(part)
+        .unwrap();
+
+    serde_json::from_slice(&bytes).unwrap()
+}
+
 /// A browser that is signed in as a new user, with that user.
 pub async fn signed_in_browser(app: &App) -> (Browser, Person) {
     let person = person(&app.store).await;
