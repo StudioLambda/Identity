@@ -73,6 +73,9 @@ pub async fn person(store: &store::Store) -> Person {
 /// The redirect address of the clients the tests register.
 pub const REDIRECT_URI: &str = "https://app.example.com/callback";
 
+/// Where the clients the tests register want the browser after a logout.
+pub const POST_LOGOUT_URI: &str = "https://app.example.com/signed-out";
+
 /// Registers a confidential web app that may use every scope and the code and refresh
 /// grants, and returns it with its secret. It is trusted, so no login stops at the
 /// consent page.
@@ -84,6 +87,7 @@ pub async fn web_client(store: &store::Store) -> client::Created {
             |draft, scope| draft.scope(*scope),
         )
         .redirect_uri(REDIRECT_URI)
+        .post_logout_redirect_uri(POST_LOGOUT_URI)
         .grant(client::Grant::AuthorizationCode)
         .grant(client::Grant::RefreshToken)
         .trusted(true);

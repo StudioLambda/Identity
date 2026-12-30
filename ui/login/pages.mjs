@@ -140,6 +140,27 @@ function Consent() {
   )
 }
 
+/** Asks whether to sign out, when the request does not prove which login it means. */
+function SignOut() {
+  return h(
+    Page,
+    { title: 'Sign out?', lead: 'You are signed in as {{ email }}.' },
+    h(
+      'form',
+      { method: 'post', action: '/oauth/logout' },
+      h(
+        Stack,
+        { gap: 'small' },
+        h('input', { type: 'hidden', name: 'csrf', value: '{{ csrf }}' }),
+        h('input', { type: 'hidden', name: 'client_id', value: '{{ client_id }}' }),
+        h('input', { type: 'hidden', name: 'post_logout_redirect_uri', value: '{{ post_logout_redirect_uri }}' }),
+        h('input', { type: 'hidden', name: 'state', value: '{{ state }}' }),
+        h(Button, { type: 'submit', name: 'confirm', value: 'yes', variant: 'solid' }, 'Sign out'),
+      ),
+    ),
+  )
+}
+
 /** Sends the browser on after a form. The link is for a browser that does not follow. */
 function Forward() {
   return h(
@@ -154,6 +175,7 @@ export const pages = {
   'signed-in': { title: 'Signed in', body: SignedIn },
   'set-password': { title: 'Set your password', body: SetPassword },
   consent: { title: 'Allow {{ client }}', body: Consent },
+  'sign-out': { title: 'Sign out', body: SignOut },
   notice: { title: '{{ title }}', body: Notice },
   forward: {
     title: 'One moment',

@@ -24,6 +24,7 @@ use crate::introspect;
 use crate::key;
 use crate::link;
 use crate::login;
+use crate::logout;
 use crate::oauth;
 use crate::page;
 use crate::password;
@@ -288,6 +289,7 @@ pub fn router(state: State) -> axum::Router {
         .merge(consent::routes())
         .merge(userinfo::routes())
         .merge(introspect::routes())
+        .merge(logout::routes())
         .with_state(state);
 
     middleware::apply(routes, &settings)

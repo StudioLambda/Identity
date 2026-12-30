@@ -114,3 +114,7 @@ harness = false
 [[test]]
 name = "introspect"
 harness = false
+
+[[test]]
+name = "logout"
+harness = false
