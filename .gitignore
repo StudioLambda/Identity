@@ -1,3 +1,5 @@
 /target
 .DS_Store
 /.claude/worktrees
+# The cache of the compile-time SQL check, written by hiqlite's `sql!` macros.
+/.hiqlite-sql

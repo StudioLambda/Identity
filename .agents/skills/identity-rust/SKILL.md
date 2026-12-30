@@ -287,6 +287,13 @@ runs them on `store.client()`.
   no external service is needed. Share expensive fixtures (one database per
   test target) instead of recreating them per test.
   Never sleep a fixed time: poll on a short interval with a deadline.
+- **Harness targets.** A target whose tests need the store lists them with
+  `common::harness![...]` and sets `harness = false` in `Cargo.toml`. Each test is an
+  `async fn(app: common::App)`: the target opens one migrated store, runs every test at once
+  against it, then closes it and removes its directory. A test names what it creates with
+  `common::unique()` and never counts rows it did not create. A lifetime is a setting, so a
+  test that needs something expired asks `app.router_with(..)` for zero. Tests that restart a
+  store or run the binary open their own in a `common::TempDir`, in a standard target.
 - **Parallel.** Every test runs concurrently with every other: no global
   locks, no fixed names, ports or paths, no shared mutable state. Each test
   owns uniquely named resources (temp directories, names carrying a unique

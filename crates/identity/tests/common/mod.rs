@@ -30,6 +30,97 @@ pub fn settings(data_dir: impl Into<std::path::PathBuf>) -> config::Builder {
     builder.master_key(config::MasterKey::new([7; 32]))
 }
 
+/// What a test in a harness target receives: the store its target shares, and routers over it.
+///
+/// Every test of a target runs at once against the same store, so a test creates rows
+/// under names from [`unique`] and never counts or lists what it did not create.
+#[derive(Clone)]
+pub struct App {
+    /// The migrated single-node store of this test target.
+    pub store: store::Store,
+}
+
+impl App {
+    /// Builds a router with the default test settings.
+    pub fn router(&self) -> axum::Router {
+        self.router_with(|builder| builder)
+    }
+
+    /// Builds a router whose settings `adjust` changed, such as a lifetime of zero.
+    pub fn router_with(
+        &self,
+        adjust: impl FnOnce(config::Builder) -> config::Builder,
+    ) -> axum::Router {
+        let settings = adjust(settings("unused")).build().unwrap();
+
+        server::router(server::State::new(settings, self.store.clone()))
+    }
+}
+
+/// A test of a harness target: its name and the function that runs it.
+pub struct Case {
+    /// The name the test runner prints and filters by.
+    pub name: &'static str,
+
+    /// Starts the test. The returned future resolves when it passed, and panics when it failed.
+    pub run: fn(App) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>>,
+}
+
+/// Runs the tests of one target against one shared store, and returns the exit code.
+///
+/// The store is opened once in a temporary directory, every test runs in parallel on its
+/// own thread, and the store is closed and its directory removed after the last one, whether
+/// the tests passed or failed. Use it through [`harness!`].
+pub fn run(cases: Vec<Case>) -> std::process::ExitCode {
+    let arguments = libtest_mimic::Arguments::from_args();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let directory = TempDir::new();
+    let store = runtime.block_on(open_store(directory.path()));
+    let app = App {
+        store: store.clone(),
+    };
+
+    let trials = cases.into_iter().map(|case| {
+        let app = app.clone();
+        let handle = runtime.handle().clone();
+
+        libtest_mimic::Trial::test(case.name, move || {
+            handle.block_on((case.run)(app));
+
+            Ok(())
+        })
+    });
+
+    let conclusion = libtest_mimic::run(&arguments, trials.collect());
+
+    runtime.block_on(store.close()).unwrap();
+    drop(directory);
+
+    conclusion.exit_code()
+}
+
+/// Writes the `main` of a harness target from the names of its `async fn(App)` tests.
+///
+/// ```ignore
+/// mod common;
+///
+/// common::harness![healthz_answers_ok, unknown_route_answers_not_found];
+/// ```
+#[macro_export]
+macro_rules! harness {
+    ($($test:ident),* $(,)?) => {
+        fn main() -> std::process::ExitCode {
+            common::run(vec![$(common::Case {
+                name: stringify!($test),
+                run: |app| Box::pin($test(app)),
+            }),*])
+        }
+    };
+}
+
 /// Opens a migrated single-node store in `data_dir`.
 pub async fn open_store(data_dir: &std::path::Path) -> store::Store {
     let settings = settings(data_dir).build().unwrap();
@@ -38,13 +129,6 @@ pub async fn open_store(data_dir: &std::path::Path) -> store::Store {
     store.migrate().await.unwrap();
 
     store
-}
-
-/// Builds the router of a server with test settings over `store`.
-pub fn router(store: &store::Store) -> axum::Router {
-    let settings = settings("unused").build().unwrap();
-
-    server::router(server::State::new(settings, store.clone()))
 }
 
 /// Sends one request into a router, with no socket, and returns the response.
@@ -220,4 +304,19 @@ pub fn start_binary(data_dir: &std::path::Path) -> (Process, String) {
     std::thread::spawn(move || lines.for_each(drop));
 
     (process, address)
+}
+
+/// Reads a whole response body as JSON.
+pub async fn json(response: http::Response<Body>) -> serde_json::Value {
+    serde_json::from_str(&text(response).await).unwrap()
+}
+
+/// Returns an email address no other test uses.
+pub fn unique_email() -> String {
+    format!("user-{}@example.com", unique())
+}
+
+/// Returns a client name no other test uses.
+pub fn unique_client() -> String {
+    format!("client-{}", unique())
 }
