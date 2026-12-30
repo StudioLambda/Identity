@@ -400,6 +400,25 @@ impl Store {
         healthy.map_err(|error| NotReady::NoLeader(error.to_string()))
     }
 
+    /// Tells whether this instance leads the cluster right now. A single node always
+    /// leads. The answer can be stale a moment later, so nothing may depend on it for
+    /// correctness: it only keeps the instances from doing the same chore at once.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run(store: identity::store::Store) {
+    /// if store.is_leader().await {
+    ///     println!("this instance does the chores");
+    /// }
+    /// # }
+    /// ```
+    pub async fn is_leader(&self) -> bool {
+        let metrics = self.client.metrics_db().await;
+
+        metrics.is_ok_and(|metrics| metrics.current_leader == Some(metrics.id))
+    }
+
     /// Returns the Hiqlite client, which other modules run their SQL on.
     ///
     /// # Examples

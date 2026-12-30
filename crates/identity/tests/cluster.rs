@@ -31,7 +31,7 @@ const CREATE: &str =
 type Case = (&'static str, fn(&mut common::cluster::Cluster));
 
 /// The tests, in the order they run.
-const CASES: [Case; 12] = [
+const CASES: [Case; 13] = [
     (
         "nodes_that_start_together_create_one_active_key_per_algorithm",
         nodes_that_start_together_create_one_active_key_per_algorithm,
@@ -79,6 +79,10 @@ const CASES: [Case; 12] = [
     (
         "node_started_on_an_empty_directory_copies_the_data",
         node_started_on_an_empty_directory_copies_the_data,
+    ),
+    (
+        "expired_rows_are_removed_also_when_the_leader_stops_halfway",
+        expired_rows_are_removed_also_when_the_leader_stops_halfway,
     ),
 ];
 
@@ -773,4 +777,114 @@ fn refresh_token_rotated_on_every_node_at_once_has_one_successor(
 
     assert_eq!(found.family_id, granted.id);
     assert_eq!(found.rotated_at, None);
+}
+
+/// Counts the authorization codes of a client in the copy of a node.
+fn codes_of(node: &common::cluster::Node, client_id: &str) -> i64 {
+    let query = "SELECT COUNT(*) AS count FROM authorization_codes WHERE client_id = $1";
+    let parameters = hiqlite::params!(client_id.to_owned());
+    let rows = node
+        .block_on(node.store().client().query_raw(query, parameters))
+        .unwrap();
+
+    rows.into_iter().next().unwrap().get("count")
+}
+
+/// Issues `amount` authorization codes through a node, as they were issued at `now`.
+fn issue_codes(
+    node: &common::cluster::Node,
+    approval: &identity::grant::Approval,
+    amount: usize,
+    now: i64,
+) {
+    for _ in 0..amount {
+        let issued = identity::grant::issue_code(node.store(), node.settings(), approval, now);
+
+        node.block_on(issued).unwrap();
+    }
+}
+
+/// Starts the cleanup on a node, as every instance runs it, with a short interval and
+/// statements of three rows. It ends with the runtime of the node.
+fn start_cleanup(node: &common::cluster::Node) {
+    let store = node.store().clone();
+    let mut settings = node.settings().clone();
+
+    settings.cleanup_interval = Duration::from_millis(50);
+    settings.cleanup_batch_size = 3;
+
+    node.block_on(async {
+        tokio::spawn(async move { identity::cleanup::keep_clean(&store, &settings).await });
+    });
+}
+
+/// Returns the index of the node that leads the cluster.
+fn leader_of(cluster: &common::cluster::Cluster) -> usize {
+    common::poll("a node to lead", REPLICATION_DEADLINE, || {
+        cluster
+            .nodes
+            .iter()
+            .position(|node| node.block_on(node.store().is_leader()))
+    })
+}
+
+fn expired_rows_are_removed_also_when_the_leader_stops_halfway(
+    cluster: &mut common::cluster::Cluster,
+) {
+    let now = identity::store::now();
+    let setup = cluster.node(1);
+    let client = setup.block_on(common::web_client(setup.store())).client;
+    let person = setup.block_on(common::person(setup.store()));
+    let started = setup.block_on(common::session_of(setup.store(), &person.user.id));
+    let approval = identity::grant::Approval {
+        client_id: client.id.clone(),
+        user_id: person.user.id,
+        session_id: started.session.id,
+        redirect_uri: common::REDIRECT_URI.to_owned(),
+        scope: "openid".to_owned(),
+        nonce: None,
+        code_challenge: common::pkce().challenge,
+    };
+
+    // Sixty codes that expired long ago, and one that is good for a minute.
+    issue_codes(setup, &approval, 60, now - 1_000);
+    issue_codes(setup, &approval, 1, now);
+
+    cluster.nodes.iter().for_each(start_cleanup);
+
+    let leader = leader_of(cluster);
+
+    // The leader has begun. It is stopped in the middle, when it was quick enough to be.
+    common::poll("the cleanup to begin", REPLICATION_DEADLINE, || {
+        (codes_of(&cluster.nodes[leader], &client.id) < 61).then_some(())
+    });
+    cluster.nodes[leader].stop();
+
+    // More rows expire after the leader is gone, so the work of its successor is certain.
+    let survivor = (leader + 1) % cluster.nodes.len();
+
+    issue_codes(&cluster.nodes[survivor], &approval, 20, now - 1_000);
+
+    for (index, node) in cluster.nodes.iter().enumerate() {
+        if index == leader {
+            continue;
+        }
+
+        common::poll(
+            "the expired codes to be removed",
+            REPLICATION_DEADLINE,
+            || (codes_of(node, &client.id) == 1).then_some(()),
+        );
+    }
+
+    // The node that led comes back, takes up the chore again, and agrees with the others.
+    cluster.nodes[leader].start();
+    cluster.nodes[leader].wait_until_ready();
+    start_cleanup(&cluster.nodes[leader]);
+
+    common::poll(
+        "the restarted node to catch up",
+        REPLICATION_DEADLINE,
+        || (codes_of(&cluster.nodes[leader], &client.id) == 1).then_some(()),
+    );
 }

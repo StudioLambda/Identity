@@ -3,10 +3,11 @@
 An open source identity provider (IDP) built entirely in Rust. The goal is simplicity, minimalism and
 ease of use.
 
-**Status:** an instance starts, keeps its signing keys and signs people in: settings, the embedded store,
+**Status:** an instance is a working OpenID Connect provider: settings, the embedded store,
 the HTTP server, the container image, key storage and rotation, JWKS, discovery, token signing, users and
-groups, passwords, sessions, the login page, one-time links and the first administrator. The OAuth flows
-come next. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
+groups, passwords, sessions, the login page, one-time links, the first administrator, clients, the
+authorization code flow with PKCE, refresh tokens, client credentials, consent, UserInfo, revocation,
+introspection, logout and the cleanup of expired rows. The management API comes next. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
 the GitHub milestones have the order of the work.
 
 ## Principles
