@@ -9,6 +9,7 @@ use axum::response::IntoResponse;
 
 use crate::client;
 use crate::key;
+use crate::link;
 use crate::page;
 use crate::password;
 use crate::session;
@@ -351,9 +352,16 @@ impl From<user::Error> for Problem {
         match error {
             user::Error::InvalidEmail => Self::invalid("email", words),
             user::Error::InvalidName => Self::invalid("name", words),
-            user::Error::EmailTaken | user::Error::GroupExists => Self::conflict(words),
             user::Error::Store(_) => Self::fault(&error),
+            _ => Self::conflict(words),
         }
+    }
+}
+
+/// Hides a failure to issue a link.
+impl From<link::Error> for Problem {
+    fn from(error: link::Error) -> Self {
+        Self::fault(&error)
     }
 }
 

@@ -406,6 +406,13 @@ pub async fn manager(app: &App) -> Api {
 /// The scopes the management console asks for.
 pub const CONSOLE_SCOPE: &str = "openid profile email identity:account identity:manage";
 
+/// Makes a user an administrator.
+pub async fn join_admins(app: &App, user_id: &str) {
+    user::add_member(&app.store, user::ADMINS, user_id, store::now())
+        .await
+        .unwrap();
+}
+
 /// Brings a login of a new user, through a client like the console, to its code. The user
 /// is an administrator when `is_admin`.
 pub async fn console_scene(app: &App, is_admin: bool) -> Scene {
@@ -425,11 +432,9 @@ pub async fn console_scene(app: &App, is_admin: bool) -> Scene {
     let (mut browser, person) = signed_in_browser(app).await;
 
     if is_admin {
-        let id = &person.user.id;
-
-        user::add_member(&app.store, user::ADMINS, id, store::now())
-            .await
-            .unwrap();
+        join_admins(app, &person.user.id).await;
+        // So that the user is never the last one, whom Identity does not let go.
+        join_admins(app, &self::person(&app.store).await.user.id).await;
     }
 
     let pkce = pkce();
@@ -653,6 +658,16 @@ pub struct App {
 }
 
 impl App {
+    /// Opens a store of its own, for a test that depends on every row there is. The data is
+    /// removed when the returned directory is dropped.
+    pub async fn private() -> (Self, TempDir) {
+        let directory = TempDir::new();
+        let store = open_store(directory.path()).await;
+        let keys = load_keys(&store).await;
+
+        (Self { store, keys }, directory)
+    }
+
     /// Builds a router with the default test settings.
     pub fn router(&self) -> axum::Router {
         self.router_with(|builder| builder)

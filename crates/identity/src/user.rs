@@ -37,8 +37,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// fn status(error: &user::Error) -> u16 {
 ///     match error {
 ///         user::Error::InvalidEmail | user::Error::InvalidName => 422,
-///         user::Error::EmailTaken | user::Error::GroupExists => 409,
 ///         user::Error::Store(_) => 503,
+///         _ => 409,
 ///     }
 /// }
 /// # let _ = status;
@@ -60,6 +60,14 @@ pub enum Error {
     /// A group with this name already exists.
     #[error("a group with this name exists")]
     GroupExists,
+
+    /// The change would leave nobody who may manage Identity.
+    #[error("this is the last administrator who can sign in")]
+    LastAdministrator,
+
+    /// The group [`ADMINS`] can be neither renamed nor deleted.
+    #[error("the group {ADMINS} is built in")]
+    BuiltInGroup,
 
     /// The store refused a read or a write.
     #[error("querying the store for users")]
@@ -195,6 +203,9 @@ pub struct Draft {
 
     /// The display name, empty when none was given.
     name: String,
+
+    /// Whether the address is known to be theirs.
+    email_verified: bool,
 }
 
 /// Provides the constructor and the one optional setting.
@@ -211,6 +222,7 @@ impl Draft {
         Self {
             email: email.into(),
             name: String::new(),
+            email_verified: false,
         }
     }
 
@@ -225,6 +237,21 @@ impl Draft {
     #[must_use]
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
+
+        self
+    }
+
+    /// Says that the address is known to be theirs.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let draft = identity::user::Draft::new("ada@example.com").email_verified(true);
+    /// # let _ = draft;
+    /// ```
+    #[must_use]
+    pub fn email_verified(mut self, verified: bool) -> Self {
+        self.email_verified = verified;
 
         self
     }
@@ -252,6 +279,9 @@ pub struct Changes {
 
     /// A new display name.
     pub name: Option<String>,
+
+    /// Whether the user is kept from signing in. Disabling twice keeps the first time.
+    pub disabled: Option<bool>,
 }
 
 /// Returns an email address in the one form Identity stores and compares: trimmed and
@@ -331,12 +361,18 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Use
     // The condition keeps the outcome a row count. A unique violation would be an error
     // with only a message to tell it from a broken store.
     let insert = sql!(
-        "INSERT INTO users (id, email, name, created_at, updated_at)
-        SELECT ?1, ?2, ?3, ?4, ?4
+        "INSERT INTO users (id, email, name, email_verified, created_at, updated_at)
+        SELECT ?1, ?2, ?3, ?5, ?4, ?4
         WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = ?2)"
     );
 
-    let parameters = params!(id.clone(), email.clone(), name.clone(), now);
+    let parameters = params!(
+        id.clone(),
+        email.clone(),
+        name.clone(),
+        now,
+        i64::from(draft.email_verified)
+    );
     let inserted = store
         .client()
         .execute(insert, parameters)
@@ -350,7 +386,7 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Use
     Ok(User {
         id,
         email,
-        email_verified: false,
+        email_verified: draft.email_verified,
         name,
         has_password: false,
         disabled_at: None,
@@ -482,28 +518,101 @@ pub async fn update(
         .map(|name| normalize_name(name, true))
         .transpose()?;
     let verified = changes.email_verified.map(i64::from);
+    let disabled = changes.disabled.map(i64::from);
 
+    // The subquery names the one administrator who can sign in, when there is only one.
     let update = sql!(
         "UPDATE users
         SET email = coalesce(?2, email), email_verified = coalesce(?3, email_verified),
-            name = coalesce(?4, name), updated_at = ?5
-        WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM users WHERE email = ?2 AND id != ?1)"
+            name = coalesce(?4, name), updated_at = ?5,
+            disabled_at = CASE ?6 WHEN 1 THEN coalesce(disabled_at, ?5) WHEN 0 THEN NULL ELSE disabled_at END
+        WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM users WHERE email = ?2 AND id != ?1)
+        AND (?6 IS NOT 1 OR id IS NOT (
+            SELECT CASE WHEN count(*) = 1 THEN max(members.user_id) END
+            FROM group_members AS members JOIN users AS admins ON admins.id = members.user_id
+            WHERE members.group_id = '00000000-0000-7000-8000-000000000001' AND admins.disabled_at IS NULL
+        ))"
     );
 
-    let parameters = params!(id.to_owned(), email, verified, name, now);
-    let updated = store
-        .client()
-        .execute(update, parameters)
-        .await
+    // In the same batch, so a disabled user never has a session.
+    let end_sessions = sql!(
+        "DELETE FROM sessions
+        WHERE user_id = ?1
+        AND EXISTS (SELECT 1 FROM users WHERE id = ?1 AND disabled_at IS NOT NULL)"
+    );
+
+    let parameters = params!(id.to_owned(), email.clone(), verified, name, now, disabled);
+    let batch = vec![(update, parameters), (end_sessions, params!(id.to_owned()))];
+    let outcomes = store.client().txn(batch).await.map_err(Error::Store)?;
+    let updated = outcomes
+        .into_iter()
+        .next()
+        .transpose()
         .map_err(Error::Store)?;
     let user = find_fresh(store, id).await?;
 
-    // No row changed although the user exists: the condition on the address failed.
-    if updated == 0 && user.is_some() {
-        return Err(Error::EmailTaken);
+    if updated == Some(1) {
+        return Ok(user);
     }
 
-    Ok(user)
+    // No row changed although the user exists: one of the two conditions failed.
+    if user.is_none() {
+        return Ok(None);
+    }
+
+    let owner = match email {
+        Some(email) => find_by_email(store, &email).await?,
+        None => None,
+    };
+
+    Err(match owner.filter(|owner| owner.id != id) {
+        Some(_) => Error::EmailTaken,
+        None => Error::LastAdministrator,
+    })
+}
+
+/// Returns a page of the users, in the order they were created. With `search`, only the
+/// ones whose address or name contains it, where the case of letters outside ASCII counts.
+pub(crate) async fn list(
+    store: &store::Store,
+    search: &str,
+    page: &store::Page,
+) -> Result<Vec<User>> {
+    let query = sql!(
+        "SELECT id, email, email_verified, name, password_hash IS NOT NULL AS has_password,
+            disabled_at, created_at, updated_at
+        FROM users
+        WHERE id > ?1 AND (instr(email, lower(?2)) > 0 OR instr(lower(name), lower(?2)) > 0)
+        ORDER BY id LIMIT ?3"
+    );
+
+    let after = page.after.clone().unwrap_or_default();
+    let parameters = params!(after, search.to_owned(), i64::from(page.limit));
+    let found = store.client().query_map(query, parameters).await;
+
+    found.map_err(Error::Store)
+}
+
+/// Returns a page of the members of a group, in the order the users were created.
+pub(crate) async fn members(
+    store: &store::Store,
+    group_id: &str,
+    page: &store::Page,
+) -> Result<Vec<User>> {
+    let query = sql!(
+        "SELECT users.id, users.email, users.email_verified, users.name,
+            users.password_hash IS NOT NULL AS has_password, users.disabled_at,
+            users.created_at, users.updated_at
+        FROM group_members JOIN users ON users.id = group_members.user_id
+        WHERE group_members.group_id = ?1 AND users.id > ?2
+        ORDER BY users.id LIMIT ?3"
+    );
+
+    let after = page.after.clone().unwrap_or_default();
+    let parameters = params!(group_id.to_owned(), after, i64::from(page.limit));
+    let found = store.client().query_map(query, parameters).await;
+
+    found.map_err(Error::Store)
 }
 
 /// Reads a user through the leader, so that a write this instance just made is seen.
@@ -525,12 +634,13 @@ async fn find_fresh(store: &store::Store, id: &str) -> Result<Option<User>> {
 
 /// Disables a user or enables it again. Returns whether a user has this id.
 ///
-/// A disabled user stays readable and keeps its data, and is refused at every login. The
-/// caller revokes its sessions.
+/// A disabled user stays readable and keeps its data, and is refused at every login. Its
+/// sessions end, and their refresh tokens with them.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Store`] when the store refuses the write.
+/// Returns [`Error::LastAdministrator`] when nobody could manage Identity any more, and
+/// [`Error::Store`] when the store refuses the write.
 ///
 /// # Examples
 ///
@@ -549,21 +659,13 @@ pub async fn set_disabled(
     disabled: bool,
     now: i64,
 ) -> Result<bool> {
-    // Disabling twice keeps the first time.
-    let update = sql!(
-        "UPDATE users
-        SET disabled_at = CASE WHEN ?2 = 0 THEN NULL ELSE coalesce(disabled_at, ?3) END, updated_at = ?3
-        WHERE id = ?1"
-    );
+    let changes = Changes {
+        disabled: Some(disabled),
+        ..Changes::default()
+    };
+    let updated = update(store, id, &changes, now).await?;
 
-    let parameters = params!(id.to_owned(), i64::from(disabled), now);
-    let updated = store
-        .client()
-        .execute(update, parameters)
-        .await
-        .map_err(Error::Store)?;
-
-    Ok(updated > 0)
+    Ok(updated.is_some())
 }
 
 /// Stores a new password hash for a user. Returns whether a user has this id.
@@ -661,7 +763,8 @@ pub(crate) async fn allowed_scopes(
 ///
 /// # Errors
 ///
-/// Returns [`Error::Store`] when the store refuses the write.
+/// Returns [`Error::LastAdministrator`] when nobody could manage Identity any more, and
+/// [`Error::Store`] when the store refuses the write.
 ///
 /// # Examples
 ///
@@ -673,10 +776,24 @@ pub(crate) async fn allowed_scopes(
 /// # }
 /// ```
 pub async fn delete(store: &store::Store, id: &str) -> Result<bool> {
-    let delete = sql!("DELETE FROM users WHERE id = ?1");
+    let delete = sql!(
+        "DELETE FROM users
+        WHERE id = ?1 AND id IS NOT (
+            SELECT CASE WHEN count(*) = 1 THEN max(members.user_id) END
+            FROM group_members AS members JOIN users AS admins ON admins.id = members.user_id
+            WHERE members.group_id = '00000000-0000-7000-8000-000000000001' AND admins.disabled_at IS NULL
+        )"
+    );
     let deleted = store.client().execute(delete, params!(id.to_owned())).await;
 
-    Ok(deleted.map_err(Error::Store)? > 0)
+    if deleted.map_err(Error::Store)? > 0 {
+        return Ok(true);
+    }
+
+    match find_fresh(store, id).await? {
+        Some(_) => Err(Error::LastAdministrator),
+        None => Ok(false),
+    }
 }
 
 /// A named set of users.
@@ -705,6 +822,17 @@ pub struct Group {
 
     /// When the group was created, in Unix seconds.
     pub created_at: i64,
+}
+
+/// Reads a group from a row with every column of the table.
+impl From<&mut hiqlite::Row<'_>> for Group {
+    fn from(row: &mut hiqlite::Row<'_>) -> Self {
+        Self {
+            id: row.get("id"),
+            name: row.get("name"),
+            created_at: row.get("created_at"),
+        }
+    }
 }
 
 /// Creates a group and returns it.
@@ -827,7 +955,8 @@ pub async fn add_member(
 ///
 /// # Errors
 ///
-/// Returns [`Error::Store`] when the store refuses the write.
+/// Returns [`Error::LastAdministrator`] when nobody could manage Identity any more, and
+/// [`Error::Store`] when the store refuses the write.
 ///
 /// # Examples
 ///
@@ -841,7 +970,12 @@ pub async fn add_member(
 pub async fn remove_member(store: &store::Store, group: &str, user_id: &str) -> Result<bool> {
     let delete = sql!(
         "DELETE FROM group_members
-        WHERE user_id = ?2 AND group_id = (SELECT id FROM groups WHERE name = ?1)"
+        WHERE user_id = ?2 AND group_id = (SELECT id FROM groups WHERE name = ?1)
+        AND (?1 != 'admins' OR user_id IS NOT (
+            SELECT CASE WHEN count(*) = 1 THEN max(members.user_id) END
+            FROM group_members AS members JOIN users AS admins ON admins.id = members.user_id
+            WHERE members.group_id = '00000000-0000-7000-8000-000000000001' AND admins.disabled_at IS NULL
+        ))"
     );
 
     let parameters = params!(group.to_owned(), user_id.to_owned());
@@ -851,7 +985,17 @@ pub async fn remove_member(store: &store::Store, group: &str, user_id: &str) -> 
         .await
         .map_err(Error::Store)?;
 
-    Ok(deleted > 0)
+    if deleted > 0 {
+        return Ok(true);
+    }
+
+    // A follower can still show a membership that ended a moment ago. The answer is then
+    // too strict, and right when it is asked again.
+    if group == ADMINS && is_member(store, group, user_id).await? {
+        return Err(Error::LastAdministrator);
+    }
+
+    Ok(false)
 }
 
 /// The one column of a query that returns names.
@@ -918,4 +1062,102 @@ pub async fn is_member(store: &store::Store, group: &str, user_id: &str) -> Resu
     let groups = groups_of(store, user_id).await?;
 
     Ok(groups.iter().any(|name| name == group))
+}
+
+/// Returns the group with this id. A miss is asked again through the leader, for a group
+/// another instance created a moment ago.
+pub(crate) async fn group(store: &store::Store, id: &str) -> Result<Option<Group>> {
+    let query = sql!("SELECT id, name, created_at FROM groups WHERE id = ?1");
+    let local = store
+        .client()
+        .query_map_optional(query, params!(id.to_owned()))
+        .await
+        .map_err(Error::Store)?;
+
+    if local.is_some() {
+        return Ok(local);
+    }
+
+    let policy = hiqlite::ReadPolicy::ReadIndex;
+    let read = store
+        .client()
+        .query_consistent_map(query, params!(id.to_owned()), policy)
+        .await;
+
+    Ok(read.map_err(Error::Store)?.into_iter().next())
+}
+
+/// Returns a page of the groups, in the order they were created.
+pub(crate) async fn groups(store: &store::Store, page: &store::Page) -> Result<Vec<Group>> {
+    let query = sql!("SELECT id, name, created_at FROM groups WHERE id > ?1 ORDER BY id LIMIT ?2");
+    let after = page.after.clone().unwrap_or_default();
+    let parameters = params!(after, i64::from(page.limit));
+    let found = store.client().query_map(query, parameters).await;
+
+    found.map_err(Error::Store)
+}
+
+/// Returns a page of the groups a user is in, in the order the groups were created.
+pub(crate) async fn memberships(
+    store: &store::Store,
+    user_id: &str,
+    page: &store::Page,
+) -> Result<Vec<Group>> {
+    let query = sql!(
+        "SELECT groups.id, groups.name, groups.created_at
+        FROM group_members JOIN groups ON groups.id = group_members.group_id
+        WHERE group_members.user_id = ?1 AND groups.id > ?2
+        ORDER BY groups.id LIMIT ?3"
+    );
+
+    let after = page.after.clone().unwrap_or_default();
+    let parameters = params!(user_id.to_owned(), after, i64::from(page.limit));
+    let found = store.client().query_map(query, parameters).await;
+
+    found.map_err(Error::Store)
+}
+
+/// Renames a group. The next tokens of its members carry the new name.
+pub(crate) async fn rename_group(store: &store::Store, group: &Group, name: &str) -> Result<Group> {
+    let name = normalize_name(name, false)?;
+
+    if group.name == ADMINS && name != ADMINS {
+        return Err(Error::BuiltInGroup);
+    }
+
+    let update = sql!(
+        "UPDATE groups SET name = ?2
+        WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM groups WHERE name = ?2 AND id != ?1)"
+    );
+
+    let parameters = params!(group.id.clone(), name.clone());
+    let updated = store
+        .client()
+        .execute(update, parameters)
+        .await
+        .map_err(Error::Store)?;
+
+    if updated == 0 {
+        return Err(Error::GroupExists);
+    }
+
+    Ok(Group {
+        name,
+        ..group.clone()
+    })
+}
+
+/// Deletes a group. Its members stay.
+pub(crate) async fn delete_group(store: &store::Store, group: &Group) -> Result<()> {
+    if group.name == ADMINS {
+        return Err(Error::BuiltInGroup);
+    }
+
+    let delete = sql!("DELETE FROM groups WHERE id = ?1");
+    let deleted = store
+        .client()
+        .execute(delete, params!(group.id.clone()))
+        .await;
+
+    deleted.map(|_| ()).map_err(Error::Store)
 }

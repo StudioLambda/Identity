@@ -1,0 +1,390 @@
+//! `/clients`: the applications that sign people in or act for themselves.
+
+use axum::extract;
+use axum::http;
+use axum::routing;
+
+use super::Administrator;
+use super::Body;
+use super::List;
+use super::Paging;
+use super::Problem;
+use super::Time;
+use crate::client;
+use crate::key;
+use crate::server;
+use crate::store;
+
+/// Returns the routes of the clients.
+pub(super) fn routes() -> axum::Router<server::State> {
+    axum::Router::new()
+        .route("/clients", routing::get(list).post(create))
+        .route(
+            "/clients/{id}",
+            routing::get(show).patch(update).delete(remove),
+        )
+        .route("/clients/{id}/secret", routing::post(rotate_secret))
+}
+
+/// A client, without its secret or a trace of it.
+#[derive(serde::Serialize)]
+struct View {
+    /// The `client_id`.
+    id: String,
+
+    /// What the consent page shows.
+    name: String,
+
+    /// Whether it can keep a secret.
+    kind: &'static str,
+
+    /// Where a login may send its answer.
+    redirect_uris: Vec<String>,
+
+    /// Where a logout may send the browser.
+    post_logout_redirect_uris: Vec<String>,
+
+    /// The scopes it may ask for.
+    scopes: Vec<String>,
+
+    /// How it may get tokens.
+    grants: Vec<&'static str>,
+
+    /// The JOSE name of the algorithm its tokens are signed with.
+    signing_algorithm: &'static str,
+
+    /// Whether its users are not asked for consent.
+    trusted: bool,
+
+    /// When it was registered.
+    created_at: Time,
+
+    /// When it changed last.
+    updated_at: Time,
+}
+
+/// Describes a client.
+impl From<client::Client> for View {
+    fn from(client: client::Client) -> Self {
+        Self {
+            id: client.id,
+            name: client.name,
+            kind: client.kind.as_str(),
+            redirect_uris: client.redirect_uris,
+            post_logout_redirect_uris: client.post_logout_redirect_uris,
+            scopes: client.scopes,
+            grants: client.grants.iter().map(|grant| grant.as_str()).collect(),
+            signing_algorithm: client.signing_algorithm.as_str(),
+            trusted: client.trusted,
+            created_at: Time(client.created_at),
+            updated_at: Time(client.updated_at),
+        }
+    }
+}
+
+/// Reads the names of grant types.
+fn read_grants(names: &[String]) -> Result<Vec<client::Grant>, Problem> {
+    let read = names.iter().enumerate().map(|(index, name)| {
+        let unknown = || Problem::invalid(format!("grants/{index}"), "is not a grant type");
+
+        client::Grant::parse(name).ok_or_else(unknown)
+    });
+
+    read.collect()
+}
+
+/// Reads the JOSE name of an algorithm.
+fn read_algorithm(name: &str) -> Result<key::Algorithm, Problem> {
+    let unknown = || Problem::invalid("signing_algorithm", "must be ES256 or RS256");
+
+    key::Algorithm::parse(name).ok_or_else(unknown)
+}
+
+/// The lists of a request, to find the entry that breaks a rule.
+struct Lists {
+    /// The redirect addresses.
+    redirect_uris: Vec<String>,
+
+    /// The addresses for a logout.
+    post_logout_redirect_uris: Vec<String>,
+
+    /// The scopes.
+    scopes: Vec<String>,
+}
+
+/// Provides naming the field at fault.
+impl Lists {
+    /// Turns an error of the client rules into a problem that names the field.
+    fn explain(&self, error: &client::Error) -> Problem {
+        let words = error.to_string();
+
+        match error {
+            client::Error::InvalidId => Problem::invalid("id", words),
+            client::Error::InvalidName => Problem::invalid("name", words),
+            client::Error::IdTaken => Problem::conflict(words),
+            client::Error::InvalidUri(cause) => Problem::invalid(self.uri(&cause.uri), words),
+            client::Error::UnknownScope(scope) => {
+                Problem::invalid(entry("scopes", &self.scopes, scope), words)
+            }
+            client::Error::InvalidGrants(_) => Problem::invalid("grants", words),
+            _ => Problem::fault(error),
+        }
+    }
+
+    /// Names the entry of the two lists of addresses that holds `uri`.
+    fn uri(&self, uri: &str) -> String {
+        if self.redirect_uris.iter().any(|entry| entry == uri) {
+            return entry("redirect_uris", &self.redirect_uris, uri);
+        }
+
+        entry(
+            "post_logout_redirect_uris",
+            &self.post_logout_redirect_uris,
+            uri,
+        )
+    }
+}
+
+/// Names an entry of a list as `field/index`.
+fn entry(field: &str, entries: &[String], value: &str) -> String {
+    let index = entries.iter().position(|entry| entry == value);
+
+    index.map_or_else(|| field.to_owned(), |index| format!("{field}/{index}"))
+}
+
+/// Returns a client that has to exist.
+async fn existing(state: &server::State, id: &str) -> Result<client::Client, Problem> {
+    let found = client::find(state.store(), id).await?;
+
+    found.ok_or_else(Problem::not_found)
+}
+
+/// Answers `GET /clients`.
+async fn list(
+    _: Administrator,
+    paging: Paging,
+    extract::State(state): extract::State<server::State>,
+) -> Result<axum::Json<List<View>>, Problem> {
+    let found = client::list(state.store(), &paging.page()).await?;
+    let views = found.into_iter().map(View::from).collect();
+
+    Ok(axum::Json(paging.list(views, |view| &view.id)))
+}
+
+/// The body that registers a client.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Create {
+    /// The `client_id`, or nothing to have one made.
+    #[serde(default, deserialize_with = "super::present")]
+    id: Option<String>,
+
+    /// What the consent page shows.
+    name: String,
+
+    /// `confidential` or `public`.
+    kind: String,
+
+    /// Where a login may send its answer.
+    #[serde(default)]
+    redirect_uris: Vec<String>,
+
+    /// Where a logout may send the browser.
+    #[serde(default)]
+    post_logout_redirect_uris: Vec<String>,
+
+    /// The scopes it may ask for.
+    #[serde(default)]
+    scopes: Vec<String>,
+
+    /// How it may get tokens.
+    #[serde(default)]
+    grants: Vec<String>,
+
+    /// The JOSE name of the algorithm of its tokens.
+    #[serde(default, deserialize_with = "super::present")]
+    signing_algorithm: Option<String>,
+
+    /// Whether its users are not asked for consent.
+    #[serde(default)]
+    trusted: bool,
+}
+
+/// A client that was just registered, with its secret.
+#[derive(serde::Serialize)]
+struct CreatedView {
+    /// The client.
+    client: View,
+
+    /// The secret, or `null` for a public client. No other answer has it.
+    secret: Option<String>,
+}
+
+/// Turns the body of a registration into a draft.
+fn draft_of(body: Create) -> Result<(client::Draft, Lists), Problem> {
+    let Some(kind) = client::Kind::parse(&body.kind) else {
+        return Err(Problem::invalid("kind", "must be confidential or public"));
+    };
+
+    let algorithm = body.signing_algorithm.as_deref().map(read_algorithm);
+    let mut draft = client::Draft::new(body.name, kind)
+        .signing_algorithm(algorithm.transpose()?.unwrap_or(key::Algorithm::Es256))
+        .trusted(body.trusted);
+    let lists = Lists {
+        redirect_uris: body.redirect_uris,
+        post_logout_redirect_uris: body.post_logout_redirect_uris,
+        scopes: body.scopes,
+    };
+
+    if let Some(id) = body.id {
+        draft = draft.id(id);
+    }
+
+    draft = read_grants(&body.grants)?
+        .into_iter()
+        .fold(draft, client::Draft::grant);
+    draft = lists.scopes.iter().fold(draft, client::Draft::scope);
+    draft = lists
+        .redirect_uris
+        .iter()
+        .fold(draft, client::Draft::redirect_uri);
+    draft = lists
+        .post_logout_redirect_uris
+        .iter()
+        .fold(draft, client::Draft::post_logout_redirect_uri);
+
+    Ok((draft, lists))
+}
+
+/// Answers `POST /clients`.
+async fn create(
+    _: Administrator,
+    extract::State(state): extract::State<server::State>,
+    Body(body): Body<Create>,
+) -> Result<(http::StatusCode, axum::Json<CreatedView>), Problem> {
+    let (draft, lists) = draft_of(body)?;
+    let created = client::create(state.store(), &draft, store::now())
+        .await
+        .map_err(|error| lists.explain(&error))?;
+
+    let view = CreatedView {
+        client: created.client.into(),
+        secret: created.secret.map(|secret| secret.expose().to_owned()),
+    };
+
+    Ok((http::StatusCode::CREATED, axum::Json(view)))
+}
+
+/// Answers `GET /clients/{id}`.
+async fn show(
+    _: Administrator,
+    extract::State(state): extract::State<server::State>,
+    extract::Path(id): extract::Path<String>,
+) -> Result<axum::Json<View>, Problem> {
+    let client = existing(&state, &id).await?;
+
+    Ok(axum::Json(client.into()))
+}
+
+/// The body that changes a client. A field that is left out stays as it is, and a list
+/// replaces the one before it.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Update {
+    /// What the consent page shows.
+    #[serde(default, deserialize_with = "super::present")]
+    name: Option<String>,
+
+    /// Where a login may send its answer.
+    #[serde(default, deserialize_with = "super::present")]
+    redirect_uris: Option<Vec<String>>,
+
+    /// Where a logout may send the browser.
+    #[serde(default, deserialize_with = "super::present")]
+    post_logout_redirect_uris: Option<Vec<String>>,
+
+    /// The scopes it may ask for.
+    #[serde(default, deserialize_with = "super::present")]
+    scopes: Option<Vec<String>>,
+
+    /// How it may get tokens.
+    #[serde(default, deserialize_with = "super::present")]
+    grants: Option<Vec<String>>,
+
+    /// The JOSE name of the algorithm of its tokens.
+    #[serde(default, deserialize_with = "super::present")]
+    signing_algorithm: Option<String>,
+
+    /// Whether its users are not asked for consent.
+    #[serde(default, deserialize_with = "super::present")]
+    trusted: Option<bool>,
+}
+
+/// Answers `PATCH /clients/{id}`.
+async fn update(
+    _: Administrator,
+    extract::State(state): extract::State<server::State>,
+    extract::Path(id): extract::Path<String>,
+    Body(body): Body<Update>,
+) -> Result<axum::Json<View>, Problem> {
+    let lists = Lists {
+        redirect_uris: body.redirect_uris.clone().unwrap_or_default(),
+        post_logout_redirect_uris: body.post_logout_redirect_uris.clone().unwrap_or_default(),
+        scopes: body.scopes.clone().unwrap_or_default(),
+    };
+    let algorithm = body.signing_algorithm.as_deref().map(read_algorithm);
+    let changes = client::Changes {
+        name: body.name,
+        redirect_uris: body.redirect_uris,
+        post_logout_redirect_uris: body.post_logout_redirect_uris,
+        scopes: body.scopes,
+        grants: body.grants.as_deref().map(read_grants).transpose()?,
+        signing_algorithm: algorithm.transpose()?,
+        trusted: body.trusted,
+    };
+    let updated = client::update(state.store(), &id, &changes, store::now()).await;
+    let client = updated
+        .map_err(|error| lists.explain(&error))?
+        .ok_or_else(Problem::not_found)?;
+
+    Ok(axum::Json(client.into()))
+}
+
+/// Answers `DELETE /clients/{id}`.
+async fn remove(
+    _: Administrator,
+    extract::State(state): extract::State<server::State>,
+    extract::Path(id): extract::Path<String>,
+) -> Result<http::StatusCode, Problem> {
+    if !client::delete(state.store(), &id).await? {
+        return Err(Problem::not_found());
+    }
+
+    Ok(http::StatusCode::NO_CONTENT)
+}
+
+/// A secret, in the one answer that has it.
+#[derive(serde::Serialize)]
+struct SecretView {
+    /// The secret.
+    secret: String,
+}
+
+/// Answers `POST /clients/{id}/secret`.
+async fn rotate_secret(
+    _: Administrator,
+    extract::State(state): extract::State<server::State>,
+    extract::Path(id): extract::Path<String>,
+) -> Result<axum::Json<SecretView>, Problem> {
+    existing(&state, &id).await?;
+
+    let rotated = client::rotate_secret(state.store(), &id, store::now()).await?;
+
+    let Some(secret) = rotated else {
+        return Err(Problem::conflict("a public client has no secret"));
+    };
+
+    Ok(axum::Json(SecretView {
+        secret: secret.expose().to_owned(),
+    }))
+}

@@ -143,6 +143,7 @@ async fn update_changes_only_the_named_fields(app: common::App) {
         email: Some(address.clone()),
         email_verified: Some(true),
         name: None,
+        ..user::Changes::default()
     };
     let verified = user::update(&app.store, &created.id, &verify, NOW + 9)
         .await

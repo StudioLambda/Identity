@@ -54,6 +54,10 @@ name = "account"
 harness = false
 
 [[test]]
+name = "management"
+harness = false
+
+[[test]]
 name = "server"
 harness = false
 
