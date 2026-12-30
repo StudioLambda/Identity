@@ -1102,7 +1102,8 @@ pub async fn prepare(
 /// 1. The `next` key has been published for [`config::Settings::key_promotion_delay`]: it
 ///    becomes `active` and the active key `retired`, in one batch.
 /// 2. There is no `next` key and the active one has signed for
-///    [`config::Settings::key_rotation_interval`]: a new key is inserted as `next`.
+///    [`config::Settings::key_rotation_interval`]: a new key is inserted as `next`. An
+///    interval of zero turns this step off.
 ///
 /// Before that, every key retired for [`config::Settings::key_retirement_delay`] is
 /// deleted.
@@ -1159,6 +1160,37 @@ pub async fn rotate(
     Ok(steps)
 }
 
+/// Performs the rotation writes that are due, once per
+/// [`config::Settings::key_refresh_interval`], for as long as it is polled, on the
+/// instance that leads the cluster. It never returns: the caller drops it at shutdown.
+///
+/// Every instance runs it and only the leader works, so the instances do not all make a
+/// key at the same moment. Nothing breaks when two of them do: see [`rotate`]. When the
+/// leader stops in the middle of a rotation, the next leader finds the same step due.
+///
+/// A failure is logged and the next turn tries again.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: identity::store::Store, settings: identity::config::Settings) {
+/// tokio::spawn(async move { identity::key::keep_rotating(&store, &settings).await });
+/// # }
+/// ```
+pub async fn keep_rotating(store: &store::Store, settings: &config::Settings) {
+    loop {
+        tokio::time::sleep(settings.key_refresh_interval).await;
+
+        if !store.is_leader().await {
+            continue;
+        }
+
+        if let Err(error) = rotate(store, settings, store::now()).await {
+            tracing::warn!(error = %error, cause = ?std::error::Error::source(&error), "rotating the signing keys failed, trying again later");
+        }
+    }
+}
+
 /// Returns `now` minus `delay`, in Unix seconds: what happened at or before the result is
 /// at least `delay` old.
 fn cutoff(now: i64, delay: Duration) -> i64 {
@@ -1208,6 +1240,12 @@ async fn advance(
 ) -> Result<Option<Step>> {
     if let Some(next) = keys.iter().find(|key| key.is(algorithm, State::Next)) {
         return promote(store, settings, algorithm, next, now).await;
+    }
+
+    // An interval of zero turns the schedule off. A rotation that someone started is
+    // still finished above, and its retired key still dropped.
+    if settings.key_rotation_interval.is_zero() {
+        return Ok(None);
     }
 
     let active = keys.iter().find(|key| key.is(algorithm, State::Active));
