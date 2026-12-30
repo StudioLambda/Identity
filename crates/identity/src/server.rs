@@ -6,6 +6,7 @@
 //! returns. [`run`] wraps it with the life of the store. [`init_logs`] sends structured logs to standard output, one JSON object a line.
 
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ use crate::consent;
 use crate::exchange;
 use crate::introspect;
 use crate::key;
+use crate::limiter;
 use crate::link;
 use crate::login;
 use crate::logout;
@@ -146,6 +148,9 @@ pub struct State {
 
     /// The password hasher, whose limit every clone shares.
     passwords: password::Hasher,
+
+    /// The requests of each client address, or `None` when they are not limited.
+    limiter: Option<limiter::Limiter>,
 }
 
 /// Provides construction of the state and access to its parts.
@@ -166,12 +171,14 @@ impl State {
         let settings = Arc::new(settings);
         let keys = key::Cache::new();
         let passwords = password::Hasher::new(settings.password_cost.clone());
+        let per_minute = NonZeroU32::new(settings.address_request_limit);
 
         Self {
             settings,
             store,
             keys,
             passwords,
+            limiter: per_minute.map(limiter::Limiter::new),
         }
     }
 
@@ -260,6 +267,22 @@ impl State {
     pub fn passwords(&self) -> &password::Hasher {
         &self.passwords
     }
+
+    /// Returns the limiter of requests per address, or `None` when the settings turn it
+    /// off.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(state: &identity::server::State) {
+    /// if let Some(limiter) = state.limiter() {
+    ///     println!("{} addresses remembered", limiter.tracked());
+    /// }
+    /// # }
+    /// ```
+    pub fn limiter(&self) -> Option<&limiter::Limiter> {
+        self.limiter.as_ref()
+    }
 }
 
 /// Builds every route of the server.
@@ -277,6 +300,7 @@ impl State {
 /// ```
 pub fn router(state: State) -> axum::Router {
     let settings = state.settings.clone();
+    let limited = axum::middleware::from_fn_with_state(state.clone(), limiter::limit);
 
     let routes = axum::Router::new()
         .route("/healthz", routing::get(healthz))
@@ -291,6 +315,7 @@ pub fn router(state: State) -> axum::Router {
         .merge(userinfo::routes())
         .merge(introspect::routes())
         .merge(logout::routes())
+        .layer(limited)
         .with_state(state);
 
     middleware::apply(routes, &settings)
@@ -450,7 +475,9 @@ pub async fn serve(state: State) -> Result<()> {
         let _ = drain.send(true);
     };
 
-    let server = axum::serve(listener, router(state)).with_graceful_shutdown(stop);
+    // The connection tells every request which address opened it.
+    let service = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    let server = axum::serve(listener, service).with_graceful_shutdown(stop);
 
     let deadline = async move {
         // An error means the sender was dropped without a signal: nothing to time, so wait forever.

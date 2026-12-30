@@ -78,6 +78,9 @@ spec:
           env:
             - name: IDENTITY_ISSUER
               value: https://id.example.com
+            # The network the ingress calls from. Only its X-Forwarded-For is believed.
+            - name: IDENTITY_TRUSTED_PROXIES
+              value: 10.0.0.0/8
             # The node id is the ordinal of the pod name plus one: identity-0 is node 1.
             - name: HOSTNAME
               valueFrom:
