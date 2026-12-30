@@ -1469,12 +1469,16 @@ name = "identity"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
+ "chacha20poly1305",
  "futures-util",
  "getrandom 0.4.4",
  "hiqlite",
  "libtest-mimic",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
+ "subtle",
  "thiserror 2.0.27",
  "tokio",
  "tower",
@@ -1483,6 +1487,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
