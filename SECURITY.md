@@ -8,4 +8,4 @@ and say what you found, how to reproduce it and which commit or version it affec
 
 ## Supported versions
 
-Identity has no release yet, so only `main` gets fixes.
+The latest release gets fixes. Until there is one, `main` does.
