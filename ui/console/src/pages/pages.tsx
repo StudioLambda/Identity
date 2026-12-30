@@ -1,8 +1,12 @@
 import { type ComponentType, type ReactNode } from 'react'
-import { CircleUser, User, Users } from 'lucide-react'
+import { AppWindow, CircleUser, KeyRound, ScrollText, User, Users } from 'lucide-react'
 import { AccountPage } from 'console:pages/AccountPage'
+import { ClientPage } from 'console:pages/ClientPage'
+import { ClientsPage } from 'console:pages/ClientsPage'
+import { EventsPage } from 'console:pages/EventsPage'
 import { GroupPage } from 'console:pages/GroupPage'
 import { GroupsPage } from 'console:pages/GroupsPage'
+import { KeysPage } from 'console:pages/KeysPage'
 import { UserPage } from 'console:pages/UserPage'
 import { UsersPage } from 'console:pages/UsersPage'
 
@@ -81,6 +85,28 @@ export const pages: readonly Page[] = [
     isForAdmins: true,
     List: GroupsPage,
     Details: GroupPage,
+  },
+  {
+    name: 'clients',
+    title: 'Clients',
+    icon: <AppWindow size={18} />,
+    isForAdmins: true,
+    List: ClientsPage,
+    Details: ClientPage,
+  },
+  {
+    name: 'keys',
+    title: 'Signing keys',
+    icon: <KeyRound size={18} />,
+    isForAdmins: true,
+    List: KeysPage,
+  },
+  {
+    name: 'events',
+    title: 'Events',
+    icon: <ScrollText size={18} />,
+    isForAdmins: true,
+    List: EventsPage,
   },
   accountPage,
 ]

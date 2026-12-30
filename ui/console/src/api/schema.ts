@@ -1137,7 +1137,9 @@ export interface components {
          *       "id": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c42",
          *       "kind": "member_added",
          *       "actor": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c3d",
+         *       "actor_name": "ada@example.com",
          *       "subject": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c40",
+         *       "subject_name": "Staff",
          *       "address": "203.0.113.7",
          *       "details": {
          *         "user_id": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c43"
@@ -1162,8 +1164,15 @@ export interface components {
             kind: string;
             /** @description The id of the user or client who did it, or `null` when that is not known or nobody did. */
             actor: string | null;
+            /**
+             * @description The email address of that user or the name of that client, as it is now. It is `null` when nobody is
+             *     known, and when they were deleted since.
+             */
+            actor_name: string | null;
             /** @description The id of the user, client, group or key it was done to. */
             subject: string | null;
+            /** @description The same for the subject. A group has its name, and a key has none. */
+            subject_name: string | null;
             /** @description The IP address of the request, or an empty text. */
             address: string;
             /** @description What else is known. It never holds a secret. */

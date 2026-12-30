@@ -1,0 +1,67 @@
+import { Field, Input, Select, Switch, Textarea } from '@studiolambda/design'
+import { type Client } from 'console:api/schema'
+import { Choices } from 'console:clients/Choices'
+import { grants, scopes } from 'console:clients/terms'
+
+/**
+ * Props for the ClientFields component.
+ */
+interface ClientFieldsProps {
+  /**
+   * The client as it is now. Defaults to what most new ones need.
+   */
+  readonly client?: Client
+}
+
+/**
+ * Renders the fields of everything about a client that can change. Read
+ * them with `readClient`.
+ */
+export function ClientFields({ client }: ClientFieldsProps) {
+  return (
+    <>
+      <Field label="Name" name="name" hint="People see it when they sign in." required>
+        <Input autoComplete="off" maxLength={64} defaultValue={client?.name} />
+      </Field>
+      <Field
+        label="Redirect addresses"
+        name="redirect_uris"
+        hint="Where a login returns to. One on each line, with https.">
+        <Textarea defaultValue={client?.redirect_uris.join('\n')} />
+      </Field>
+      <Field
+        label="Addresses after a logout"
+        name="post_logout_redirect_uris"
+        hint="One on each line, with https.">
+        <Textarea defaultValue={client?.post_logout_redirect_uris.join('\n')} />
+      </Field>
+      <Choices
+        label="What it can do"
+        name="grants"
+        choices={grants}
+        defaultValue={client?.grants ?? ['authorization_code', 'refresh_token']}
+      />
+      <Choices
+        label="What it may ask for"
+        name="scopes"
+        choices={scopes}
+        defaultValue={client?.scopes ?? ['openid', 'profile', 'email']}
+      />
+      <Field
+        label="Signature of its tokens"
+        name="signing_algorithm"
+        hint="Choose RS256 only for an app that cannot read ES256.">
+        <Select defaultValue={client?.signing_algorithm ?? 'ES256'}>
+          <option>ES256</option>
+          <option>RS256</option>
+        </Select>
+      </Field>
+      <Switch
+        name="trusted"
+        defaultChecked={client?.trusted ?? false}
+        hint="People are not asked whether it may see their data. For your own apps.">
+        Trusted
+      </Switch>
+    </>
+  )
+}
