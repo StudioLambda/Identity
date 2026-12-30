@@ -16,6 +16,7 @@ use axum::routing;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
+use crate::api;
 use crate::authorize;
 use crate::bootstrap;
 use crate::cleanup;
@@ -315,6 +316,7 @@ pub fn router(state: State) -> axum::Router {
         .merge(userinfo::routes())
         .merge(introspect::routes())
         .merge(logout::routes())
+        .merge(api::routes())
         .layer(limited)
         .with_state(state);
 

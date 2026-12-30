@@ -65,6 +65,10 @@ the root `Cargo.toml`.
   `crates/identity/assets/login.css`. Both are committed, so `cargo build` never needs Node, and CI fails
   when they differ from their source.
 
+- `api/openapi.yaml`: the contract of the management API, and the source of it. Change it before a handler.
+  `npm ci && npm run build` there checks it and writes `crates/identity/assets/openapi.json`, which the server
+  serves and CI compares.
+
 Paths in the issues are relative to `crates/identity`, except `api/` and `ui/`, which sit at the root. A Rust
 client joins as `crates/identity-client` with the management API.
 

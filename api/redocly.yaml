@@ -1,0 +1,8 @@
+extends:
+  - recommended-strict
+
+rules:
+  # The server is a path on the issuer, because every deployment has an address of its own.
+  no-server-example.com: off
+  # Every operation has at least one 4xx response but the contract, which has 429.
+  operation-4xx-response: error

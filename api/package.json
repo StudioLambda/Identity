@@ -1,0 +1,11 @@
+{
+  "name": "identity-api-contract",
+  "private": true,
+  "scripts": {
+    "lint": "redocly lint openapi.yaml",
+    "build": "npm run lint && redocly bundle openapi.yaml --ext json --output ../crates/identity/assets/openapi.json"
+  },
+  "devDependencies": {
+    "@redocly/cli": "2.99.0"
+  }
+}
