@@ -598,6 +598,14 @@ pub fn percent_encode(value: &str) -> String {
         .collect()
 }
 
+/// Returns the code an authenticator app with this key shows at `now`.
+pub fn totp_code(secret: &str, now: i64) -> String {
+    let key = totp_rs::Secret::try_from_base32(secret).unwrap();
+    let totp = totp_rs::Builder::new().with_secret(key).build().unwrap();
+
+    totp.generate(u64::try_from(now).unwrap()).to_string()
+}
+
 /// Returns the value of the hidden form field `name` in a page.
 pub fn hidden_field(page: &str, name: &str) -> String {
     let marker = format!("name=\"{name}\" value=\"");
