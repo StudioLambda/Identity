@@ -4,6 +4,7 @@
 //! tests reach the same public API. Each module is one idea and keeps its types and its
 //! `Error` together:
 //!
+//! - [`authorize`]: the authorization endpoint, where a client sends a browser to sign in.
 //! - [`bootstrap`]: the first administrator, made at the first start.
 //! - [`client`]: the registered applications, their secrets and their redirect rules.
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
@@ -21,6 +22,7 @@
 //! - [`token`]: the claims of ID and access tokens, signing them and verifying our own.
 //! - [`user`]: the people who sign in, and their groups.
 
+pub mod authorize;
 pub mod bootstrap;
 pub mod client;
 pub mod config;

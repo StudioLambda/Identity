@@ -15,7 +15,9 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use axum::routing;
 
+use crate::client;
 use crate::config;
+use crate::grant;
 use crate::link;
 use crate::password;
 use crate::secret;
@@ -79,6 +81,14 @@ pub enum Error {
     /// A one-time link could not be read or redeemed.
     #[error(transparent)]
     Link(#[from] link::Error),
+
+    /// A client could not be read.
+    #[error(transparent)]
+    Client(#[from] client::Error),
+
+    /// An authorization code could not be issued.
+    #[error(transparent)]
+    Grant(#[from] grant::Error),
 }
 
 /// Logs the fault and answers with a page that says nothing about it.
@@ -160,6 +170,38 @@ pub fn notice(status: http::StatusCode, title: &str, message: &str) -> axum::res
     // still tell the person what happened.
     html(status, &NoticePage { title, message })
         .unwrap_or_else(|_| (status, title.to_owned()).into_response())
+}
+
+/// The page that sends a browser on after a form, when the way may end at a client.
+#[derive(Template)]
+#[template(path = "forward.html")]
+struct ForwardPage<'a> {
+    /// Where the browser goes next.
+    location: &'a str,
+}
+
+/// Builds a page that sends the browser on to `location` at once, with a link for a
+/// browser that does not.
+///
+/// A form whose answer is a redirect makes the browser hold every hop of the chain
+/// against `form-action` of the page the form was on. A chain that ends at a client,
+/// which is another origin, is then blocked by Chromium. This page ends the chain: what
+/// follows it is a new navigation.
+///
+/// # Examples
+///
+/// ```
+/// let response = identity::page::forward("/oauth/authorize?client_id=app")?;
+///
+/// assert_eq!(response.status(), axum::http::StatusCode::OK);
+/// # Ok::<(), identity::page::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// Returns [`Error::Render`] when the template fails.
+pub fn forward(location: &str) -> Result<axum::response::Response, Error> {
+    html(http::StatusCode::OK, &ForwardPage { location })
 }
 
 /// Returns the routes every page needs: the stylesheet.

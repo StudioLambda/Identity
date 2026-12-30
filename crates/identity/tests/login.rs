@@ -149,11 +149,18 @@ async fn login_returns_to_a_local_destination(app: common::App) {
     ];
     let response = browser.post("/login", &fields).await;
 
-    assert_eq!(response.status(), http::StatusCode::SEE_OTHER);
+    // A page sends the browser on, because a redirect after a form cannot end at a client.
+    assert_eq!(response.status(), http::StatusCode::OK);
+    assert!(response.headers().get("location").is_none());
+    assert!(browser.cookie("identity").is_some());
+
+    let page = common::text(response).await;
+
     assert_eq!(
-        response.headers()["location"],
+        common::forward_target(&page),
         "/oauth/authorize?client_id=app&state=x"
     );
+    assert!(page.contains(r#"href="/oauth/authorize?client_id=app&#38;state=x""#));
 }
 
 async fn login_never_leaves_the_origin(app: common::App) {

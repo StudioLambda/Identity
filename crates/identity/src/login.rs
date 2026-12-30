@@ -56,6 +56,11 @@ struct Query {
     /// Where to send the browser after the login: a path on this server.
     #[serde(default)]
     return_to: String,
+
+    /// Set by a request that needs a new login: the form shows even to a browser that is
+    /// signed in.
+    #[serde(default)]
+    reauth: String,
 }
 
 /// The fields of the login form.
@@ -100,7 +105,7 @@ async fn show(
     let settings = state.settings();
     let current = session::from_headers(state.store(), settings, &headers, store::now()).await?;
 
-    if let Some(current) = current {
+    if let Some(current) = current.filter(|_| query.reauth.is_empty()) {
         return signed_in(&state, &current, &query.return_to).await;
     }
 
@@ -170,8 +175,12 @@ async fn submit(
         .and_then(|value| value.to_str().ok());
     let login = session::Login::new(user.id, ["pwd"]).user_agent(user_agent.unwrap_or_default());
     let started = session::start(state.store(), settings, &login, now).await?;
-    let destination = page::local_destination(&form.return_to).unwrap_or(PATH);
-    let mut response = page::see_other(destination);
+    // On the way back to a client the answer is a page that sends the browser on, not a
+    // redirect: see `page::forward`.
+    let mut response = match page::local_destination(&form.return_to) {
+        Some(destination) => page::forward(destination)?,
+        None => page::see_other(PATH),
+    };
 
     if let Ok(cookie) = http::HeaderValue::from_str(&session::cookie(settings, &started.token)) {
         response.headers_mut().append(header::SET_COOKIE, cookie);
