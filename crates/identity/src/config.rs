@@ -272,6 +272,13 @@ impl MasterKey {
     }
 }
 
+/// Clears the key bytes from memory when the key is dropped.
+impl Drop for MasterKey {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
 /// Hides the key bytes from every formatted output.
 impl fmt::Debug for MasterKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
