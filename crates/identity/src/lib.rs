@@ -8,6 +8,7 @@
 //! - [`bootstrap`]: the first administrator, made at the first start.
 //! - [`client`]: the registered applications, their secrets and their redirect rules.
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
+//! - [`exchange`]: the token endpoint, where a client trades a code for tokens.
 //! - [`grant`]: what a login grants a client, and the authorization code that carries it.
 //! - [`key`]: the signing keys, made once and stored sealed.
 //! - [`link`]: one-time links that let a user set a password.
@@ -26,6 +27,7 @@ pub mod authorize;
 pub mod bootstrap;
 pub mod client;
 pub mod config;
+pub mod exchange;
 pub mod grant;
 pub mod key;
 pub mod link;

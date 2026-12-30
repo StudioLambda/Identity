@@ -2,6 +2,9 @@
 //!
 //! This module holds what a client reads before it does anything else: the public keys
 //! and the two discovery documents. Both are answered from memory, with no query.
+//!
+//! It also holds what the endpoints share: the paths, the scopes, the [`Parameters`] of a
+//! request, and the [`Failure`] that answers one in the format of RFC 6749.
 
 use axum::extract;
 use axum::http;
@@ -70,6 +73,146 @@ pub const ACCOUNT_SCOPE: &str = "identity:account";
 /// ```
 pub fn is_scope(scope: &str) -> bool {
     SCOPES.contains(&scope) || scope == MANAGE_SCOPE || scope == ACCOUNT_SCOPE
+}
+
+/// The parameters of a protocol request, decoded from a query string or a form body, in
+/// the order they arrived.
+pub(crate) struct Parameters {
+    /// Every name and value.
+    pairs: Vec<(String, String)>,
+}
+
+/// Provides reading the parameters by name.
+impl Parameters {
+    /// Decodes a query string or a form body.
+    pub(crate) fn parse(encoded: &[u8]) -> Self {
+        let pairs = url::form_urlencoded::parse(encoded).into_owned();
+
+        Self {
+            pairs: pairs.collect(),
+        }
+    }
+
+    /// Returns the value of `name`, or `None` when it is absent or empty.
+    pub(crate) fn get(&self, name: &str) -> Option<&str> {
+        let found = self.pairs.iter().find(|(key, _)| key == name);
+
+        found
+            .map(|(_, value)| value.as_str())
+            .filter(|value| !value.is_empty())
+    }
+
+    /// Returns how many times `name` arrived.
+    pub(crate) fn count(&self, name: &str) -> usize {
+        self.pairs.iter().filter(|(key, _)| key == name).count()
+    }
+
+    /// Tells whether any parameter arrived more than once. A request may not repeat one,
+    /// because two parties could then read two different requests.
+    pub(crate) fn has_repeats(&self) -> bool {
+        self.pairs.iter().any(|(key, _)| self.count(key) > 1)
+    }
+
+    /// Returns every name and value, in order.
+    pub(crate) fn pairs(&self) -> &[(String, String)] {
+        &self.pairs
+    }
+}
+
+/// The answer to a protocol request that failed: an error code of RFC 6749 and words for
+/// the developer of the client, as JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Failure {
+    /// The HTTP status: 400 for most, 401 when the client did not prove itself.
+    status: http::StatusCode,
+
+    /// The `error` value.
+    error: &'static str,
+
+    /// The `error_description` value.
+    description: &'static str,
+
+    /// Whether the answer names the `Basic` scheme, as RFC 6749 asks when a client that
+    /// used it fails.
+    challenge: bool,
+}
+
+/// Provides the failures by their error code.
+impl Failure {
+    /// Builds a failure with status 400.
+    fn bad_request(error: &'static str, description: &'static str) -> Self {
+        Self {
+            status: http::StatusCode::BAD_REQUEST,
+            error,
+            description,
+            challenge: false,
+        }
+    }
+
+    /// A parameter is missing, repeated or malformed.
+    pub(crate) fn invalid_request(description: &'static str) -> Self {
+        Self::bad_request("invalid_request", description)
+    }
+
+    /// The code, the verifier or the refresh token is not good.
+    pub(crate) fn invalid_grant(description: &'static str) -> Self {
+        Self::bad_request("invalid_grant", description)
+    }
+
+    /// The client is not registered for the grant.
+    pub(crate) fn unauthorized_client(description: &'static str) -> Self {
+        Self::bad_request("unauthorized_client", description)
+    }
+
+    /// The grant type does not exist here.
+    pub(crate) fn unsupported_grant_type(description: &'static str) -> Self {
+        Self::bad_request("unsupported_grant_type", description)
+    }
+
+    /// The client is unknown or did not prove itself. `basic` says whether it tried with
+    /// the `Authorization` header.
+    pub(crate) fn invalid_client(description: &'static str, basic: bool) -> Self {
+        Self {
+            status: http::StatusCode::UNAUTHORIZED,
+            error: "invalid_client",
+            description,
+            challenge: basic,
+        }
+    }
+
+    /// Something failed on our side. The cause is logged here, and the client learns
+    /// nothing about it.
+    pub(crate) fn fault(cause: &dyn std::error::Error) -> Self {
+        tracing::error!(error = %cause, cause = ?cause.source(), "a protocol request failed");
+
+        Self {
+            status: http::StatusCode::INTERNAL_SERVER_ERROR,
+            error: "server_error",
+            description: "the request failed on the server, try again",
+            challenge: false,
+        }
+    }
+}
+
+/// Writes the failure as the JSON object of RFC 6749, section 5.2.
+impl IntoResponse for Failure {
+    fn into_response(self) -> axum::response::Response {
+        let body = serde_json::json!({
+            "error": self.error,
+            "error_description": self.description,
+        });
+        let mut response = (self.status, axum::Json(body)).into_response();
+
+        if self.challenge {
+            let scheme = http::HeaderValue::from_static(r#"Basic realm="identity""#);
+
+            response
+                .headers_mut()
+                .insert(http::header::WWW_AUTHENTICATE, scheme);
+        }
+
+        response
+    }
 }
 
 /// Returns the protocol routes, for [`server::router`] to merge.

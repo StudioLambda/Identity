@@ -39,53 +39,17 @@ const MAX_NONCE_LENGTH: usize = 512;
 /// page is about to do, and would ask for it again on the way back, forever.
 const SPENT_BY_LOGIN: [&str; 2] = ["prompt", "max_age"];
 
-/// The parameters of a request, in the order they arrived.
-struct Parameters {
-    /// Every name and value, decoded.
-    pairs: Vec<(String, String)>,
-}
+/// Builds the address that brings the browser back to a request after a login.
+fn after_login(parameters: &oauth::Parameters) -> String {
+    let kept = parameters
+        .pairs()
+        .iter()
+        .filter(|(key, _)| !SPENT_BY_LOGIN.contains(&key.as_str()));
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(kept)
+        .finish();
 
-/// Provides reading the parameters by name.
-impl Parameters {
-    /// Decodes a query string or a form body.
-    fn parse(encoded: &[u8]) -> Self {
-        let pairs = url::form_urlencoded::parse(encoded).into_owned();
-
-        Self {
-            pairs: pairs.collect(),
-        }
-    }
-
-    /// Returns the value of `name`, or `None` when it is absent or empty.
-    fn get(&self, name: &str) -> Option<&str> {
-        let found = self.pairs.iter().find(|(key, _)| key == name);
-
-        found
-            .map(|(_, value)| value.as_str())
-            .filter(|value| !value.is_empty())
-    }
-
-    /// Returns the name of a parameter that arrived more than once, if any did. A request
-    /// may not repeat one, because two parties could then read two different requests.
-    fn repeated(&self) -> Option<&str> {
-        let names = self.pairs.iter().map(|(key, _)| key.as_str());
-        let count = |name: &str| self.pairs.iter().filter(|(key, _)| key == name).count();
-
-        names.into_iter().find(|name| count(name) > 1)
-    }
-
-    /// Builds the address that brings the browser back to this request after a login.
-    fn after_login(&self) -> String {
-        let kept = self
-            .pairs
-            .iter()
-            .filter(|(key, _)| !SPENT_BY_LOGIN.contains(&key.as_str()));
-        let query = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(kept)
-            .finish();
-
-        format!("{}?{query}", oauth::AUTHORIZE_PATH)
-    }
+    format!("{}?{query}", oauth::AUTHORIZE_PATH)
 }
 
 /// Where the answer to a request goes: the redirect address the client registered, and
@@ -189,8 +153,8 @@ struct Request {
 /// Provides reading a request from its parameters.
 impl Request {
     /// Holds the parameters against the profile and against what the client registered.
-    fn read(parameters: &Parameters, client: &client::Client) -> Result<Self, Refusal> {
-        if parameters.repeated().is_some() {
+    fn read(parameters: &oauth::Parameters, client: &client::Client) -> Result<Self, Refusal> {
+        if parameters.has_repeats() {
             return Err(Refusal::invalid_request("a parameter is repeated"));
         }
 
@@ -216,7 +180,7 @@ impl Request {
 
 /// Checks the parameters that have one allowed value: the code flow, answered in the
 /// query, with no request object.
-fn check_shape(parameters: &Parameters, client: &client::Client) -> Result<(), Refusal> {
+fn check_shape(parameters: &oauth::Parameters, client: &client::Client) -> Result<(), Refusal> {
     if parameters.get("request").is_some() {
         return Err(Refusal {
             error: "request_not_supported",
@@ -260,7 +224,10 @@ fn check_shape(parameters: &Parameters, client: &client::Client) -> Result<(), R
 }
 
 /// Reads `scope`: `openid` is required, and every scope must be registered for the client.
-fn read_scopes(parameters: &Parameters, client: &client::Client) -> Result<Vec<String>, Refusal> {
+fn read_scopes(
+    parameters: &oauth::Parameters,
+    client: &client::Client,
+) -> Result<Vec<String>, Refusal> {
     let text = parameters.get("scope").unwrap_or_default();
     let mut scopes: Vec<String> = Vec::new();
 
@@ -284,7 +251,7 @@ fn read_scopes(parameters: &Parameters, client: &client::Client) -> Result<Vec<S
 }
 
 /// Reads `nonce`, which is optional.
-fn read_nonce(parameters: &Parameters) -> Result<Option<String>, Refusal> {
+fn read_nonce(parameters: &oauth::Parameters) -> Result<Option<String>, Refusal> {
     let nonce = parameters.get("nonce");
 
     if nonce.is_some_and(|nonce| nonce.len() > MAX_NONCE_LENGTH) {
@@ -295,7 +262,7 @@ fn read_nonce(parameters: &Parameters) -> Result<Option<String>, Refusal> {
 }
 
 /// Reads the PKCE challenge, which every client must send, with the `S256` method.
-fn read_challenge(parameters: &Parameters) -> Result<String, Refusal> {
+fn read_challenge(parameters: &oauth::Parameters) -> Result<String, Refusal> {
     let Some(challenge) = parameters.get("code_challenge") else {
         return Err(Refusal::invalid_request(
             "code_challenge is required: every client uses PKCE",
@@ -319,7 +286,7 @@ fn read_challenge(parameters: &Parameters) -> Result<String, Refusal> {
 
 /// Reads `prompt`: a list of `none`, `login`, `consent` and `select_account`, where `none`
 /// stands alone.
-fn read_prompt(parameters: &Parameters) -> Result<Prompt, Refusal> {
+fn read_prompt(parameters: &oauth::Parameters) -> Result<Prompt, Refusal> {
     let text = parameters.get("prompt").unwrap_or_default();
     let values: Vec<&str> = text.split(' ').filter(|value| !value.is_empty()).collect();
     let known = ["none", "login", "consent", "select_account"];
@@ -342,7 +309,7 @@ fn read_prompt(parameters: &Parameters) -> Result<Prompt, Refusal> {
 }
 
 /// Reads `max_age`, a whole number of seconds.
-fn read_max_age(parameters: &Parameters) -> Result<Option<i64>, Refusal> {
+fn read_max_age(parameters: &oauth::Parameters) -> Result<Option<i64>, Refusal> {
     let Some(text) = parameters.get("max_age") else {
         return Ok(None);
     };
@@ -386,16 +353,9 @@ pub fn routes() -> axum::Router<server::State> {
 /// request names no client we know or a redirect address the client did not register.
 async fn find_target(
     state: &server::State,
-    parameters: &Parameters,
+    parameters: &oauth::Parameters,
 ) -> Result<Option<(client::Client, Target)>, page::Error> {
-    let single = |name: &str| {
-        parameters
-            .pairs
-            .iter()
-            .filter(|(key, _)| key == name)
-            .count()
-            == 1
-    };
+    let single = |name: &str| parameters.count(name) == 1;
 
     // The two parameters that decide where the answer goes must each be there once.
     if !single("client_id") || !single("redirect_uri") {
@@ -448,7 +408,7 @@ async fn authorize(
     headers: http::HeaderMap,
     extract::RawForm(encoded): extract::RawForm,
 ) -> Result<axum::response::Response, page::Error> {
-    let parameters = Parameters::parse(&encoded);
+    let parameters = oauth::Parameters::parse(&encoded);
     let issuer = state.settings().issuer.as_str();
 
     let Some((client, target)) = find_target(&state, &parameters).await? else {
@@ -485,7 +445,7 @@ async fn authorize(
 /// Sends the browser to the login page, to come back to the same request. A request with
 /// `prompt=none` may not show a page, so its client is told that a login is required.
 fn ask_to_sign_in(
-    parameters: &Parameters,
+    parameters: &oauth::Parameters,
     target: &Target,
     issuer: &str,
     prompt: Prompt,
@@ -501,7 +461,7 @@ fn ask_to_sign_in(
 
     let query = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("reauth", "1")
-        .append_pair("return_to", &parameters.after_login())
+        .append_pair("return_to", &after_login(parameters))
         .finish();
     let location = format!("{}?{query}", login::PATH);
 
