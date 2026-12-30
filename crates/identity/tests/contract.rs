@@ -17,6 +17,8 @@ use identity::store;
 use serde_json::Value;
 use serde_json::json;
 
+use common::contract::{self, Operation};
+
 mod common;
 
 harness![
@@ -28,9 +30,6 @@ harness![
     answers_to_a_user_follow_their_schemas,
     problems_follow_their_schema,
 ];
-
-/// The contract the server carries.
-const CONTRACT: &str = include_str!("../assets/openapi.json");
 
 /// The paths of the contract that no handler serves yet. Take a path away with the handler
 /// that serves it: a path that is here and is served fails the tests.
@@ -45,68 +44,13 @@ const NOT_BUILT_YET: [&str; 8] = [
     "/account/passkeys/{}",
 ];
 
-/// The methods an operation can have.
-const METHODS: [&str; 5] = ["get", "put", "post", "patch", "delete"];
-
-/// One operation of the contract.
-struct Operation {
-    /// The path with `{}` for every parameter, whatever its name.
-    path: String,
-
-    /// The method, in lower case.
-    method: &'static str,
-
-    /// What the contract says about it.
-    definition: Value,
-}
-
-/// Replaces the name of every parameter in a path with nothing.
-fn anonymous(path: &str) -> String {
-    let segments = path.split('/').map(|segment| {
-        if segment.starts_with('{') {
-            "{}"
-        } else {
-            segment
-        }
-    });
-
-    segments.collect::<Vec<_>>().join("/")
-}
-
-/// Reads the contract.
-fn contract() -> Value {
-    serde_json::from_str(CONTRACT).unwrap()
-}
-
 /// Returns every operation of the contract that is built.
 fn operations(contract: &Value) -> Vec<Operation> {
-    let mut found = Vec::new();
-
-    for (path, item) in contract["paths"].as_object().unwrap() {
-        let path = anonymous(path);
-
-        for method in METHODS {
-            if let Some(definition) = item.get(method) {
-                found.push(Operation {
-                    path: path.clone(),
-                    method,
-                    definition: definition.clone(),
-                });
-            }
-        }
-    }
+    let mut found = contract::operations(contract);
 
     found.retain(|operation| !NOT_BUILT_YET.contains(&operation.path.as_str()));
 
     found
-}
-
-/// Follows a `$ref` to what it names.
-fn resolve<'a>(contract: &'a Value, value: &'a Value) -> &'a Value {
-    match value["$ref"].as_str() {
-        Some(reference) => contract.pointer(reference.trim_start_matches('#')).unwrap(),
-        None => value,
-    }
 }
 
 /// Returns the paths the handlers are registered under, read from the source: a router does
@@ -126,7 +70,7 @@ fn paths_in_the_source() -> BTreeSet<String> {
             let literal = call.trim_start().strip_prefix('"');
             let path = literal.and_then(|rest| rest.split('"').next());
 
-            paths.insert(anonymous(
+            paths.insert(contract::anonymous(
                 path.expect("a route is registered under a literal"),
             ));
         }
@@ -136,9 +80,9 @@ fn paths_in_the_source() -> BTreeSet<String> {
 }
 
 async fn every_route_of_the_server_is_in_the_contract(_app: common::App) {
-    let contract = contract();
+    let contract = contract::contract();
     let described = contract["paths"].as_object().unwrap().keys();
-    let mut described: BTreeSet<String> = described.map(|path| anonymous(path)).collect();
+    let mut described: BTreeSet<String> = described.map(|path| contract::anonymous(path)).collect();
     let built = paths_in_the_source();
 
     for path in NOT_BUILT_YET {
@@ -156,7 +100,7 @@ async fn every_route_of_the_server_is_in_the_contract(_app: common::App) {
 }
 
 async fn every_route_of_the_contract_is_on_the_server(app: common::App) {
-    let contract = contract();
+    let contract = contract::contract();
     let router = app.router();
     let mut allowed: std::collections::BTreeMap<String, BTreeSet<String>> =
         std::collections::BTreeMap::new();
@@ -194,7 +138,7 @@ async fn every_route_of_the_contract_is_on_the_server(app: common::App) {
 }
 
 async fn every_example_body_is_read(app: common::App) {
-    let contract = contract();
+    let contract = contract::contract();
     let manager = common::manager(&app).await;
     let mut read = 0;
 
@@ -205,7 +149,7 @@ async fn every_example_body_is_read(app: common::App) {
             continue;
         }
 
-        let example = resolve(&contract, schema)["example"].clone();
+        let example = contract::resolve(&contract, schema)["example"].clone();
 
         assert!(example.is_object(), "{} has no example", operation.path);
 
@@ -234,79 +178,12 @@ async fn every_example_body_is_read(app: common::App) {
     assert!(read >= 9, "{read}");
 }
 
-/// Tells whether a value has one of the types a schema names.
-fn has_type(schema: &Value, value: &Value) -> bool {
-    let is = |name: &str| match name {
-        "null" => value.is_null(),
-        "string" => value.is_string(),
-        "boolean" => value.is_boolean(),
-        "integer" => value.is_i64() || value.is_u64(),
-        "array" => value.is_array(),
-        "object" => value.is_object(),
-        other => panic!("the contract uses the type {other}, which this test does not know"),
-    };
-
-    match &schema["type"] {
-        Value::String(name) => is(name),
-        Value::Array(names) => names.iter().any(|name| is(name.as_str().unwrap())),
-        _ => true,
-    }
-}
-
-/// Holds a value against a schema: the types, the enumerations, that every required field is
-/// there, and that no field is there that the schema does not name.
-fn check(contract: &Value, schema: &Value, value: &Value, place: &str) {
-    let schema = resolve(contract, schema);
-
-    assert!(has_type(schema, value), "{place} is {value}");
-
-    if let Some(values) = schema["enum"].as_array() {
-        assert!(values.contains(value), "{place} is {value}");
-    }
-
-    if let Some(entries) = value.as_array() {
-        for (index, entry) in entries.iter().enumerate() {
-            check(
-                contract,
-                &schema["items"],
-                entry,
-                &format!("{place}/{index}"),
-            );
-        }
-    }
-
-    let Some(fields) = value.as_object() else {
-        return;
-    };
-
-    for required in schema["required"].as_array().into_iter().flatten() {
-        let name = required.as_str().unwrap();
-
-        assert!(fields.contains_key(name), "{place} has no {name}");
-    }
-
-    let Some(properties) = schema["properties"].as_object() else {
-        return;
-    };
-
-    for (name, field) in fields {
-        let known = properties.get(name);
-
-        check(
-            contract,
-            known.unwrap_or_else(|| panic!("{place} has {name}, which the contract does not")),
-            field,
-            &format!("{place}/{name}"),
-        );
-    }
-}
-
 async fn examples_follow_their_own_schemas(_app: common::App) {
-    let contract = contract();
+    let contract = contract::contract();
 
     for (name, schema) in contract["components"]["schemas"].as_object().unwrap() {
         if let Some(example) = schema.get("example") {
-            check(&contract, schema, example, name);
+            contract::check(&contract, schema, example, name);
         }
     }
 }
@@ -314,7 +191,7 @@ async fn examples_follow_their_own_schemas(_app: common::App) {
 /// Sends a request and holds the answer against the contract. `path` has `{}` where the
 /// contract has a parameter, and `ids` fill them in. Returns the answer.
 async fn follow(api: &common::Api, method: &str, path: &str, ids: &[&str], body: Value) -> Value {
-    let contract = contract();
+    let contract = contract::contract();
     let operations = operations(&contract);
     let operation = operations
         .iter()
@@ -343,7 +220,7 @@ async fn follow(api: &common::Api, method: &str, path: &str, ids: &[&str], body:
 
     let answer = common::json(response).await;
 
-    check(&contract, schema, &answer, &format!("{method} {path}"));
+    contract::check(&contract, schema, &answer, &format!("{method} {path}"));
 
     answer
 }
@@ -365,7 +242,7 @@ async fn follow_all(
     steps: Vec<(&str, &str, Vec<&str>, Value)>,
     covered: impl Fn(&str) -> bool,
 ) {
-    let contract = contract();
+    let contract = contract::contract();
     let operations = operations(&contract);
     let described: BTreeSet<(&str, &str)> = operations
         .iter()
@@ -503,7 +380,7 @@ async fn answers_to_a_user_follow_their_schemas(app: common::App) {
 }
 
 async fn problems_follow_their_schema(app: common::App) {
-    let contract = contract();
+    let contract = contract::contract();
     let schema = &contract["components"]["schemas"]["Problem"];
     let api = common::manager(&app).await;
     let taken = client::Draft::new("Taken", client::Kind::Confidential)
@@ -533,7 +410,7 @@ async fn problems_follow_their_schema(app: common::App) {
     for (method, path, body) in requests {
         let (_, problem) = api.problem(method, path, body).await;
 
-        check(&contract, schema, &problem, &format!("{method} {path}"));
+        contract::check(&contract, schema, &problem, &format!("{method} {path}"));
     }
 
     let stranger = common::Api {
@@ -542,5 +419,5 @@ async fn problems_follow_their_schema(app: common::App) {
     };
     let (_, problem) = stranger.problem("GET", "/users", Value::Null).await;
 
-    check(&contract, schema, &problem, "a token that is not good");
+    contract::check(&contract, schema, &problem, "a token that is not good");
 }

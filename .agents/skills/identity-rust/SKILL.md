@@ -242,7 +242,9 @@ from instead.
   the server listens on."). The following paragraphs cover behavior, inputs,
   ownership and edge cases. Functions that return `Result` have an `# Errors`
   section naming each failure; functions that can panic have `# Panics`.
-- Every `pub` item carries an `# Examples` section with a doctest that runs.
+- Every `pub` item carries an `# Examples` section with a doctest that runs. In
+  `identity-client` the builders and the crate itself do, and a call that needs a server is
+  `no_run`: its other items are fields and one-line calls.
   Private items need no examples.
 - Inline `//` comments explain why: the constraint, the trade-off, the
   invariant a step protects. Code says what.

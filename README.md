@@ -4,8 +4,8 @@ An open source identity provider (IDP) built entirely in Rust. It aims to be sim
 to use.
 
 **Status:** early. It signs people in and speaks OpenID Connect to apps: the authorization code flow
-with PKCE, refresh tokens, client credentials, UserInfo, revocation, introspection and logout. Apps and
-users are not yet managed through an API.
+with PKCE, refresh tokens, client credentials, UserInfo, revocation, introspection and logout. Users, groups
+and apps are managed through an API.
 
 ## Goals
 
@@ -62,6 +62,18 @@ its origin is the one of a redirect address of a registered client. Name any oth
 
 Everything can be managed over `/api/v1`. The contract is [`api/openapi.yaml`](api/openapi.yaml), and every instance
 serves it at `/api/v1/openapi.json`.
+
+A Rust app can use the client in [`crates/identity-client`](crates/identity-client/src/lib.rs). Register a client
+for the grant `client_credentials` with the scope `identity:manage`, and give it the id and the secret:
+
+```rust
+let identity = Client::builder("https://id.example.com")
+    .credentials("provisioning", secret)
+    .build()?;
+
+let ada = identity.users().create(&users::Create::new("ada@example.com")).await?;
+let invite = identity.users().link(&ada.id, users::Purpose::Invite).await?;
+```
 
 ### Audit log
 

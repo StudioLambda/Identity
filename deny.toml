@@ -35,6 +35,8 @@ unused-allowed-license = "allow"
 # the store brings several of its own.
 multiple-versions = "warn"
 wildcards = "deny"
+# A private crate may name one of the workspace by its path alone.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

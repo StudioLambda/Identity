@@ -1,0 +1,29 @@
+[package]
+name = "studiolambda-identity-client"
+description = "A client for the management API of Identity, a small identity provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "identity_client"
+
+[lints]
+workspace = true
+
+[features]
+default = ["tls"]
+# HTTPS with rustls. Without it only `http` works, or the HTTP client you bring yourself.
+tls = ["reqwest/rustls-no-provider", "dep:rustls", "dep:rustls-platform-verifier"]
+
+[dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "query"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls-platform-verifier = { version = "0.7", optional = true }
+serde = { version = "1", default-features = false, features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+time = { version = "0.3", default-features = false, features = ["formatting", "parsing", "serde", "std"] }
+tokio = { version = "1", default-features = false, features = ["sync"] }
