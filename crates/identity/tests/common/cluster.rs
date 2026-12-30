@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use identity::backup;
 use identity::config;
 use identity::server;
 use identity::store;
@@ -101,16 +102,27 @@ impl Cluster {
             .map(|id| Node::new(id, &members, &directory.path().join(format!("node-{id}"))))
             .collect();
 
-        // Node 1 waits for its peers before it forms the cluster, so all three open at once.
-        std::thread::scope(|scope| {
-            for node in &mut nodes {
-                scope.spawn(|| node.start());
-            }
-        });
-
-        nodes.iter().for_each(Node::wait_until_ready);
+        start_together(&mut nodes);
 
         Self { nodes, directory }
+    }
+
+    /// Stops every node, removes all three data directories and starts the nodes from a
+    /// backup, as an operator who lost every volume does.
+    pub fn restore(&mut self, source: &backup::Source) {
+        self.stop();
+
+        for node in &mut self.nodes {
+            node.wipe();
+            node.settings.restore = Some(source.clone());
+        }
+
+        start_together(&mut self.nodes);
+    }
+
+    /// Returns the directory the data of the nodes is in, one directory for each.
+    pub fn path(&self) -> &std::path::Path {
+        self.directory.path()
     }
 
     /// Returns the node with `id`, counted from 1.
@@ -239,6 +251,18 @@ impl Node {
             self.block_on(self.store().readiness()).ok()
         });
     }
+}
+
+/// Starts nodes at once and waits until each is ready. Node 1 waits for its peers before it
+/// forms the cluster, so one after the other would never finish.
+fn start_together(nodes: &mut [Node]) {
+    std::thread::scope(|scope| {
+        for node in nodes.iter_mut() {
+            scope.spawn(|| node.start());
+        }
+    });
+
+    nodes.iter().for_each(Node::wait_until_ready);
 }
 
 /// Returns the member line of node `id`, with two free loopback ports.

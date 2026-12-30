@@ -39,6 +39,7 @@
 
 pub mod api;
 pub mod authorize;
+pub mod backup;
 pub mod bootstrap;
 pub mod cleanup;
 pub mod client;

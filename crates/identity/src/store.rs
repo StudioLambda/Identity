@@ -289,6 +289,9 @@ impl Store {
     /// with TLS, and authenticates the other members with the two shared secrets. Either way
     /// an acknowledged write is on disk first.
     ///
+    /// With [`config::Settings::restore`] set, the node first replaces what it holds with
+    /// that backup. A node that already did so with the same backup starts as usual.
+    ///
     /// The call returns when the node runs. The cluster may not have a leader yet, so
     /// [`Store::migrate`] is the step that waits for one.
     ///
@@ -320,12 +323,22 @@ impl Store {
 
         created.map_err(|source| DataDirError { path, source })?;
 
-        let node = match &settings.cluster {
+        let mut node = match &settings.cluster {
             Some(cluster) => member_node(settings, cluster),
             None => single_node(settings)?,
         };
 
-        let client = hiqlite::start_node(node).await.map_err(Error::Start)?;
+        settings
+            .backup
+            .apply(&mut node, &settings.master_key)
+            .await
+            .map_err(Error::Start)?;
+
+        let started = match &settings.restore {
+            Some(source) => hiqlite::start_node_from_backup(node, source.to_hiqlite()).await,
+            None => hiqlite::start_node(node).await,
+        };
+        let client = started.map_err(Error::Start)?;
         let schema = Arc::new(OnceLock::new());
 
         Ok(Self { client, schema })

@@ -576,7 +576,13 @@ async fn wait_for_shutdown(terminate: &mut tokio::signal::unix::Signal) {
 pub fn init_logs() {
     let targets = tracing_subscriber::filter::Targets::new()
         .with_default(tracing::Level::WARN)
-        .with_target("identity", tracing::Level::INFO);
+        .with_target("identity", tracing::Level::INFO)
+        // Whether a backup was taken and sent is something an operator has to see.
+        .with_target("hiqlite::backup", tracing::Level::INFO)
+        .with_target(
+            "hiqlite::store::state_machine::sqlite::writer",
+            tracing::Level::INFO,
+        );
 
     let format = tracing_subscriber::fmt::layer().json().flatten_event(true);
     let subscriber = tracing_subscriber::registry().with(targets).with(format);

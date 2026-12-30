@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use identity::backup;
 use identity::config;
 
 /// The variables of a valid single node, to change one at a time.
@@ -88,6 +89,70 @@ fn environment_reads_every_optional_variable() {
     assert_eq!(settings.trusted_proxies.len(), 2);
 }
 
+/// Adds the variables of a bucket for backups.
+fn with_bucket(variables: &mut HashMap<&'static str, String>) {
+    let bucket = [
+        (config::BACKUP_S3_ENDPOINT, "http://minio:9000"),
+        (config::BACKUP_S3_BUCKET, "backups"),
+        (config::BACKUP_S3_ACCESS_KEY, "access"),
+        (config::BACKUP_S3_SECRET_KEY, "a bucket secret"),
+    ];
+
+    variables.extend(bucket.map(|(name, value)| (name, value.to_owned())));
+}
+
+#[test]
+fn environment_reads_the_backups() {
+    let mut variables = variables();
+
+    with_bucket(&mut variables);
+    variables.insert(config::BACKUP_SCHEDULE, "0 * * * *".to_owned());
+    variables.insert(config::BACKUP_RETENTION, "3600".to_owned());
+    variables.insert(config::BACKUP_S3_REGION, "eu-west-1".to_owned());
+    variables.insert(config::RESTORE, "s3:backup_node_1_1.sqlite".to_owned());
+
+    let settings = read(&variables).unwrap();
+    let bucket = backup::Bucket::new("http://minio:9000", "backups")
+        .with_region("eu-west-1")
+        .with_key("access", "a bucket secret");
+    let source = backup::Source::Object("backup_node_1_1.sqlite".to_owned());
+
+    assert_eq!(settings.backup.schedule, "0 * * * *".parse().unwrap());
+    assert_eq!(settings.backup.retention.0, Duration::from_hours(1));
+    assert_eq!(settings.backup.bucket, Some(bucket));
+    assert_eq!(settings.restore, Some(source));
+}
+
+#[test]
+fn bucket_with_a_part_missing_names_it() {
+    for name in [
+        config::BACKUP_S3_BUCKET,
+        config::BACKUP_S3_ACCESS_KEY,
+        config::BACKUP_S3_SECRET_KEY,
+    ] {
+        let mut variables = variables();
+
+        with_bucket(&mut variables);
+        variables.remove(name);
+
+        assert_eq!(read(&variables).unwrap_err().setting(), name);
+    }
+}
+
+#[test]
+fn bucket_whose_endpoint_is_no_address_is_rejected() {
+    for endpoint in ["minio:9000", "ftp://minio", "a bucket"] {
+        let mut variables = variables();
+
+        with_bucket(&mut variables);
+        variables.insert(config::BACKUP_S3_ENDPOINT, endpoint.to_owned());
+
+        let error = read(&variables).unwrap_err();
+
+        assert_eq!(error.setting(), config::BACKUP_S3_ENDPOINT, "{endpoint}");
+    }
+}
+
 #[test]
 fn environment_without_issuer_names_it() {
     let mut variables = variables();
@@ -150,6 +215,10 @@ fn environment_rejects_malformed_values() {
         (config::CORS_ORIGINS, "admin.example.com"),
         (config::CORS_ORIGINS, "https://admin.example.com/"),
         (config::CORS_ORIGINS, "*"),
+        (config::BACKUP_SCHEDULE, "daily"),
+        (config::BACKUP_RETENTION, "a week"),
+        (config::RESTORE, "/restore/a.sqlite"),
+        (config::RESTORE, "s3:an-object-of-no-bucket"),
         (config::MASTER_KEY, "abc"),
         (config::MASTER_KEY, &"zz".repeat(32)),
     ];
@@ -353,12 +422,17 @@ fn cluster_rejects_malformed_node_lists() {
 
 #[test]
 fn settings_debug_output_hides_secrets() {
-    let settings = read(&cluster_variables()).unwrap();
+    let mut variables = cluster_variables();
+
+    with_bucket(&mut variables);
+
+    let settings = read(&variables).unwrap();
     let printed = format!("{settings:?}");
 
     assert!(!printed.contains("raft-secret"));
     assert!(!printed.contains("store-secret"));
     assert!(!printed.contains("abab"));
+    assert!(!printed.contains("a bucket secret"));
 }
 
 #[test]
@@ -470,4 +544,31 @@ fn environment_with_an_unclear_console_names_it() {
     let error = read(&variables).unwrap_err();
 
     assert_eq!(error.to_string(), "IDENTITY_CONSOLE must be true or false");
+}
+
+#[test]
+fn schedule_takes_five_fields_and_nothing_else() {
+    for good in ["30 2 * * *", "*/15 * * * *", "0 0 1,15 * Mon-Fri"] {
+        assert!(good.parse::<backup::Schedule>().is_ok(), "{good}");
+    }
+
+    for bad in ["", "daily", "0 30 2 * * *", "30 2 * * \"", "30 2 * *"] {
+        assert!(bad.parse::<backup::Schedule>().is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn source_is_a_file_or_an_object() {
+    let file = "file:/restore/a.sqlite".parse();
+    let object = "s3:backup_node_1_1.sqlite".parse();
+
+    assert_eq!(file, Ok(backup::Source::File("/restore/a.sqlite".into())));
+    assert_eq!(
+        object,
+        Ok(backup::Source::Object("backup_node_1_1.sqlite".into()))
+    );
+
+    for bad in ["", "file:", "s3:", "/restore/a.sqlite", "http://a"] {
+        assert!(bad.parse::<backup::Source>().is_err(), "{bad}");
+    }
 }
