@@ -11,7 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: image-${{ github.ref }}
+  # The event keeps a dry run of a release and a push to `main` from cancelling each other.
+  group: image-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

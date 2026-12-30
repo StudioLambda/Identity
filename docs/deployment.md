@@ -60,6 +60,8 @@ once it can serve.
 [`deploy/kubernetes/identity.yaml`](../deploy/kubernetes/identity.yaml) is a StatefulSet of three with a volume for each
 pod. Replace the secrets and the issuer first. CI runs this file on every change.
 
+The pages people sign in on need JavaScript in the browser.
+
 ## The management console
 
 Use the image with `-console` at the end of its tag, or build it with `docker build --target console -t identity .`, and
