@@ -4,6 +4,7 @@ import { use } from 'react'
 import { Section } from '@studiolambda/design'
 import { Authenticator } from 'console:account/Authenticator'
 import { OwnSessions } from 'console:account/OwnSessions'
+import { Passkeys } from 'console:account/Passkeys'
 import { Password } from 'console:account/Password'
 import { Profile } from 'console:account/Profile'
 import { useApi } from 'console:api/ApiContext'
@@ -26,6 +27,7 @@ export function AccountPage() {
       gap="huge">
       <Profile account={account} />
       <Password hasPassword={account.has_password} hasTotp={account.has_totp} />
+      <Passkeys hasPassword={account.has_password} />
       <Authenticator account={account} />
       <OwnSessions />
     </Section>

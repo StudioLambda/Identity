@@ -9,7 +9,7 @@ groups, passwords, sessions, the login page, one-time links, the first administr
 authorization code flow with PKCE, refresh tokens, client credentials, consent, UserInfo, revocation,
 introspection, logout, the cleanup of expired rows, scheduled key rotation, a second factor at login (TOTP and
 recovery codes), passkeys, and limits on failed logins and on requests per address. The management API covers users, groups,
-clients, keys, the audit log and a user's own account, and has a Rust client. The console comes next. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
+clients, keys, the audit log and a user's own account, and has a Rust client. The opt-in console is a client of that API. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
 the GitHub milestones have the order of the work.
 
 ## Principles

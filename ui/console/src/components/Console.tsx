@@ -45,6 +45,19 @@ function readPerson(session: Session) {
   return request(session, 'get', '/account', {}).catch(() => undefined)
 }
 
+let firstPerson: ReturnType<typeof readPerson> | undefined
+
+/**
+ * Reads who is signed in once until the shell is on screen. It is outside of
+ * React for the same reason as the visits in ApiProvider: state that waits
+ * before it was ever on screen is thrown away, and would be read again.
+ */
+function getFirstPerson(session: Session) {
+  firstPerson ??= readPerson(session)
+
+  return firstPerson
+}
+
 /**
  * Props for the Shell component.
  */
@@ -61,7 +74,7 @@ interface ShellProps {
 function Shell({ session }: ShellProps) {
   const route = useRoute()
   const { page, id, visit } = useDeferredValue(route)
-  const [person, setPerson] = useState(() => readPerson(session))
+  const [person, setPerson] = useState(() => getFirstPerson(session))
   const allowed = pages.filter(({ isForAdmins }) => session.isAdmin || !isForAdmins)
 
   function toPage(name: string) {

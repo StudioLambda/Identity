@@ -1,5 +1,5 @@
 import { toast } from '@studiolambda/design'
-import { ApiError } from 'console:api/request'
+import { ApiError, ReadableError } from 'console:api/request'
 
 /**
  * What went wrong with a form, by the name of the field. What belongs to no
@@ -11,7 +11,7 @@ export type FormErrors = Readonly<Record<string, string>>
  * Says what went wrong, in words for the person.
  */
 function toMessage(error: unknown) {
-  return error instanceof ApiError ? error.message : 'Identity did not answer. Try again.'
+  return error instanceof ReadableError ? error.message : 'Identity did not answer. Try again.'
 }
 
 /**
