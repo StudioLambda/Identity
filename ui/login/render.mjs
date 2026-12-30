@@ -1,7 +1,7 @@
 // Renders the login pages from Design components into static templates.
 //
 // The output is committed: `cargo build` reads the files and never runs Node. Run
-// `npm ci && npm run render` in this folder after changing a page or upgrading Design, and
+// `npm ci && npm run render` in `ui/` after changing a page or upgrading Design, and
 // commit what changes in `crates/identity/templates/` and `crates/identity/assets/`. CI
 // runs the same command and fails when the committed files differ.
 
@@ -16,7 +16,10 @@ import { pages, components } from './pages.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const crate = resolve(here, '../../crates/identity')
-const styles = resolve(here, 'node_modules/@studiolambda/design/dist/styles')
+const styles = resolve(
+  dirname(fileURLToPath(import.meta.resolve('@studiolambda/design/styles.css'))),
+  'styles'
+)
 
 /**
  * Reads a stylesheet of the library and inlines every file it imports, each one once.
