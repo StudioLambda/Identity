@@ -81,7 +81,7 @@ async fn request_id(request: extract::Request, next: middleware::Next) -> respon
     let started = std::time::Instant::now();
     let mut response = next.run(request).instrument(span.clone()).await;
     let status = response.status().as_u16();
-    let milliseconds = started.elapsed().as_millis();
+    let milliseconds = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     span.in_scope(|| tracing::info!(status, milliseconds, "request finished"));
 
