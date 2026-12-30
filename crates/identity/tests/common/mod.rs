@@ -15,13 +15,16 @@ use axum::http;
 use identity::client;
 use identity::config;
 use identity::key;
+use identity::passkey;
 use identity::password;
 use identity::server;
 use identity::session;
 use identity::store;
+use identity::totp;
 use identity::user;
 use tower::ServiceExt;
 
+pub mod authenticator;
 pub mod cluster;
 pub mod contract;
 
@@ -606,6 +609,70 @@ pub fn percent_encode(value: &str) -> String {
             _ => format!("%{byte:02X}"),
         })
         .collect()
+}
+
+/// A user with a password and a confirmed authenticator app.
+pub struct Guarded {
+    /// The user and the password.
+    pub person: Person,
+
+    /// The key of the app, in base 32.
+    pub secret: String,
+
+    /// The recovery codes, all unused.
+    pub recovery_codes: Vec<String>,
+}
+
+/// Creates a [`Guarded`] user. The app was confirmed a while ago, so the code of this moment
+/// is still good.
+pub async fn guarded(store: &store::Store) -> Guarded {
+    let person = person(store).await;
+    let settings = settings("unused").build().unwrap();
+    let before = store::now() - 600;
+    let enrollment = totp::enroll(
+        store,
+        &settings,
+        &person.user.id,
+        &person.user.email,
+        before,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let code = totp_code(&enrollment.secret, before);
+    let confirmed = totp::confirm(store, &settings, &person.user.id, &code, before).await;
+
+    let totp::Confirmation::Confirmed(codes) = confirmed.unwrap() else {
+        panic!("the first code was refused");
+    };
+
+    Guarded {
+        person,
+        secret: enrollment.secret.clone(),
+        recovery_codes: codes.iter().map(|code| code.expose().to_owned()).collect(),
+    }
+}
+
+/// Adds a passkey to a user and returns the device that has it.
+pub async fn add_passkey(
+    store: &store::Store,
+    user: &user::User,
+    is_synced: bool,
+) -> authenticator::Authenticator {
+    let settings = settings("unused").build().unwrap();
+    let now = store::now();
+    let ceremony = passkey::start_registration(store, &settings, user, now)
+        .await
+        .unwrap();
+    let (device, credential) =
+        authenticator::Authenticator::register_with(&ceremony.options, is_synced);
+    let answer = passkey::Answer::new(ceremony.id, credential);
+    let outcome =
+        passkey::finish_registration(store, &settings, &user.id, "Phone", answer, now).await;
+
+    assert!(matches!(outcome, Ok(passkey::Registered::Added(_))));
+
+    device
 }
 
 /// Returns the code an authenticator app with this key shows at `now`.

@@ -1,7 +1,7 @@
 //! Removing the rows that have expired.
 //!
-//! Authorization codes, one-time links, sessions, refresh tokens and the counts of failed
-//! logins all have an end, and events are kept for a time.
+//! Authorization codes, one-time links, sessions, refresh tokens, the challenges of passkeys
+//! and the counts of failed logins all have an end, and events are kept for a time.
 //! Nothing reads them after it, and nothing else removes them, so their tables would
 //! grow forever.
 //!
@@ -80,6 +80,9 @@ pub struct Removed {
 
     /// The events that are older than [`config::Settings::event_retention`].
     pub events: usize,
+
+    /// Challenges for a passkey that nobody answered in time.
+    pub passkey_ceremonies: usize,
 }
 
 /// Provides the sum, for the log.
@@ -94,7 +97,9 @@ impl Removed {
     pub fn total(&self) -> usize {
         let grants = self.authorization_codes + self.refresh_tokens;
 
-        grants + self.links + self.sessions + self.throttles + self.events
+        let rows = self.links + self.sessions + self.throttles + self.passkey_ceremonies;
+
+        grants + rows + self.events
     }
 }
 
@@ -159,6 +164,11 @@ pub async fn run_once(
             (SELECT id FROM events WHERE created_at <= ?1 LIMIT ?2)"
     );
 
+    let passkey_ceremonies = sql!(
+        "DELETE FROM passkey_ceremonies WHERE id IN
+            (SELECT id FROM passkey_ceremonies WHERE expires_at <= ?1 LIMIT ?2)"
+    );
+
     let forget = i64::try_from(throttle::FORGET_AFTER.as_secs()).unwrap_or(i64::MAX);
     let forgotten = now.saturating_sub(forget);
 
@@ -170,6 +180,7 @@ pub async fn run_once(
         refresh_tokens: drain(store, refresh_tokens, || params!(now, batch), batch).await?,
         sessions: drain(store, sessions, || params!(now, batch, idle_since), batch).await?,
         throttles: drain(store, throttles, || params!(forgotten, batch), batch).await?,
+        passkey_ceremonies: drain(store, passkey_ceremonies, || params!(now, batch), batch).await?,
         events: match oldest_event(settings, now) {
             Some(oldest) => drain(store, events, || params!(oldest, batch), batch).await?,
             None => 0,

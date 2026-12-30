@@ -766,7 +766,8 @@ paths:
       tags: [Account]
       summary: Remove your authenticator app
       description: |
-        The recovery codes go with it. It is a `POST` because it needs the current password,
+        The recovery codes go with it. A password of fewer than 15 characters has to be
+        replaced first, because it would protect the account alone. It is a `POST` because it needs the current password,
         and a `DELETE` has no body that every client and proxy passes on.
       security: [{ identity: ['identity:account'] }]
       requestBody:
@@ -820,7 +821,9 @@ paths:
       operationId: startPasskey
       tags: [Account]
       summary: Start adding a passkey
-      description: The registration can be finished once, within a few minutes.
+      description: |
+        The registration can be finished once, within a few minutes. A deployment whose issuer
+        is an IP address answers with a conflict: a passkey belongs to a host name.
       security: [{ identity: ['identity:account'] }]
       requestBody:
         required: true
@@ -832,6 +835,7 @@ paths:
         '400': { $ref: '#/components/responses/Malformed' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Invalid' }
         '429': { $ref: '#/components/responses/Throttled' }
 
@@ -1473,7 +1477,7 @@ components:
       required: [recovery_codes]
       properties:
         recovery_codes: { type: array, items: { type: string }, description: Ten codes. They are not shown again. }
-      example: { recovery_codes: [k7qm-x2fp-9wtd, h3vn-c8rj-5bzs] }
+      example: { recovery_codes: [k7qm-x2fp-9wtd-0a4e, h3vn-c8rj-5bzs-m61y] }
 
     PasskeyRegistration:
       type: object

@@ -275,9 +275,15 @@ fn parse_address(entry: &str) -> Option<IpAddr> {
     Some(address.to_canonical())
 }
 
+/// Tells whether `path` is the login page or one of the steps below it.
+fn is_login(path: &str) -> bool {
+    path.strip_prefix(login::PATH)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// Tells whether the limit covers `path`.
 fn covers(path: &str) -> bool {
-    path == login::PATH || path == oauth::TOKEN_PATH || path.starts_with("/api/")
+    is_login(path) || path == oauth::TOKEN_PATH || path.starts_with("/api/")
 }
 
 /// Finds out who sent a request, and refuses it when the address has used up its share.
@@ -333,7 +339,7 @@ fn refuse(path: &str, wait: Duration) -> response::Response {
     // Rounded up: a client that waits the whole seconds it is told is let through.
     let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
 
-    let mut response = if path == login::PATH {
+    let mut response = if is_login(path) {
         let message = "Too many requests came from your network. Wait a moment and try again.";
 
         page::notice(status, "Try again in a moment", message)

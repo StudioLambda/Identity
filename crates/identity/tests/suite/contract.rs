@@ -18,7 +18,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::common;
-use crate::common::contract::{self, Operation};
+use crate::common::contract;
 
 crate::harness![
     every_route_of_the_server_is_in_the_contract,
@@ -27,30 +27,9 @@ crate::harness![
     examples_follow_their_own_schemas,
     answers_to_an_administrator_follow_their_schemas,
     answers_to_a_user_follow_their_schemas,
+    answers_about_second_factors_follow_their_schemas,
     problems_follow_their_schema,
 ];
-
-/// The paths of the contract that no handler serves yet. Take a path away with the handler
-/// that serves it: a path that is here and is served fails the tests.
-const NOT_BUILT_YET: [&str; 8] = [
-    "/users/{}/factors",
-    "/users/{}/factors/{}",
-    "/account/totp",
-    "/account/totp/confirm",
-    "/account/totp/remove",
-    "/account/passkeys",
-    "/account/passkeys/registrations",
-    "/account/passkeys/{}",
-];
-
-/// Returns every operation of the contract that is built.
-fn operations(contract: &Value) -> Vec<Operation> {
-    let mut found = contract::operations(contract);
-
-    found.retain(|operation| !NOT_BUILT_YET.contains(&operation.path.as_str()));
-
-    found
-}
 
 /// Returns the paths the handlers are registered under, read from the source: a router does
 /// not tell its routes.
@@ -81,19 +60,8 @@ fn paths_in_the_source() -> BTreeSet<String> {
 async fn every_route_of_the_server_is_in_the_contract(_app: common::App) {
     let contract = contract::contract();
     let described = contract["paths"].as_object().unwrap().keys();
-    let mut described: BTreeSet<String> = described.map(|path| contract::anonymous(path)).collect();
+    let described: BTreeSet<String> = described.map(|path| contract::anonymous(path)).collect();
     let built = paths_in_the_source();
-
-    for path in NOT_BUILT_YET {
-        assert!(
-            described.remove(path),
-            "{path} is on the list of paths to build and not in the contract"
-        );
-        assert!(
-            !built.contains(path),
-            "{path} is built, so take it off the list"
-        );
-    }
 
     assert_eq!(built, described);
 }
@@ -104,7 +72,7 @@ async fn every_route_of_the_contract_is_on_the_server(app: common::App) {
     let mut allowed: std::collections::BTreeMap<String, BTreeSet<String>> =
         std::collections::BTreeMap::new();
 
-    for operation in operations(&contract) {
+    for operation in contract::operations(&contract) {
         let methods = allowed.entry(operation.path).or_default();
 
         methods.insert(operation.method.to_uppercase());
@@ -141,7 +109,7 @@ async fn every_example_body_is_read(app: common::App) {
     let manager = common::manager(&app).await;
     let mut read = 0;
 
-    for operation in operations(&contract) {
+    for operation in contract::operations(&contract) {
         let schema = &operation.definition["requestBody"]["content"]["application/json"]["schema"];
 
         if schema.is_null() {
@@ -191,7 +159,7 @@ async fn examples_follow_their_own_schemas(_app: common::App) {
 /// contract has a parameter, and `ids` fill them in. Returns the answer.
 async fn follow(api: &common::Api, method: &str, path: &str, ids: &[&str], body: Value) -> Value {
     let contract = contract::contract();
-    let operations = operations(&contract);
+    let operations = contract::operations(&contract);
     let operation = operations
         .iter()
         .find(|operation| operation.path == path && operation.method == method)
@@ -242,7 +210,7 @@ async fn follow_all(
     covered: impl Fn(&str) -> bool,
 ) {
     let contract = contract::contract();
-    let operations = operations(&contract);
+    let operations = contract::operations(&contract);
     let described: BTreeSet<(&str, &str)> = operations
         .iter()
         .map(|operation| (operation.method, operation.path.as_str()))
@@ -354,7 +322,9 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
         ("delete", "/users/{}", vec![user], nothing.clone()),
     ];
 
-    follow_all(&api, steps, |path| !path.starts_with("/account")).await;
+    let covered = |path: &str| !path.starts_with("/account") && !is_about_factors(path);
+
+    follow_all(&api, steps, covered).await;
 }
 
 async fn answers_to_a_user_follow_their_schemas(app: common::App) {
@@ -375,7 +345,63 @@ async fn answers_to_a_user_follow_their_schemas(app: common::App) {
         ("delete", "/account/sessions", vec![], Value::Null),
     ];
 
-    follow_all(&person, steps, |path| path.starts_with("/account")).await;
+    let covered = |path: &str| path.starts_with("/account") && !is_about_factors(path);
+
+    follow_all(&person, steps, covered).await;
+}
+
+/// Tells whether a path is about second factors. Their steps need the answer of the step
+/// before, so they have a test of their own.
+fn is_about_factors(path: &str) -> bool {
+    path.starts_with("/account/totp")
+        || path.starts_with("/account/passkeys")
+        || path.starts_with("/users/{}/factors")
+}
+
+async fn answers_about_second_factors_follow_their_schemas(app: common::App) {
+    let (person, scene) = common::signed_in_api(&app, false).await;
+    let proof = json!({ "current_password": scene.person.password });
+    let setup = follow(&person, "post", "/account/totp", &[], proof.clone()).await;
+    let code = common::totp_code(setup["secret"].as_str().unwrap(), store::now());
+    let code = json!({ "code": code });
+
+    follow(&person, "post", "/account/totp/confirm", &[], code).await;
+    follow(&person, "post", "/account/totp/remove", &[], proof.clone()).await;
+
+    let path = "/account/passkeys/registrations";
+    let registration = follow(&person, "post", path, &[], proof).await;
+    let (_, credential) = common::authenticator::Authenticator::register(&registration["options"]);
+    let new = json!({
+        "registration_id": registration["id"],
+        "name": "Laptop",
+        "credential": credential,
+    });
+    let passkey = follow(&person, "post", "/account/passkeys", &[], new).await;
+    let ids = [id_of(&passkey)];
+    let path = "/account/passkeys/{}";
+
+    follow(&person, "get", "/account/passkeys", &[], Value::Null).await;
+    follow(&person, "patch", path, &ids, json!({ "name": "Phone" })).await;
+
+    let user = scene.person.user.id.as_str();
+    let api = common::manager(&app).await;
+    let factors = follow(&api, "get", "/users/{}/factors", &[user], Value::Null).await;
+    let other = common::person(&app.store).await.user;
+
+    common::add_passkey(&app.store, &other, false).await;
+
+    let others = api.get(&format!("/users/{}/factors", other.id)).await;
+    let ids_of_other = [other.id.as_str(), id_of(&others["data"][0])];
+    let removal = "/users/{}/factors/{}";
+
+    assert_eq!(id_of(&factors["data"][0]), ids[0]);
+    follow(&api, "delete", removal, &ids_of_other, Value::Null).await;
+    follow(&person, "delete", path, &ids, Value::Null).await;
+
+    let described = contract::operations(&contract::contract());
+    let about = described.iter().filter(|one| is_about_factors(&one.path));
+
+    assert_eq!(about.count(), 10, "every operation has to be followed here");
 }
 
 async fn problems_follow_their_schema(app: common::App) {

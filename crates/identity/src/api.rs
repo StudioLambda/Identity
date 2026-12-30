@@ -34,6 +34,7 @@ pub(crate) use problem::Problem;
 pub(crate) mod account;
 mod clients;
 mod events;
+mod factors;
 mod groups;
 mod keys;
 pub(crate) mod problem;
@@ -65,6 +66,7 @@ pub fn routes() -> axum::Router<server::State> {
         .merge(account::routes())
         .merge(clients::routes())
         .merge(events::routes())
+        .merge(factors::routes())
         .merge(groups::routes())
         .merge(keys::routes())
         .merge(users::routes());

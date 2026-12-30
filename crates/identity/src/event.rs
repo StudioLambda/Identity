@@ -72,6 +72,12 @@ pub(crate) enum Kind {
     /// A session of a user was ended by someone, or all of them were.
     SessionRevoked,
 
+    /// A second factor was added to an account.
+    FactorAdded,
+
+    /// A second factor was removed from an account.
+    FactorRemoved,
+
     /// A group was created.
     GroupCreated,
 
@@ -127,6 +133,8 @@ impl Kind {
             Self::LinkIssued => "link_issued",
             Self::PasswordSet => "password_set",
             Self::SessionRevoked => "session_revoked",
+            Self::FactorAdded => "factor_added",
+            Self::FactorRemoved => "factor_removed",
             Self::GroupCreated => "group_created",
             Self::GroupUpdated => "group_updated",
             Self::GroupDeleted => "group_deleted",

@@ -24,6 +24,7 @@
 //! - [`metric`]: the counts of an instance, as Prometheus text.
 //! - [`oauth`]: the protocol routes: JWKS and the discovery documents.
 //! - [`page`]: what the HTML pages share: their policy, CSRF protection and stylesheet.
+//! - [`passkey`]: signing in with a key that a device keeps (WebAuthn).
 //! - [`password`]: the password policy, and Argon2id hashing behind a limit.
 //! - [`secret`]: random tokens, their digests, and sealing under the master key.
 //! - [`server`]: the HTTP server, its shared [`server::State`] and its routes.
@@ -55,6 +56,7 @@ pub mod logout;
 pub mod metric;
 pub mod oauth;
 pub mod page;
+pub mod passkey;
 pub mod password;
 pub mod secret;
 pub mod server;

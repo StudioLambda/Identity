@@ -29,6 +29,10 @@ tower-http = { version = "0.7", default-features = false, features = ["timeout",
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["json", "fmt"] }
 zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
+# The state of a ceremony goes to our own store, so any instance can finish what another
+# started. That is what the "danger" of the first feature asks for. The second lets a
+# passkey name its user, so the login page needs no email address.
+webauthn-rs = { version = "0.6", default-features = false, features = ["danger-allow-state-serialisation", "conditional-ui"] }
 url = { version = "2", default-features = false }
 uuid = { version = "1.30", default-features = false, features = ["v7", "std"] }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
@@ -50,3 +54,4 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 [[test]]
 name = "suite"
 harness = false
+

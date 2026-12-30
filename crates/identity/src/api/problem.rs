@@ -12,9 +12,11 @@ use crate::event;
 use crate::key;
 use crate::link;
 use crate::page;
+use crate::passkey;
 use crate::password;
 use crate::session;
 use crate::throttle;
+use crate::totp;
 use crate::user;
 
 /// The media type of a problem.
@@ -397,6 +399,26 @@ impl From<session::Error> for Problem {
 /// Hides a failure to count a failed login.
 impl From<throttle::Error> for Problem {
     fn from(error: throttle::Error) -> Self {
+        Self::fault(&error)
+    }
+}
+
+/// Tells an issue with the name or the deployment apart from a fault.
+impl From<passkey::Error> for Problem {
+    fn from(error: passkey::Error) -> Self {
+        let words = error.to_string();
+
+        match error {
+            passkey::Error::InvalidName => Self::invalid("name", words),
+            passkey::Error::Unavailable => Self::conflict(words),
+            _ => Self::fault(&error),
+        }
+    }
+}
+
+/// A second factor that could not be read or checked is a fault.
+impl From<totp::Error> for Problem {
+    fn from(error: totp::Error) -> Self {
         Self::fault(&error)
     }
 }

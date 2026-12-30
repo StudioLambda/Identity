@@ -70,6 +70,56 @@ function Login() {
         h(Button, { type: 'submit', variant: 'solid' }, 'Sign in'),
       ),
     ),
+    '{% if has_passkeys %}',
+    // `passkey.js` shows this form where the browser has passkeys, and fills it in.
+    h(
+      'form',
+      { method: 'post', action: '/login/passkey', id: 'passkey', hidden: true },
+      h(
+        Stack,
+        null,
+        h('input', { type: 'hidden', name: 'csrf', value: '{{ csrf }}' }),
+        h('input', { type: 'hidden', name: 'return_to', value: '{{ return_to }}' }),
+        h('input', { type: 'hidden', name: 'ceremony' }),
+        h('input', { type: 'hidden', name: 'credential' }),
+        h(Button, { type: 'submit', variant: 'soft' }, 'Sign in with a passkey'),
+      ),
+    ),
+    '{% endif %}',
+  )
+}
+
+/** Asks for the second factor, after the password. */
+function Totp() {
+  return h(
+    Page,
+    { title: 'Enter your code', lead: 'Open your authenticator app and type the code it shows.' },
+    '{% if let Some(error) = error %}',
+    h(Alert, { status: 'error', role: 'alert' }, '{{ error }}'),
+    '{% endif %}',
+    h(
+      'form',
+      { method: 'post', action: '/login/totp' },
+      h(
+        Stack,
+        { gap: 'medium' },
+        h('input', { type: 'hidden', name: 'csrf', value: '{{ csrf }}' }),
+        h('input', { type: 'hidden', name: 'return_to', value: '{{ return_to }}' }),
+        h(
+          Field,
+          { label: 'Code', name: 'code', hint: 'Without your app, type one of your recovery codes.' },
+          h(Input, {
+            name: 'code',
+            autoComplete: 'one-time-code',
+            autoCapitalize: 'none',
+            spellCheck: false,
+            required: true,
+            autoFocus: true,
+          }),
+        ),
+        h(Button, { type: 'submit', variant: 'solid' }, 'Sign in'),
+      ),
+    ),
   )
 }
 
@@ -95,7 +145,7 @@ function SetPassword() {
         h('input', { type: 'hidden', name: 'csrf', value: '{{ csrf }}' }),
         h(
           Field,
-          { label: 'New password', name: 'password', hint: 'At least 15 characters. A few words work well.' },
+          { label: 'New password', name: 'password', hint: 'At least {{ minimum }} characters. A few words work well.' },
           h(Input, {
             type: 'password',
             name: 'password',
@@ -171,7 +221,12 @@ function Forward() {
 }
 
 export const pages = {
-  login: { title: 'Sign in', body: Login },
+  login: {
+    title: 'Sign in',
+    head: ['{% if has_passkeys %}<script defer src="%passkey.js%"></script>{% endif %}'],
+    body: Login,
+  },
+  totp: { title: 'Enter your code', body: Totp },
   'signed-in': { title: 'Signed in', body: SignedIn },
   'set-password': { title: 'Set your password', body: SetPassword },
   consent: { title: 'Allow {{ client }}', body: Consent },

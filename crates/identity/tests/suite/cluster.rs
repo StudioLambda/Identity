@@ -50,6 +50,7 @@ pub fn trials() -> Vec<libtest_mimic::Trial> {
             row_written_through_one_node_is_read_through_the_others,
             code_redeemed_on_every_node_at_once_has_one_winner,
             refresh_token_rotated_on_every_node_at_once_has_one_successor,
+            passkey_ceremonies_started_on_one_node_finish_on_another,
             link_used_on_two_nodes_at_once_sets_one_password,
             failed_logins_counted_on_every_node_are_one_count,
             cluster_refuses_writes_with_two_nodes_down,
@@ -1013,4 +1014,62 @@ fn failed_logins_counted_on_every_node_are_one_count(cluster: &mut common::clust
 
         assert_eq!(gate.unwrap(), identity::throttle::Gate::Blocked(now + 900));
     }
+}
+
+fn passkey_ceremonies_started_on_one_node_finish_on_another(
+    cluster: &mut common::cluster::Cluster,
+) {
+    use identity::passkey;
+
+    let now = identity::store::now();
+    let [first, second, third] = &cluster.nodes[..] else {
+        panic!("the cluster has three nodes");
+    };
+    let draft = identity::user::Draft::new(common::unique_email());
+    let user = first
+        .block_on(identity::user::create(first.store(), &draft, now))
+        .unwrap();
+
+    // Each step runs on the next node, with no wait in between.
+    let started = passkey::start_registration(first.store(), first.settings(), &user, now);
+    let ceremony = first.block_on(started).unwrap();
+    let (mut device, credential) =
+        common::authenticator::Authenticator::register(&ceremony.options);
+    let answer = passkey::Answer::new(ceremony.id, credential);
+    let (store, settings) = (second.store(), second.settings());
+    let finished = passkey::finish_registration(store, settings, &user.id, "Phone", answer, now);
+    let registered = second.block_on(finished).unwrap();
+
+    assert!(matches!(registered, passkey::Registered::Added(_)));
+
+    let ceremony = third
+        .block_on(passkey::start_login(third.store(), third.settings(), now))
+        .unwrap();
+    let credential = device.sign(&ceremony.options);
+    let answer = passkey::Answer::new(ceremony.id, credential);
+
+    // The answer reaches every node at once, and signs in on one.
+    let logins: Vec<Option<passkey::Login>> = std::thread::scope(|scope| {
+        let racers: Vec<_> = [first, second, third]
+            .into_iter()
+            .map(|node| {
+                let answer = answer.clone();
+
+                scope.spawn(move || {
+                    let login = passkey::finish_login(node.store(), node.settings(), answer, now);
+
+                    node.block_on(login).unwrap()
+                })
+            })
+            .collect();
+
+        racers
+            .into_iter()
+            .map(|racer| racer.join().unwrap())
+            .collect()
+    });
+    let signed_in: Vec<passkey::Login> = logins.into_iter().flatten().collect();
+
+    assert_eq!(signed_in.len(), 1);
+    assert_eq!(signed_in[0].user_id, user.id);
 }

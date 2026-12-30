@@ -567,6 +567,21 @@ async fn manage_people(app: &common::App, identity: &Client) {
     users.end_session(&user.id, &session.id).await.unwrap();
     users.end_sessions(&user.id).await.unwrap();
 
+    let owner = common::person(&app.store).await.user;
+
+    common::add_passkey(&app.store, &owner, false).await;
+
+    let factors = users.factors(&owner.id).await.unwrap().data;
+
+    assert_eq!(factors.len(), 1);
+
+    users
+        .remove_factor(&owner.id, &factors[0].id)
+        .await
+        .unwrap();
+
+    assert_eq!(users.factors(&owner.id).await.unwrap().data.len(), 0);
+
     let changes = users::Update::new().disabled(true);
     let disabled = users.update(&user.id, &changes).await.unwrap();
 
@@ -628,6 +643,13 @@ async fn a_user_manages_the_account(app: common::App) {
         2
     );
 
+    let proof = account::Reauthentication {
+        current_password: Some(scene.person.password.clone()),
+    };
+
+    manage_the_app(&account, &proof).await;
+    manage_passkeys(&account, &proof).await;
+
     account.end_session(&other.session.id).await.unwrap();
     account.end_other_sessions().await.unwrap();
 
@@ -641,6 +663,37 @@ async fn a_user_manages_the_account(app: common::App) {
     let stale = account.change_password(&change).await;
 
     assert!(matches!(stale, Err(Error::Problem(_))));
+}
+
+/// Adds an authenticator app and removes it.
+async fn manage_the_app(account: &account::Account<'_>, proof: &account::Reauthentication) {
+    let setup = account.start_totp(proof).await.unwrap();
+    let code = common::totp_code(&setup.secret, store::now());
+    let codes = account.confirm_totp(&code).await.unwrap();
+
+    assert_eq!(codes.recovery_codes.len(), 10);
+    assert!(account.get().await.unwrap().has_totp);
+
+    account.remove_totp(proof).await.unwrap();
+}
+
+/// Adds a passkey, renames it and removes it.
+async fn manage_passkeys(account: &account::Account<'_>, proof: &account::Reauthentication) {
+    let registration = account.start_passkey(proof).await.unwrap();
+    let options = serde_json::to_value(&registration.options).unwrap();
+    let (_, credential) = common::authenticator::Authenticator::register(&options);
+    let new = account::PasskeyCreate {
+        registration_id: registration.id,
+        name: "Laptop".to_owned(),
+        credential: credential.as_object().unwrap().clone(),
+    };
+    let passkey = account.create_passkey(&new).await.unwrap();
+    let renamed = account.rename_passkey(&passkey.id, "Phone").await.unwrap();
+
+    assert_eq!(renamed.name, "Phone");
+    assert_eq!(account.passkeys().await.unwrap().data, [renamed]);
+
+    account.delete_passkey(&passkey.id).await.unwrap();
 }
 
 async fn calls_at_once_fetch_one_token(_app: common::App) {

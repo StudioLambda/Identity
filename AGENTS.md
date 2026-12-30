@@ -7,9 +7,9 @@ ease of use.
 the HTTP server, the container image, key storage and rotation, JWKS, discovery, token signing, users and
 groups, passwords, sessions, the login page, one-time links, the first administrator, clients, the
 authorization code flow with PKCE, refresh tokens, client credentials, consent, UserInfo, revocation,
-introspection, logout, the cleanup of expired rows, scheduled key rotation, and limits on failed logins and
-on requests per address. The management API covers users, groups, clients, keys, the audit log and a user's own
-account, and has a Rust client. A second factor and the console come next. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
+introspection, logout, the cleanup of expired rows, scheduled key rotation, a second factor at login (TOTP and
+recovery codes), passkeys, and limits on failed logins and on requests per address. The management API covers users, groups,
+clients, keys, the audit log and a user's own account, and has a Rust client. The console comes next. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
 the GitHub milestones have the order of the work.
 
 ## Principles
@@ -67,8 +67,8 @@ the root `Cargo.toml`.
 - `ui/console`: the management console, a static site. Its pages are made of Design components alone, with no
   `className`, `style` or CSS of their own. What a component cannot do is a prop to add in Design.
 - `ui/login`: the login pages, written with Design components. `npm ci && npm run render` in `ui` writes
-  them as static templates into `crates/identity/templates/` and one stylesheet into
-  `crates/identity/assets/login.css`. Both are committed, so `cargo build` never needs Node, and CI fails
+  them as static templates into `crates/identity/templates/`, and one stylesheet and the script for passkeys
+  into `crates/identity/assets/`. All are committed, so `cargo build` never needs Node, and CI fails
   when they differ from their source.
 
 - `api/openapi.yaml`: the contract of the management API, and the source of it. Change it before a handler.
