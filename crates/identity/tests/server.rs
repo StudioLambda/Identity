@@ -19,7 +19,7 @@ mod common;
 /// The headers every response carries, whatever its route or content type.
 const BASELINE: [(&str, &str); 5] = [
     ("x-content-type-options", "nosniff"),
-    ("referrer-policy", "no-referrer"),
+    ("referrer-policy", "same-origin"),
     ("x-frame-options", "DENY"),
     (
         "content-security-policy",

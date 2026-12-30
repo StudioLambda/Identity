@@ -85,7 +85,7 @@ async fn link_shows_the_form_for_its_user(app: common::App) {
     let response = common::get(&app.router(), &path).await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
-    assert_eq!(response.headers()["referrer-policy"], "no-referrer");
+    assert_eq!(response.headers()["referrer-policy"], "same-origin");
     assert_eq!(response.headers()["cache-control"], "no-store");
 
     let page = common::text(response).await;

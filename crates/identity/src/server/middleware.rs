@@ -27,6 +27,11 @@ pub const REQUEST_ID: http::HeaderName = http::HeaderName::from_static("x-reques
 pub const DEFAULT_CONTENT_SECURITY_POLICY: &str =
     "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
+/// No other origin ever learns the address of a page. It is not `no-referrer`: under that
+/// policy a browser sends `Origin: null` with a form, even to its own origin, and the check
+/// in [`crate::page::check_post`] would refuse every form of ours.
+pub const REFERRER_POLICY: &str = "same-origin";
+
 /// Two years of HTTPS only, subdomains included, as browsers recommend for a login origin.
 pub const STRICT_TRANSPORT_SECURITY: &str = "max-age=63072000; includeSubDomains";
 
@@ -106,7 +111,7 @@ async fn security_headers(
     let headers = response.headers_mut();
 
     set_default(headers, header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-    set_default(headers, header::REFERRER_POLICY, "no-referrer");
+    set_default(headers, header::REFERRER_POLICY, REFERRER_POLICY);
     set_default(headers, header::X_FRAME_OPTIONS, "DENY");
     set_default(
         headers,
