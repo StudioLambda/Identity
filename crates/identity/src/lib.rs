@@ -6,7 +6,9 @@
 //!
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
 //! - [`key`]: the signing keys, made once and stored sealed.
+//! - [`login`]: signing in with an email address and a password.
 //! - [`oauth`]: the protocol routes: JWKS and the discovery documents.
+//! - [`page`]: what the HTML pages share: their policy, CSRF protection and stylesheet.
 //! - [`password`]: the password policy, and Argon2id hashing behind a limit.
 //! - [`secret`]: random tokens, their digests, and sealing under the master key.
 //! - [`server`]: the HTTP server, its shared [`server::State`] and its routes.
@@ -17,7 +19,9 @@
 
 pub mod config;
 pub mod key;
+pub mod login;
 pub mod oauth;
+pub mod page;
 pub mod password;
 pub mod secret;
 pub mod server;

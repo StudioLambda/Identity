@@ -3,7 +3,7 @@
 // Text in double braces and `{% ... %}` blocks is askama syntax: the server fills it in
 // for each request, and escapes every value. React leaves it alone.
 
-import { createElement as h, Fragment } from 'react'
+import { createElement as h } from 'react'
 import { Alert, Box, Button, Container, Field, Heading, Input, Stack, Text } from '@studiolambda/design'
 
 /** The components the pages use. The stylesheet holds their styles and nothing else. */
@@ -47,6 +47,7 @@ function Login() {
         Stack,
         { gap: 'medium' },
         h('input', { type: 'hidden', name: 'csrf', value: '{{ csrf }}' }),
+        h('input', { type: 'hidden', name: 'return_to', value: '{{ return_to }}' }),
         h(
           Field,
           { label: 'Email', name: 'email' },
@@ -72,6 +73,22 @@ function Login() {
   )
 }
 
+/** What a signed-in user sees when there is nowhere to send them. */
+function SignedIn() {
+  return h(Page, { title: 'You are signed in', lead: 'You are signed in as {{ email }}. You can close this page.' })
+}
+
+/** A request that was refused or failed, with a way back. */
+function Problem() {
+  return h(
+    Page,
+    { title: '{{ title }}', lead: '{{ message }}' },
+    h(Button, { href: '/login', variant: 'soft' }, 'Back to sign in'),
+  )
+}
+
 export const pages = {
   login: { title: 'Sign in', body: Login },
+  'signed-in': { title: 'Signed in', body: SignedIn },
+  problem: { title: '{{ title }}', body: Problem },
 }
