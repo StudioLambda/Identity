@@ -1989,6 +1989,7 @@ dependencies = [
  "libtest-mimic",
  "p256",
  "rsa",
+ "rust-embed",
  "serde",
  "serde_json",
  "sha2 0.11.3",

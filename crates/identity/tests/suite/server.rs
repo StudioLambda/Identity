@@ -36,6 +36,7 @@ crate::harness![
     every_response_carries_its_own_request_id,
     body_over_the_limit_is_refused_with_413,
     slow_handler_is_answered_with_408,
+    plain_build_has_no_console_even_when_it_is_on,
     healthz_answers_ok,
     readyz_answers_ready_on_a_migrated_store,
     unknown_route_answers_not_found,
@@ -212,4 +213,16 @@ async fn slow_handler_is_answered_with_408(_app: common::App) {
             .get(server::middleware::REQUEST_ID)
             .is_some()
     );
+}
+
+/// The setting still registers the client, for a console that is hosted elsewhere.
+async fn plain_build_has_no_console_even_when_it_is_on(app: common::App) {
+    if cfg!(feature = "console") {
+        return;
+    }
+
+    let router = app.router_with(|builder| builder.console(true));
+    let response = common::get(&router, "/console/").await;
+
+    assert_eq!(response.status(), http::StatusCode::NOT_FOUND);
 }

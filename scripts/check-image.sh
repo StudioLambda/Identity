@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
 # Checks a built Identity image against the plan's targets, and prints what it measured.
 #
-# usage: scripts/check-image.sh <image>
+# usage: scripts/check-image.sh <image> [console]
 #
-# It fails when the compressed image is over 15 MB, when the image holds anything but the
-# binary and its data directory, or when a single node on existing data takes over 100 ms
+# It fails when the compressed image is over 15 MB, or 17 MB with the console, when the image holds anything but the
+# binary and its data directory, when it serves the console and was not named as the image
+# with it or the other way round, or when a single node on existing data takes over 100 ms
 # from the start of the process to ready.
 set -euo pipefail
 
-image=${1:?usage: scripts/check-image.sh <image>}
+image=${1:?usage: scripts/check-image.sh <image> [console]}
 max_bytes=$((15 * 1024 * 1024))
+console_status=404
+
+if [ "${2:-}" = "console" ]; then
+    max_bytes=$((17 * 1024 * 1024))
+    console_status=200
+fi
+
 max_ready_ms=100
 name="identity-check-$$"
 volume="identity-check-$$"
@@ -34,8 +42,9 @@ echo "files: $files"
 
 # Starts the container on the volume and prints the milliseconds its `ready` log line reports.
 start() {
-    docker run -d --name "$name" --read-only -v "$volume:/data" \
+    docker run -d --name "$name" --read-only -v "$volume:/data" -p 127.0.0.1::8080 \
         -e IDENTITY_ISSUER=http://localhost:8080 \
+        -e IDENTITY_CONSOLE=true \
         -e IDENTITY_MASTER_KEY=0707070707070707070707070707070707070707070707070707070707070707 \
         "$image" >/dev/null
 
@@ -57,6 +66,11 @@ docker rm "$name" >/dev/null
 second=$(start)
 echo "start to ready on existing data: $second ms (limit $max_ready_ms)"
 [ "$second" -le "$max_ready_ms" ] || { echo "the start is too slow"; exit 1; }
+
+# The setting is on in both images, so only the build decides.
+status=$(curl -s -o /dev/null -w '%{http_code}' "http://$(docker port "$name" 8080/tcp | head -n 1)/console/")
+echo "console: $status (expected $console_status)"
+[ "$status" = "$console_status" ] || { echo "the console is in the wrong image"; exit 1; }
 
 user=$(docker inspect --format '{{.Config.User}}' "$image")
 echo "user: $user"

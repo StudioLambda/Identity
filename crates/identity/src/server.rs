@@ -338,12 +338,30 @@ pub fn router(state: State) -> axum::Router {
         .merge(userinfo::routes())
         .merge(introspect::routes())
         .merge(logout::routes())
+        .merge(console_routes(&settings))
         .merge(api::routes())
         .layer(shared)
         .layer(limited)
         .with_state(state);
 
     middleware::apply(routes, &settings).layer(measured)
+}
+
+/// Returns the routes of the management console, when this binary holds it and the settings
+/// turn it on.
+#[cfg(feature = "console")]
+fn console_routes(settings: &config::Settings) -> axum::Router<State> {
+    if !settings.console {
+        return axum::Router::new();
+    }
+
+    crate::console::routes()
+}
+
+/// Returns no routes: this binary was built without the management console.
+#[cfg(not(feature = "console"))]
+fn console_routes(_settings: &config::Settings) -> axum::Router<State> {
+    axum::Router::new()
 }
 
 /// Answers `GET /healthz`: the process is alive and its runtime answers.

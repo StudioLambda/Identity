@@ -10,6 +10,7 @@
 //! - [`cleanup`]: removing the rows that have expired.
 //! - [`client`]: the registered applications, their secrets and their redirect rules.
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
+//! - `console`: the management console, only with the Cargo feature `console`.
 //! - [`consent`]: what each user allowed each client to see, and the page that asks.
 //! - `cors`: which web applications may read answers from a browser.
 //! - `event`: the audit log, which records who did what.
@@ -43,6 +44,8 @@ pub mod cleanup;
 pub mod client;
 pub mod config;
 pub mod consent;
+#[cfg(feature = "console")]
+pub mod console;
 mod cors;
 mod event;
 pub mod exchange;
