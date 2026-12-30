@@ -798,9 +798,9 @@ export interface components {
             /** Format: email */
             email: string;
             /** @default  */
-            name: string;
+            name?: string;
             /** @default false */
-            email_verified: boolean;
+            email_verified?: boolean;
         };
         /**
          * @example {
@@ -1041,9 +1041,9 @@ export interface components {
             scopes?: components["schemas"]["Scopes"];
             grants?: components["schemas"]["GrantType"][];
             /** @default ES256 */
-            signing_algorithm: components["schemas"]["SigningAlgorithm"];
+            signing_algorithm?: components["schemas"]["SigningAlgorithm"];
             /** @default false */
-            trusted: boolean;
+            trusted?: boolean;
         };
         /**
          * @example {

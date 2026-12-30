@@ -50,6 +50,6 @@ export async function report(run: () => Promise<unknown>) {
   const message = form ?? Object.values(fields)[0]
 
   if (message !== undefined) {
-    toast(message, { status: 'error' })
+    toast(message, { status: 'error', duration: 8000 })
   }
 }

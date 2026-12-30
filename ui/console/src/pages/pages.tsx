@@ -1,6 +1,10 @@
 import { type ComponentType, type ReactNode } from 'react'
-import { CircleUser } from 'lucide-react'
+import { CircleUser, User, Users } from 'lucide-react'
 import { AccountPage } from 'console:pages/AccountPage'
+import { GroupPage } from 'console:pages/GroupPage'
+import { GroupsPage } from 'console:pages/GroupsPage'
+import { UserPage } from 'console:pages/UserPage'
+import { UsersPage } from 'console:pages/UsersPage'
 
 /**
  * Props that every page takes.
@@ -61,4 +65,22 @@ export const accountPage: Page = {
 /**
  * Every page, in the order of the navigation.
  */
-export const pages: readonly Page[] = [accountPage]
+export const pages: readonly Page[] = [
+  {
+    name: 'users',
+    title: 'Users',
+    icon: <User size={18} />,
+    isForAdmins: true,
+    List: UsersPage,
+    Details: UserPage,
+  },
+  {
+    name: 'groups',
+    title: 'Groups',
+    icon: <Users size={18} />,
+    isForAdmins: true,
+    List: GroupsPage,
+    Details: GroupPage,
+  },
+  accountPage,
+]
