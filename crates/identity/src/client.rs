@@ -1,0 +1,1219 @@
+//! The applications that are registered with Identity, and the rules that keep their
+//! redirects safe.
+//!
+//! A client is an app that signs people in, or a machine that calls an API. It is
+//! registered once, with everything a request of it is later held against:
+//!
+//! - [`create`], [`find`], [`list`], [`update`] and [`delete`] manage the registrations.
+//! - A confidential client gets a secret that the server makes. [`create`] and
+//!   [`rotate_secret`] return it once, only its digest is stored, and
+//!   [`Client::verify_secret`] compares it in constant time.
+//! - [`check_redirect_uri`] decides which addresses may be registered, and
+//!   [`Client::allows_redirect`] matches the address of a request against them: the same
+//!   string, with one exception for the port of a loopback address.
+
+use std::fmt;
+
+use hiqlite::macros::params;
+use hiqlite::macros::sql;
+
+use crate::key;
+use crate::oauth;
+use crate::secret;
+use crate::store;
+
+/// The longest id and the longest name a client may have, in characters.
+pub const MAX_NAME_LENGTH: usize = 64;
+
+/// The most clients [`list`] returns at once.
+pub const MAX_PAGE: u32 = 200;
+
+/// Why a client could not be created, read or changed.
+///
+/// # Examples
+///
+/// ```
+/// use identity::client;
+///
+/// let error = client::check_redirect_uri("https://app.example.com/*").unwrap_err();
+///
+/// assert_eq!(error.to_string(), "`https://app.example.com/*` must not hold a wildcard");
+/// ```
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The id is empty, too long, or has a character other than a letter, a digit, `-`,
+    /// `_` or `.`.
+    #[error("the id of a client is 1 to 64 letters, digits, `-`, `_` or `.`")]
+    InvalidId,
+
+    /// The name is empty, too long, or has a control character.
+    #[error("the name of a client is 1 to 64 characters")]
+    InvalidName,
+
+    /// Another client has the id.
+    #[error("a client with this id exists")]
+    IdTaken,
+
+    /// A redirect address breaks a rule.
+    #[error(transparent)]
+    InvalidUri(#[from] UriError),
+
+    /// A scope is not one Identity knows.
+    #[error("`{0}` is not a scope")]
+    UnknownScope(String),
+
+    /// The grant types do not fit the client. The text says how.
+    #[error("{0}")]
+    InvalidGrants(&'static str),
+
+    /// The system gave no random bytes for a secret.
+    #[error(transparent)]
+    Secret(#[from] secret::Error),
+
+    /// The store refused a statement or could not be reached.
+    #[error("reading or writing a client")]
+    Store(#[source] hiqlite::Error),
+}
+
+/// The result of a function of this module.
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// A redirect address that may not be registered, and the rule it breaks.
+///
+/// # Examples
+///
+/// ```
+/// use identity::client;
+///
+/// let error = client::check_redirect_uri("http://app.example.com/callback").unwrap_err();
+///
+/// assert_eq!(error.problem, client::UriProblem::Insecure);
+/// assert_eq!(error.uri, "http://app.example.com/callback");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{uri}` {problem}")]
+pub struct UriError {
+    /// The address as it was given.
+    pub uri: String,
+
+    /// The rule it breaks.
+    pub problem: UriProblem,
+}
+
+/// The rule a redirect address breaks.
+///
+/// # Examples
+///
+/// ```
+/// use identity::client;
+///
+/// assert_eq!(client::UriProblem::Fragment.to_string(), "must not have a fragment");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UriProblem {
+    /// It is not an absolute address with a host, or it holds a space or a control
+    /// character.
+    Malformed,
+
+    /// It has a fragment, the part after `#`.
+    Fragment,
+
+    /// It holds a `*`. Addresses are compared whole, so a pattern would never match.
+    Wildcard,
+
+    /// It carries a user name or a password.
+    Credentials,
+
+    /// It does not use `https`, and it is not `http` on a loopback host.
+    Insecure,
+}
+
+/// Says which rule is broken, as the end of a sentence that starts with the address.
+impl fmt::Display for UriProblem {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Malformed => {
+                "is not an absolute address such as https://app.example.com/callback"
+            }
+            Self::Fragment => "must not have a fragment",
+            Self::Wildcard => "must not hold a wildcard",
+            Self::Credentials => "must not carry a user name or a password",
+            Self::Insecure => "must use https, because http is accepted only for a loopback host",
+        })
+    }
+}
+
+/// Whether a client can keep a secret.
+///
+/// # Examples
+///
+/// ```
+/// use identity::client;
+///
+/// assert_eq!(client::Kind::Public.as_str(), "public");
+/// assert_eq!(client::Kind::parse("confidential"), Some(client::Kind::Confidential));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A client with a backend, which holds a secret and proves itself with it.
+    Confidential,
+
+    /// A client in a browser or on a device, which has no secret and relies on PKCE.
+    Public,
+}
+
+/// Provides the stored name of a kind.
+impl Kind {
+    /// Returns the name the kind has in the store and in the API.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert_eq!(identity::client::Kind::Confidential.as_str(), "confidential");
+    /// ```
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Confidential => "confidential",
+            Self::Public => "public",
+        }
+    }
+
+    /// Returns the kind with the given stored name, or `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert_eq!(identity::client::Kind::parse("native"), None);
+    /// ```
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "confidential" => Some(Self::Confidential),
+            "public" => Some(Self::Public),
+            _ => None,
+        }
+    }
+}
+
+/// A way a client may get tokens.
+///
+/// # Examples
+///
+/// ```
+/// use identity::client;
+///
+/// assert_eq!(client::Grant::AuthorizationCode.as_str(), "authorization_code");
+/// assert_eq!(client::Grant::parse("password"), None);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Grant {
+    /// A person signs in and the client exchanges the code it gets back.
+    AuthorizationCode,
+
+    /// The client trades a refresh token for new tokens.
+    RefreshToken,
+
+    /// The client asks for a token for itself, with its secret and no person.
+    ClientCredentials,
+}
+
+/// Provides the name of a grant in the protocol.
+impl Grant {
+    /// Every grant Identity has.
+    pub const ALL: [Self; 3] = [
+        Self::AuthorizationCode,
+        Self::RefreshToken,
+        Self::ClientCredentials,
+    ];
+
+    /// Returns the `grant_type` value, which is also the value in the store.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert_eq!(identity::client::Grant::RefreshToken.as_str(), "refresh_token");
+    /// ```
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AuthorizationCode => "authorization_code",
+            Self::RefreshToken => "refresh_token",
+            Self::ClientCredentials => "client_credentials",
+        }
+    }
+
+    /// Parses a `grant_type` value, or returns `None` for a grant Identity does not have.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::client;
+    ///
+    /// assert_eq!(client::Grant::parse("client_credentials"), Some(client::Grant::ClientCredentials));
+    /// ```
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|grant| grant.as_str() == name)
+    }
+}
+
+/// A registered client.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store) -> Result<(), identity::client::Error> {
+/// let found = identity::client::find(store, "identity-console").await?;
+///
+/// if let Some(client) = found {
+///     println!("{} may redirect to {:?}", client.name, client.redirect_uris);
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Client {
+    /// The `client_id`.
+    pub id: String,
+
+    /// The name people see, on the consent page for one.
+    pub name: String,
+
+    /// Whether the client can keep a secret.
+    pub kind: Kind,
+
+    /// The addresses a login may send the browser back to.
+    pub redirect_uris: Vec<String>,
+
+    /// The addresses a logout may send the browser on to.
+    pub post_logout_redirect_uris: Vec<String>,
+
+    /// The scopes the client may ask for.
+    pub scopes: Vec<String>,
+
+    /// The ways the client may get tokens.
+    pub grants: Vec<Grant>,
+
+    /// The algorithm that signs the tokens of this client.
+    pub signing_algorithm: key::Algorithm,
+
+    /// Whether the consent page is skipped, because the client is the operator's own.
+    pub trusted: bool,
+
+    /// When the client was registered, in Unix seconds.
+    pub created_at: i64,
+
+    /// When the client last changed, in Unix seconds.
+    pub updated_at: i64,
+
+    /// The digest of the secret, or `None` for a public client.
+    secret_digest: Option<secret::Digest>,
+}
+
+/// Provides the checks a request of the client is held against.
+impl Client {
+    /// Tells whether `presented` is the secret of the client.
+    ///
+    /// The digest of what was presented is compared with the stored digest in constant
+    /// time. A public client has no secret, so nothing is its secret.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(client: &identity::client::Client) {
+    /// if !client.verify_secret("what the request carried") {
+    ///     println!("invalid_client");
+    /// }
+    /// # }
+    /// ```
+    pub fn verify_secret(&self, presented: &str) -> bool {
+        let presented = secret::Digest::of(presented);
+
+        self.secret_digest
+            .as_ref()
+            .is_some_and(|stored| *stored == presented)
+    }
+
+    /// Tells whether a request may send the browser to `presented`.
+    ///
+    /// The address must be one the client registered, character for character. The one
+    /// exception is a registered `http` address on a loopback host: there the port may
+    /// differ, because a native app listens on whatever port the system gives it
+    /// (RFC 8252, section 7.3).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(client: &identity::client::Client) {
+    /// if !client.allows_redirect("https://app.example.com/callback") {
+    ///     println!("show our own error page, and never redirect");
+    /// }
+    /// # }
+    /// ```
+    pub fn allows_redirect(&self, presented: &str) -> bool {
+        self.redirect_uris
+            .iter()
+            .any(|registered| same_redirect(registered, presented))
+    }
+
+    /// Tells whether a logout may send the browser on to `presented`, under the rules of
+    /// [`Client::allows_redirect`].
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(client: &identity::client::Client) {
+    /// assert!(!client.allows_post_logout_redirect("https://evil.example.com/"));
+    /// # }
+    /// ```
+    pub fn allows_post_logout_redirect(&self, presented: &str) -> bool {
+        self.post_logout_redirect_uris
+            .iter()
+            .any(|registered| same_redirect(registered, presented))
+    }
+
+    /// Tells whether the client may get tokens through `grant`.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(client: &identity::client::Client) {
+    /// use identity::client;
+    ///
+    /// if !client.allows_grant(client::Grant::ClientCredentials) {
+    ///     println!("unauthorized_client");
+    /// }
+    /// # }
+    /// ```
+    pub fn allows_grant(&self, grant: Grant) -> bool {
+        self.grants.contains(&grant)
+    }
+
+    /// Tells whether the client may ask for `scope`.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(client: &identity::client::Client) {
+    /// assert!(client.allows_scope("openid"));
+    /// # }
+    /// ```
+    pub fn allows_scope(&self, scope: &str) -> bool {
+        self.scopes.iter().any(|allowed| allowed == scope)
+    }
+}
+
+/// Reads a client from a row with every column of `clients`.
+impl From<&mut hiqlite::Row<'_>> for Client {
+    fn from(row: &mut hiqlite::Row<'_>) -> Self {
+        let kind: String = row.get("kind");
+        let algorithm: String = row.get("signing_algorithm");
+        let digest: Option<String> = row.get("secret_digest");
+        let grants: String = row.get("grant_types");
+
+        Self {
+            id: row.get("id"),
+            name: row.get("name"),
+            // The table only accepts the two names. Anything else reads as the kind that
+            // is trusted less.
+            kind: Kind::parse(&kind).unwrap_or(Kind::Public),
+            redirect_uris: split(&row.get::<String>("redirect_uris"), '\n'),
+            post_logout_redirect_uris: split(&row.get::<String>("post_logout_redirect_uris"), '\n'),
+            scopes: split(&row.get::<String>("scopes"), ' '),
+            grants: grants.split(' ').filter_map(Grant::parse).collect(),
+            signing_algorithm: key::Algorithm::parse(&algorithm).unwrap_or(key::Algorithm::Es256),
+            trusted: row.get::<i64>("trusted") != 0,
+            created_at: row.get("created_at"),
+            updated_at: row.get("updated_at"),
+            secret_digest: digest.as_deref().and_then(secret::Digest::from_hex),
+        }
+    }
+}
+
+/// Splits a stored list into its items, dropping blanks.
+fn split(text: &str, separator: char) -> Vec<String> {
+    let items = text.split(separator).filter(|item| !item.is_empty());
+
+    items.map(str::to_owned).collect()
+}
+
+/// A client to register.
+///
+/// # Examples
+///
+/// ```
+/// use identity::client;
+///
+/// let draft = client::Draft::new("Wiki", client::Kind::Confidential)
+///     .redirect_uri("https://wiki.example.com/callback")
+///     .scope("openid")
+///     .scope("email")
+///     .grant(client::Grant::AuthorizationCode)
+///     .grant(client::Grant::RefreshToken);
+/// # let _ = draft;
+/// ```
+#[derive(Debug, Clone)]
+pub struct Draft {
+    /// The id to give the client, or `None` for a new UUID.
+    id: Option<String>,
+
+    /// The name people see.
+    name: String,
+
+    /// Whether the client can keep a secret.
+    kind: Kind,
+
+    /// What can change after the registration.
+    settings: Settings,
+}
+
+/// What a registration holds besides its id, its name and its kind.
+#[derive(Debug, Clone, Default)]
+struct Settings {
+    /// See [`Client::redirect_uris`].
+    redirect_uris: Vec<String>,
+
+    /// See [`Client::post_logout_redirect_uris`].
+    post_logout_redirect_uris: Vec<String>,
+
+    /// See [`Client::scopes`].
+    scopes: Vec<String>,
+
+    /// See [`Client::grants`].
+    grants: Vec<Grant>,
+
+    /// See [`Client::signing_algorithm`].
+    signing_algorithm: key::Algorithm,
+
+    /// See [`Client::trusted`].
+    trusted: bool,
+}
+
+/// Provides the settings of a client to register. List settings append one item per call.
+impl Draft {
+    /// Starts a client with a name and a kind, and nothing else: no address, no scope and
+    /// no grant.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::client;
+    ///
+    /// let draft = client::Draft::new("Billing job", client::Kind::Confidential);
+    /// # let _ = draft;
+    /// ```
+    pub fn new(name: impl Into<String>, kind: Kind) -> Self {
+        Self {
+            id: None,
+            name: name.into(),
+            kind,
+            settings: Settings::default(),
+        }
+    }
+
+    /// Chooses the `client_id`, for an app that has to know it before it is registered.
+    /// The default is a new UUID.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::client;
+    ///
+    /// let draft = client::Draft::new("Console", client::Kind::Public).id("identity-console");
+    /// # let _ = draft;
+    /// ```
+    #[must_use]
+    pub fn id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+
+        self
+    }
+
+    /// Adds an address a login may send the browser back to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::client;
+    ///
+    /// let draft = client::Draft::new("App", client::Kind::Public)
+    ///     .redirect_uri("http://127.0.0.1/callback");
+    /// # let _ = draft;
+    /// ```
+    #[must_use]
+    pub fn redirect_uri(mut self, uri: impl Into<String>) -> Self {
+        self.settings.redirect_uris.push(uri.into());
+
+        self
+    }
+
+    /// Adds an address a logout may send the browser on to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::client;
+    ///
+    /// let draft = client::Draft::new("App", client::Kind::Public)
+    ///     .post_logout_redirect_uri("https://app.example.com/");
+    /// # let _ = draft;
+    /// ```
+    #[must_use]
+    pub fn post_logout_redirect_uri(mut self, uri: impl Into<String>) -> Self {
+        self.settings.post_logout_redirect_uris.push(uri.into());
+
+        self
+    }
+
+    /// Adds a scope the client may ask for.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::client;
+    ///
+    /// let draft = client::Draft::new("App", client::Kind::Public).scope("openid");
+    /// # let _ = draft;
+    /// ```
+    #[must_use]
+    pub fn scope(mut self, scope: impl Into<String>) -> Self {
+        self.settings.scopes.push(scope.into());
+
+        self
+    }
+
+    /// Adds a way the client may get tokens.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::client;
+    ///
+    /// let draft = client::Draft::new("Job", client::Kind::Confidential)
+    ///     .grant(client::Grant::ClientCredentials);
+    /// # let _ = draft;
+    /// ```
+    #[must_use]
+    pub fn grant(mut self, grant: Grant) -> Self {
+        self.settings.grants.push(grant);
+
+        self
+    }
+
+    /// Sets the algorithm that signs the tokens of the client. The default is ES256.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::client;
+    /// use identity::key;
+    ///
+    /// let draft = client::Draft::new("Old app", client::Kind::Confidential)
+    ///     .signing_algorithm(key::Algorithm::Rs256);
+    /// # let _ = draft;
+    /// ```
+    #[must_use]
+    pub fn signing_algorithm(mut self, algorithm: key::Algorithm) -> Self {
+        self.settings.signing_algorithm = algorithm;
+
+        self
+    }
+
+    /// Sets whether the consent page is skipped for the client. The default is to ask.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::client;
+    ///
+    /// let draft = client::Draft::new("Console", client::Kind::Public).trusted(true);
+    /// # let _ = draft;
+    /// ```
+    #[must_use]
+    pub fn trusted(mut self, trusted: bool) -> Self {
+        self.settings.trusted = trusted;
+
+        self
+    }
+}
+
+/// The fields of a client to change. A field left `None` keeps its value, and a list
+/// that is given replaces the whole list. The id and the kind never change.
+///
+/// # Examples
+///
+/// ```
+/// use identity::client;
+///
+/// let changes = client::Changes { trusted: Some(true), ..client::Changes::default() };
+///
+/// assert_eq!(changes.name, None);
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct Changes {
+    /// A new name.
+    pub name: Option<String>,
+
+    /// The new list of redirect addresses.
+    pub redirect_uris: Option<Vec<String>>,
+
+    /// The new list of addresses after a logout.
+    pub post_logout_redirect_uris: Option<Vec<String>>,
+
+    /// The new list of scopes.
+    pub scopes: Option<Vec<String>>,
+
+    /// The new list of grants.
+    pub grants: Option<Vec<Grant>>,
+
+    /// A new signing algorithm.
+    pub signing_algorithm: Option<key::Algorithm>,
+
+    /// Whether the consent page is skipped.
+    pub trusted: Option<bool>,
+}
+
+/// A client that was just registered, with its secret. This is the only moment the
+/// secret exists in the clear.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store) -> Result<(), identity::client::Error> {
+/// use identity::client;
+///
+/// let draft = client::Draft::new("Job", client::Kind::Confidential)
+///     .grant(client::Grant::ClientCredentials);
+/// let created = client::create(store, &draft, identity::store::now()).await?;
+///
+/// if let Some(secret) = &created.secret {
+///     println!("{} {}", created.client.id, secret.expose());
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug)]
+pub struct Created {
+    /// The client as it is stored.
+    pub client: Client,
+
+    /// The secret of a confidential client, or `None` for a public one.
+    pub secret: Option<secret::Token>,
+}
+
+/// Checks that an address may be registered as a redirect address.
+///
+/// It must be absolute, with a host and no user name or password. It must have no
+/// fragment and no `*`. And it must use `https`, or `http` on a loopback host, which is
+/// where a native app or a developer's machine listens.
+///
+/// # Errors
+///
+/// Returns the [`UriError`] of the first rule the address breaks.
+///
+/// # Examples
+///
+/// ```
+/// use identity::client;
+///
+/// assert!(client::check_redirect_uri("https://app.example.com/callback?tenant=a").is_ok());
+/// assert!(client::check_redirect_uri("http://127.0.0.1:8000/callback").is_ok());
+/// assert!(client::check_redirect_uri("http://app.example.com/callback").is_err());
+/// assert!(client::check_redirect_uri("/callback").is_err());
+/// ```
+pub fn check_redirect_uri(uri: &str) -> std::result::Result<(), UriError> {
+    let refuse = |problem| UriError {
+        uri: uri.to_owned(),
+        problem,
+    };
+
+    if uri.contains(|character: char| character.is_whitespace() || character.is_control()) {
+        return Err(refuse(UriProblem::Malformed));
+    }
+
+    let parsed = url::Url::parse(uri).map_err(|_| refuse(UriProblem::Malformed))?;
+
+    let Some(host) = parsed.host() else {
+        return Err(refuse(UriProblem::Malformed));
+    };
+
+    if parsed.fragment().is_some() {
+        return Err(refuse(UriProblem::Fragment));
+    }
+
+    if uri.contains('*') {
+        return Err(refuse(UriProblem::Wildcard));
+    }
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(refuse(UriProblem::Credentials));
+    }
+
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if is_loopback(&host) => Ok(()),
+        _ => Err(refuse(UriProblem::Insecure)),
+    }
+}
+
+/// Returns whether a host can only be reached from the machine itself.
+fn is_loopback(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(domain) => *domain == "localhost" || domain.ends_with(".localhost"),
+        url::Host::Ipv4(address) => address.is_loopback(),
+        url::Host::Ipv6(address) => address.is_loopback(),
+    }
+}
+
+/// Tells whether a presented address is the registered one: the same string, or the same
+/// loopback address on another port.
+fn same_redirect(registered: &str, presented: &str) -> bool {
+    if registered == presented {
+        return true;
+    }
+
+    let (Some(registered), Some(presented)) = (portless(registered), portless(presented)) else {
+        return false;
+    };
+
+    registered == presented
+}
+
+/// Returns an `http` address on a loopback host without its port, or `None` for any
+/// other address.
+fn portless(uri: &str) -> Option<url::Url> {
+    let mut parsed = url::Url::parse(uri).ok()?;
+    let loopback = parsed.host().is_some_and(|host| is_loopback(&host));
+
+    if parsed.scheme() != "http" || !loopback {
+        return None;
+    }
+
+    parsed.set_port(None).ok()?;
+
+    Some(parsed)
+}
+
+/// Checks an id an administrator chose.
+fn check_id(id: &str) -> Result<()> {
+    let allowed = |character: char| character.is_ascii_alphanumeric() || "-_.".contains(character);
+
+    if id.is_empty() || id.len() > MAX_NAME_LENGTH || !id.chars().all(allowed) {
+        return Err(Error::InvalidId);
+    }
+
+    Ok(())
+}
+
+/// Returns a name trimmed, when it is one a client may have.
+fn normalize_name(name: &str) -> Result<String> {
+    let trimmed = name.trim();
+    let length = trimmed.chars().count();
+
+    if length == 0 || length > MAX_NAME_LENGTH || trimmed.contains(char::is_control) {
+        return Err(Error::InvalidName);
+    }
+
+    Ok(trimmed.to_owned())
+}
+
+/// Checks that the settings of a client fit together and fit its kind.
+fn check(kind: Kind, settings: &Settings) -> Result<()> {
+    let has = |grant| settings.grants.contains(&grant);
+
+    for uri in settings
+        .redirect_uris
+        .iter()
+        .chain(&settings.post_logout_redirect_uris)
+    {
+        check_redirect_uri(uri)?;
+    }
+
+    if let Some(unknown) = settings.scopes.iter().find(|scope| !oauth::is_scope(scope)) {
+        return Err(Error::UnknownScope(unknown.clone()));
+    }
+
+    if settings.grants.is_empty() {
+        return Err(Error::InvalidGrants(
+            "a client needs at least one grant type",
+        ));
+    }
+
+    if kind == Kind::Public && has(Grant::ClientCredentials) {
+        return Err(Error::InvalidGrants(
+            "a public client has no secret, so it cannot use client_credentials",
+        ));
+    }
+
+    if has(Grant::RefreshToken) && !has(Grant::AuthorizationCode) {
+        return Err(Error::InvalidGrants(
+            "refresh_token needs authorization_code, which issues the first refresh token",
+        ));
+    }
+
+    if has(Grant::AuthorizationCode) && settings.redirect_uris.is_empty() {
+        return Err(Error::InvalidGrants(
+            "authorization_code needs at least one redirect address",
+        ));
+    }
+
+    Ok(())
+}
+
+/// Returns a list without its repeats, in the order the items first appear.
+fn unique<T: PartialEq + Clone>(items: &[T]) -> Vec<T> {
+    let mut kept = Vec::with_capacity(items.len());
+
+    for item in items {
+        if !kept.contains(item) {
+            kept.push(item.clone());
+        }
+    }
+
+    kept
+}
+
+/// Returns settings with no repeats in any list.
+fn tidy(settings: &Settings) -> Settings {
+    Settings {
+        redirect_uris: unique(&settings.redirect_uris),
+        post_logout_redirect_uris: unique(&settings.post_logout_redirect_uris),
+        scopes: unique(&settings.scopes),
+        grants: unique(&settings.grants),
+        signing_algorithm: settings.signing_algorithm,
+        trusted: settings.trusted,
+    }
+}
+
+/// Joins the grants as the store holds them.
+fn grant_text(grants: &[Grant]) -> String {
+    let names: Vec<&str> = grants.iter().map(|grant| grant.as_str()).collect();
+
+    names.join(" ")
+}
+
+/// Registers a client. A confidential one gets a secret, returned here and never again.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidId`], [`Error::InvalidName`], [`Error::InvalidUri`],
+/// [`Error::UnknownScope`] or [`Error::InvalidGrants`] when the draft breaks a rule,
+/// [`Error::IdTaken`] when the chosen id is in use, [`Error::Secret`] when the system has
+/// no randomness, and [`Error::Store`] when the write fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store) -> Result<(), identity::client::Error> {
+/// use identity::client;
+///
+/// let draft = client::Draft::new("Wiki", client::Kind::Public)
+///     .redirect_uri("https://wiki.example.com/callback")
+///     .scope("openid")
+///     .grant(client::Grant::AuthorizationCode);
+/// let created = client::create(store, &draft, identity::store::now()).await?;
+///
+/// assert!(created.secret.is_none());
+/// # Ok(())
+/// # }
+/// ```
+pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Created> {
+    let name = normalize_name(&draft.name)?;
+    let settings = tidy(&draft.settings);
+
+    if let Some(id) = &draft.id {
+        check_id(id)?;
+    }
+
+    check(draft.kind, &settings)?;
+
+    let id = draft
+        .id
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+
+    let secret = match draft.kind {
+        Kind::Confidential => Some(secret::Token::generate()?),
+        Kind::Public => None,
+    };
+
+    let digest = secret.as_ref().map(secret::Token::digest);
+
+    // The condition keeps the outcome a row count, as for the address of a user.
+    let insert = sql!(
+        "INSERT INTO clients
+            (id, name, kind, secret_digest, redirect_uris, post_logout_redirect_uris, scopes,
+            grant_types, signing_algorithm, trusted, created_at, updated_at)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11
+        WHERE NOT EXISTS (SELECT 1 FROM clients WHERE id = ?1)"
+    );
+
+    let parameters = params!(
+        id.clone(),
+        name.clone(),
+        draft.kind.as_str(),
+        digest.as_ref().map(secret::Digest::to_hex),
+        settings.redirect_uris.join("\n"),
+        settings.post_logout_redirect_uris.join("\n"),
+        settings.scopes.join(" "),
+        grant_text(&settings.grants),
+        settings.signing_algorithm.as_str(),
+        i64::from(settings.trusted),
+        now
+    );
+
+    let inserted = store
+        .client()
+        .execute(insert, parameters)
+        .await
+        .map_err(Error::Store)?;
+
+    if inserted == 0 {
+        return Err(Error::IdTaken);
+    }
+
+    let client = Client {
+        id,
+        name,
+        kind: draft.kind,
+        redirect_uris: settings.redirect_uris,
+        post_logout_redirect_uris: settings.post_logout_redirect_uris,
+        scopes: settings.scopes,
+        grants: settings.grants,
+        signing_algorithm: settings.signing_algorithm,
+        trusted: settings.trusted,
+        created_at: now,
+        updated_at: now,
+        secret_digest: digest,
+    };
+
+    Ok(Created { client, secret })
+}
+
+/// Returns the client with the given id, from the local copy.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the read fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store) -> Result<(), identity::client::Error> {
+/// let found = identity::client::find(store, "no-such-client").await?;
+///
+/// assert_eq!(found, None);
+/// # Ok(())
+/// # }
+/// ```
+pub async fn find(store: &store::Store, id: &str) -> Result<Option<Client>> {
+    let query = sql!("SELECT * FROM clients WHERE id = ?1");
+    let found = store
+        .client()
+        .query_map_optional(query, params!(id.to_owned()))
+        .await;
+
+    found.map_err(Error::Store)
+}
+
+/// Returns the client with the given id as the leader holds it, for a caller that is
+/// about to write, or that just wrote.
+async fn find_fresh(store: &store::Store, id: &str) -> Result<Option<Client>> {
+    let query = sql!("SELECT * FROM clients WHERE id = ?1");
+    let policy = hiqlite::ReadPolicy::ReadIndex;
+    let read = store
+        .client()
+        .query_consistent_map(query, params!(id.to_owned()), policy)
+        .await;
+
+    Ok(read.map_err(Error::Store)?.into_iter().next())
+}
+
+/// Returns up to `limit` clients in the order of their ids, starting after the id
+/// `after`. The id of the last one is the cursor for the next page.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the read fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store) -> Result<(), identity::client::Error> {
+/// let first = identity::client::list(store, None, 50).await?;
+/// let cursor = first.last().map(|client| client.id.as_str());
+/// let second = identity::client::list(store, cursor, 50).await?;
+/// # let _ = second;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn list(store: &store::Store, after: Option<&str>, limit: u32) -> Result<Vec<Client>> {
+    let query = sql!("SELECT * FROM clients WHERE id > ?1 ORDER BY id LIMIT ?2");
+    let after = after.unwrap_or_default().to_owned();
+    let limit = i64::from(limit.min(MAX_PAGE));
+    let found = store.client().query_map(query, params!(after, limit)).await;
+
+    found.map_err(Error::Store)
+}
+
+/// Changes a client and returns it as it is now, or `None` when there is no such client.
+///
+/// The changes are laid over the client as the leader holds it, and the result is held
+/// against every rule of [`create`] before it is written.
+///
+/// # Errors
+///
+/// Returns the errors of [`create`] for a rule the changed client would break, and
+/// [`Error::Store`] when a read or the write fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, id: &str) -> Result<(), identity::client::Error> {
+/// use identity::client;
+///
+/// let changes = client::Changes {
+///     redirect_uris: Some(vec!["https://wiki.example.com/callback".to_owned()]),
+///     ..client::Changes::default()
+/// };
+/// let changed = client::update(store, id, &changes, identity::store::now()).await?;
+/// # let _ = changed;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn update(
+    store: &store::Store,
+    id: &str,
+    changes: &Changes,
+    now: i64,
+) -> Result<Option<Client>> {
+    let Some(mut client) = find_fresh(store, id).await? else {
+        return Ok(None);
+    };
+
+    let name = changes.name.as_deref().map(normalize_name).transpose()?;
+    let lists = changes.clone();
+
+    let settings = tidy(&Settings {
+        redirect_uris: lists.redirect_uris.unwrap_or(client.redirect_uris),
+        post_logout_redirect_uris: lists
+            .post_logout_redirect_uris
+            .unwrap_or(client.post_logout_redirect_uris),
+        scopes: lists.scopes.unwrap_or(client.scopes),
+        grants: lists.grants.unwrap_or(client.grants),
+        signing_algorithm: lists.signing_algorithm.unwrap_or(client.signing_algorithm),
+        trusted: lists.trusted.unwrap_or(client.trusted),
+    });
+
+    check(client.kind, &settings)?;
+
+    let update = sql!(
+        "UPDATE clients
+        SET name = ?2, redirect_uris = ?3, post_logout_redirect_uris = ?4, scopes = ?5,
+            grant_types = ?6, signing_algorithm = ?7, trusted = ?8, updated_at = ?9
+        WHERE id = ?1"
+    );
+
+    client.name = name.unwrap_or(client.name);
+
+    let parameters = params!(
+        id.to_owned(),
+        client.name.clone(),
+        settings.redirect_uris.join("\n"),
+        settings.post_logout_redirect_uris.join("\n"),
+        settings.scopes.join(" "),
+        grant_text(&settings.grants),
+        settings.signing_algorithm.as_str(),
+        i64::from(settings.trusted),
+        now
+    );
+
+    let updated = store
+        .client()
+        .execute(update, parameters)
+        .await
+        .map_err(Error::Store)?;
+
+    // The client was deleted between the read and the write.
+    if updated == 0 {
+        return Ok(None);
+    }
+
+    client.redirect_uris = settings.redirect_uris;
+    client.post_logout_redirect_uris = settings.post_logout_redirect_uris;
+    client.scopes = settings.scopes;
+    client.grants = settings.grants;
+    client.signing_algorithm = settings.signing_algorithm;
+    client.trusted = settings.trusted;
+    client.updated_at = now;
+
+    Ok(Some(client))
+}
+
+/// Gives a confidential client a new secret and returns it, once. The old secret stops
+/// working with the same write. Returns `None` when there is no such client, or when it
+/// is public.
+///
+/// # Errors
+///
+/// Returns [`Error::Secret`] when the system has no randomness, and [`Error::Store`] when
+/// the write fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, id: &str) -> Result<(), identity::client::Error> {
+/// let rotated = identity::client::rotate_secret(store, id, identity::store::now()).await?;
+///
+/// if let Some(secret) = rotated {
+///     println!("{}", secret.expose());
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub async fn rotate_secret(
+    store: &store::Store,
+    id: &str,
+    now: i64,
+) -> Result<Option<secret::Token>> {
+    let secret = secret::Token::generate()?;
+
+    let update = sql!(
+        "UPDATE clients SET secret_digest = ?2, updated_at = ?3
+        WHERE id = ?1 AND kind = 'confidential'"
+    );
+
+    let parameters = params!(id.to_owned(), secret.digest().to_hex(), now);
+    let updated = store
+        .client()
+        .execute(update, parameters)
+        .await
+        .map_err(Error::Store)?;
+
+    Ok((updated == 1).then_some(secret))
+}
+
+/// Removes a client, and tells whether there was one.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the write fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, id: &str) -> Result<(), identity::client::Error> {
+/// let deleted = identity::client::delete(store, id).await?;
+/// # let _ = deleted;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn delete(store: &store::Store, id: &str) -> Result<bool> {
+    let delete = sql!("DELETE FROM clients WHERE id = ?1");
+    let deleted = store
+        .client()
+        .execute(delete, params!(id.to_owned()))
+        .await
+        .map_err(Error::Store)?;
+
+    Ok(deleted == 1)
+}

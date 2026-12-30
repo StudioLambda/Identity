@@ -5,6 +5,7 @@
 //! `Error` together:
 //!
 //! - [`bootstrap`]: the first administrator, made at the first start.
+//! - [`client`]: the registered applications, their secrets and their redirect rules.
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
 //! - [`key`]: the signing keys, made once and stored sealed.
 //! - [`link`]: one-time links that let a user set a password.
@@ -20,6 +21,7 @@
 //! - [`user`]: the people who sign in, and their groups.
 
 pub mod bootstrap;
+pub mod client;
 pub mod config;
 pub mod key;
 pub mod link;

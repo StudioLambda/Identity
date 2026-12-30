@@ -82,3 +82,7 @@ harness = false
 [[test]]
 name = "bootstrap"
 harness = false
+
+[[test]]
+name = "client"
+harness = false
