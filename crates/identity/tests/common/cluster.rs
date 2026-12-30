@@ -31,6 +31,48 @@ pub struct Cluster {
     directory: super::TempDir,
 }
 
+/// Stops the nodes before their directory is removed.
+impl Drop for Cluster {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// A test on a cluster: its name and the function that runs it.
+pub type Case = (&'static str, fn(&mut Cluster));
+
+/// Makes the tests of one group, which share a cluster and take turns on it.
+///
+/// The cluster starts with the first test that runs and stops after the last one. The turns
+/// have no order, so each test leaves the cluster as any other test of the group needs it.
+pub fn group(cases: &[Case]) -> Vec<libtest_mimic::Trial> {
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(None));
+
+    cases
+        .iter()
+        .map(|&(name, run)| {
+            let shared = shared.clone();
+
+            libtest_mimic::Trial::test(name, move || {
+                // A test that panicked poisons the lock. The next one still gets the cluster,
+                // but a cluster that could not start is not waited for again.
+                let locked = shared.lock();
+                let has_failed = locked.is_err();
+                let mut cluster = locked.unwrap_or_else(std::sync::PoisonError::into_inner);
+
+                assert!(
+                    cluster.is_some() || !has_failed,
+                    "the cluster of this group did not start"
+                );
+
+                run(cluster.get_or_insert_with(Cluster::start));
+
+                Ok(())
+            })
+        })
+        .collect()
+}
+
 /// One node of the test cluster: its settings, and what runs while it is up.
 pub struct Node {
     /// The settings the node starts and restarts with.
@@ -115,12 +157,18 @@ impl Node {
             .unwrap();
 
         let store = runtime.block_on(async {
-            let store = store::Store::open(&self.settings).await.unwrap();
-            let migrated = tokio::time::timeout(DEADLINE, store.migrate()).await;
+            // Both wait for the other nodes, forever when one of them could not start.
+            let opened = async {
+                let store = store::Store::open(&self.settings).await.unwrap();
 
-            migrated.expect("the node found no leader in time").unwrap();
+                store.migrate().await.unwrap();
 
-            store
+                store
+            };
+
+            tokio::time::timeout(DEADLINE, opened)
+                .await
+                .expect("the node found no leader in time")
         });
 
         self.running = Some(Running { runtime, store });
@@ -198,9 +246,7 @@ fn member(id: u64) -> config::Node {
     config::Node::new(id, free_address(), free_address())
 }
 
-/// Asks the system for a loopback address whose port is free right now.
+/// Returns a loopback address whose port no other test takes.
 fn free_address() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-
-    listener.local_addr().unwrap().to_string()
+    format!("127.0.0.1:{}", super::free_port())
 }

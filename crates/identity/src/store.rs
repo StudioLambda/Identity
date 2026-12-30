@@ -600,10 +600,15 @@ impl LocalPorts {
             return Ok(ports);
         }
 
+        // Both are held until both are known, or the system could give the same one twice.
+        let (raft, api) = (free_port()?, free_port()?);
         let ports = Self {
-            raft: free_port()?,
-            api: free_port()?,
+            raft: raft.local_addr().map_err(Error::Port)?.port(),
+            api: api.local_addr().map_err(Error::Port)?.port(),
         };
+
+        drop((raft, api));
+
         let line = format!("{} {}\n", ports.raft, ports.api);
 
         std::fs::write(&path, line).map_err(Error::Port)?;
@@ -628,12 +633,9 @@ impl LocalPorts {
     }
 }
 
-/// Asks the system for a loopback port that is free right now.
-fn free_port() -> Result<u16> {
-    let listener = std::net::TcpListener::bind((LOOPBACK, 0)).map_err(Error::Port)?;
-    let address = listener.local_addr().map_err(Error::Port)?;
-
-    Ok(address.port())
+/// Asks the system for a loopback port that is free right now, and holds it.
+fn free_port() -> Result<std::net::TcpListener> {
+    std::net::TcpListener::bind((LOOPBACK, 0)).map_err(Error::Port)
 }
 
 /// Returns 32 hexadecimal characters from 16 random bytes of the operating system.

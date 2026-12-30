@@ -84,7 +84,7 @@ the root `Cargo.toml`.
 
 - `crates/identity-client`: the Rust client of the management API, one file for each resource. Its package is
   `studiolambda-identity-client`, since `identity-client` is taken on crates.io, and its library is
-  `identity_client`. A new operation in the contract needs a method here: `tests/rust_client.rs` of the server
+  `identity_client`. A new operation in the contract needs a method here: `tests/suite/rust_client.rs` of the server
   fails without one.
 
 Paths in the issues are relative to `crates/identity`, except `api/` and `ui/`, which sit at the root.
@@ -98,10 +98,19 @@ A crate that others depend on becomes its own crate here, and never pulls in the
 Skills live in `.agents/skills`, and `.claude/skills` links to them. When a decision changes a rule, update
 the skill in the same change.
 
+## Tests
+
+The whole suite takes about 25 seconds, and has to stay that way. The tests are three programs: `tests/suite`
+for what needs a store, `tests/unit` for what does not, and `tests/ready.rs` for what measures speed. Never add
+another program: put a new file in one of the two folders. Every test runs at once with every other on one
+shared store, so it owns what it creates, never waits a fixed time and never depends on another test. The Tests
+section of `identity-rust` has the rules. When a test makes the suite slower, make it faster or say why in the
+pull request.
+
 ## Commands
 
 - `cargo run -- serve`, with `IDENTITY_ISSUER` and `IDENTITY_MASTER_KEY` set
-- `cargo test --workspace`
+- `cargo test --workspace`, or `cargo test -p identity --test suite consent::` for one file of the suite
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo fmt --all`
 - In `ui`: `npm run dev`, `format:check`, `lint`, `typecheck`, `test`, `build` and `render`. For `dev`, run Identity

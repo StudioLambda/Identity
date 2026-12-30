@@ -20,13 +20,26 @@ RUN xx-apk add --no-cache musl-dev gcc
 
 WORKDIR /src
 
+# The dependencies are compiled in a layer of their own, from the manifests and empty
+# sources, so that a change to our code does not compile them again. A new crate needs its
+# line here.
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates/identity/Cargo.toml crates/identity/
+COPY crates/identity-client/Cargo.toml crates/identity-client/
+
+RUN mkdir -p crates/identity/src crates/identity/tests/suite crates/identity-client/src \
+    && echo 'fn main() {}' | tee crates/identity/src/main.rs crates/identity/tests/suite/main.rs \
+    && touch crates/identity/src/lib.rs crates/identity-client/src/lib.rs \
+    && xx-cargo build --release --locked --bin identity
+
 COPY . .
 
+# Cargo compares times, and the sources can be older than the empty ones they replace.
+#
 # The data directory is made here because `scratch` has no `mkdir`. A new volume mounted
 # on it takes its owner, so the non-root user can write to it.
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target,id=target-$TARGETPLATFORM \
-    xx-cargo build --release --locked --bin identity \
+RUN touch crates/identity/src/lib.rs crates/identity/src/main.rs \
+    && xx-cargo build --release --locked --bin identity \
     && cp "target/$(xx-cargo --print-target-triple)/release/identity" /identity \
     && xx-verify --static /identity \
     && mkdir /data

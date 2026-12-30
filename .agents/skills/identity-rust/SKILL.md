@@ -286,32 +286,43 @@ runs them on `store.client()`.
 ## Tests
 
 - Black-box only: tests use the crate's public API or run the binary. They are
-  `tests/<area>.rs` targets with helpers in `tests/common/mod.rs`. Doctests
-  count. No `#[cfg(test)]` modules. The helpers file opens with one
+  `tests/suite/<area>.rs` or `tests/unit/<area>.rs`, with helpers in
+  `tests/common/mod.rs`. Doctests count. No `#[cfg(test)]` modules. The helpers file opens with one
   `#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, reason = "...")]`:
-  each test crate uses only part of it, and helpers panic to fail the test. A
+  each test program uses only part of it, and helpers panic to fail the test. A
   test file that needs a helper uses it through `common`, never a local copy. A
   helper that unwraps belongs there too: clippy's `unwrap_used` applies to
-  helpers in test files. Async tests use `#[tokio::test]`.
+  helpers in test files.
 - **Fast.** Speed is a design goal of every test: each does the least work
   that proves its scenario. Reach the logic through pure functions whenever
-  no external service is needed. Share expensive fixtures (one database per
-  test target) instead of recreating them per test.
+  no external service is needed. Share expensive fixtures (one database for
+  the whole suite) instead of recreating them per test.
   Never sleep a fixed time: poll on a short interval with a deadline.
-- **Harness targets.** A target whose tests need the store lists them with
-  `common::harness![...]` and sets `harness = false` in `Cargo.toml`. Each test is an
-  `async fn(app: common::App)`: the target opens one migrated store, runs every test at once
-  against it, then closes it and removes its directory. A test names what it creates with
-  `common::unique()` and never counts rows it did not create. A lifetime is a setting, so a
-  test that needs something expired asks `app.router_with(..)` for zero. Tests that restart a
-  store or run the binary open their own in a `common::TempDir`, in a standard target.
+- **Three programs, no more.** Every program links the whole server, and Cargo runs one after
+  the other, so a new file in `tests/` itself costs seconds in every run. A new test file goes in
+  a folder and is declared in its `main.rs`; `unit::layout` fails when it is not.
+  - `tests/suite`: whatever needs a store. The file lists its tests with `crate::harness![...]`,
+    and `main.rs` adds its `cases()`. Each test is an `async fn(app: common::App)`: the program
+    opens one migrated store, runs every test of every file at once against it, then closes it.
+  - `tests/unit`: whatever needs no store, with `#[test]` and `#[tokio::test]`.
+  - `tests/ready.rs`: only what measures speed, because it needs the processor to itself. Nowhere
+    else may a test fail because the machine is slow: a deadline is generous, never a target.
+- **One shared store.** A test names what it creates with `common::unique()` and never counts,
+  lists or expects rows it did not create. A lifetime is a setting, so a test that needs something
+  expired asks `app.router_with(..)` for zero. Only a test that depends on every row there is, or
+  that restarts its store, opens its own with `App::private()` or in a `common::TempDir`.
+- **Clusters.** A cluster takes six seconds to start, so use one only for what a single node cannot
+  show. The tests in `suite/cluster.rs` are split into groups that run at once, each on its own
+  cluster, and the tests of a group take turns in any order. Add a test to the quickest group, and
+  start a new group when a test destroys its cluster or makes its group the slowest of all.
 - **Parallel.** Every test runs concurrently with every other: no global
   locks, no fixed names, ports or paths, no shared mutable state. Each test
   owns uniquely named resources (temp directories, names carrying a unique
-  suffix), so tests never see each other's data.
+  suffix), so tests never see each other's data. A port comes from
+  `common::free_port()`, because one the system picked can be taken again before it is bound.
 - **Clean up.** Each test removes what it created, on failure too (a guard
   that cleans up on drop). A shared fixture is created once and torn down
-  once, by the target's harness, after every test has run.
+  once, by the harness, after every test has run.
 - Assertions use the standard library: `assert!`, `assert_eq!`,
   `assert!(matches!(..))`. A test crate is welcome when it makes tests
   significantly faster or removes a lot of code (`libtest-mimic` for a
