@@ -27,6 +27,14 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+# Every test target links the whole server, and with full debug information each binary has
+# over 300 MB, which fills the disk of a CI runner. Backtraces only need the lines.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # Making an RSA key and hashing a password are heavy arithmetic, which an unoptimized build
 # stretches from a fraction of a second to many. The crates that do it are optimized in
 # every profile, so the tests that start on an empty store or sign in stay fast.
