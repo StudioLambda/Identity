@@ -1,4 +1,5 @@
-//! The first administrator, made at the first start.
+//! What an instance makes at its first start, so that someone can begin: the first
+//! administrator, and the first client of the management API.
 //!
 //! Everything an administrator does goes through the API, and the API asks for an
 //! administrator. So the first one comes from the settings: when
@@ -7,18 +8,28 @@
 //!
 //! It runs inside the server because only a running instance can open the store. Every
 //! instance of a cluster runs it at its start, and one of them wins.
+//!
+//! An administrator still needs an application to call the API through, and registering one
+//! takes the API. So [`register_client`] registers the first one, with the secret
+//! [`config::BOOTSTRAP_CLIENT_SECRET`] names. A script or a tool can start from it, with no
+//! person and no console.
 
 use hiqlite::macros::params;
 use hiqlite::macros::sql;
 
+use crate::client;
 use crate::config;
 use crate::event;
 use crate::link;
+use crate::oauth;
 use crate::secret;
 use crate::store;
 use crate::user;
 
-/// Why the first administrator could not be made.
+/// The id of the first client of the management API.
+pub const CLIENT_ID: &str = "identity-bootstrap";
+
+/// Why the first administrator or the first client could not be made.
 ///
 /// # Examples
 ///
@@ -39,6 +50,10 @@ pub enum Error {
     /// The store refused a statement or could not be reached.
     #[error("creating the first administrator")]
     Store(#[source] hiqlite::Error),
+
+    /// The first client could not be read or registered.
+    #[error("registering the first client of the management API")]
+    Client(#[source] client::Error),
 }
 
 /// The result of a function of this module.
@@ -249,4 +264,63 @@ async fn create(
         .map_err(Error::Store)?;
 
     Ok(joined == Some(1))
+}
+
+/// Registers [`CLIENT_ID`] when the settings carry its secret and no client has that id.
+/// Returns whether it registered one.
+///
+/// The client acts for itself and may manage everything. One that exists is left as it is,
+/// so its secret is rotated through the API and not by changing the setting. One that was
+/// deleted comes back at the next start, for as long as the setting is there.
+///
+/// # Errors
+///
+/// Returns [`Error::Client`] when the client cannot be read or registered.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, settings: &identity::config::Settings)
+/// # -> Result<(), identity::bootstrap::Error> {
+/// use identity::bootstrap;
+///
+/// let registered = bootstrap::register_client(store, settings, identity::store::now()).await?;
+/// # let _ = registered;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn register_client(
+    store: &store::Store,
+    settings: &config::Settings,
+    now: i64,
+) -> Result<bool> {
+    let Some(secret) = settings.bootstrap_client_secret else {
+        return Ok(false);
+    };
+
+    let found = client::find(store, CLIENT_ID).await;
+
+    if found.map_err(Error::Client)?.is_some() {
+        return Ok(false);
+    }
+
+    let draft = client::Draft::new("First client", client::Kind::Confidential)
+        .id(CLIENT_ID)
+        .secret(secret)
+        .scope(oauth::MANAGE_SCOPE)
+        .grant(client::Grant::ClientCredentials);
+
+    match client::create(store, &draft, now).await {
+        Ok(_) => {}
+        // Another instance registered it between our read and our write.
+        Err(client::Error::IdTaken) => return Ok(false),
+        Err(error) => return Err(Error::Client(error)),
+    }
+
+    let entry = event::Entry::new(event::Kind::ClientCreated).subject(CLIENT_ID);
+
+    event::record(store, entry).await;
+    tracing::info!(client_id = CLIENT_ID, "registered the first client");
+
+    Ok(true)
 }

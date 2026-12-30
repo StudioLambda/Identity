@@ -18,6 +18,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use crate::password;
+use crate::secret;
 use crate::user;
 
 /// The variable that holds the directory of the embedded store.
@@ -80,6 +81,9 @@ pub const NODE_ID: &str = "IDENTITY_NODE_ID";
 
 /// The variable that holds the email address of the first administrator.
 pub const BOOTSTRAP_EMAIL: &str = "IDENTITY_BOOTSTRAP_EMAIL";
+
+/// The variable that holds the secret of the first client of the management API.
+pub const BOOTSTRAP_CLIENT_SECRET: &str = "IDENTITY_BOOTSTRAP_CLIENT_SECRET";
 
 /// The variable that holds the list of cluster nodes.
 pub const NODES: &str = "IDENTITY_NODES";
@@ -168,6 +172,9 @@ pub const MIN_STORE_DRAIN: Duration = Duration::from_secs(3);
 
 /// The shortest secret the store accepts for its Raft and store ports.
 pub const MIN_SECRET_LENGTH: usize = 16;
+
+/// The shortest secret the first client may have. Whoever guesses it controls everything.
+pub const MIN_CLIENT_SECRET_LENGTH: usize = 32;
 
 /// The result of building or reading settings.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -663,8 +670,8 @@ impl Cluster {
             return Err(InvalidError::new(NODE_ID, reason).into());
         }
 
-        validate_secret(SECRET_RAFT, &self.secret_raft)?;
-        validate_secret(SECRET_STORE, &self.secret_store)?;
+        validate_secret(SECRET_RAFT, &self.secret_raft, MIN_SECRET_LENGTH)?;
+        validate_secret(SECRET_STORE, &self.secret_store, MIN_SECRET_LENGTH)?;
 
         if self.nodes.len() > 1 && self.drain < MIN_STORE_DRAIN {
             let reason = format!(
@@ -696,10 +703,10 @@ impl fmt::Debug for Cluster {
     }
 }
 
-/// Checks that a secret shared between nodes is long enough to resist guessing.
-fn validate_secret(setting: &'static str, secret: &str) -> Result<()> {
-    if secret.chars().count() < MIN_SECRET_LENGTH {
-        let reason = format!("must be at least {MIN_SECRET_LENGTH} characters");
+/// Checks that a secret is long enough to resist guessing.
+fn validate_secret(setting: &'static str, secret: &str, shortest: usize) -> Result<()> {
+    if secret.chars().count() < shortest {
+        let reason = format!("must be at least {shortest} characters");
 
         return Err(InvalidError::new(setting, reason).into());
     }
@@ -795,6 +802,10 @@ pub struct Settings {
     /// create none. It only matters while there is no administrator.
     pub bootstrap_email: Option<String>,
 
+    /// The digest of the secret of the first client of the management API, or `None` to
+    /// register none.
+    pub bootstrap_client_secret: Option<secret::Digest>,
+
     /// How long a signing key signs before a rotation prepares its successor. Zero turns
     /// the schedule off: keys then rotate only when someone starts a rotation.
     pub key_rotation_interval: Duration,
@@ -853,6 +864,7 @@ impl Settings {
             event_retention: DEFAULT_EVENT_RETENTION,
             password_cost: password::Cost::default(),
             bootstrap_email: None,
+            bootstrap_client_secret: None,
             key_rotation_interval: DEFAULT_KEY_ROTATION_INTERVAL,
             key_promotion_delay: DEFAULT_KEY_PROMOTION_DELAY,
             key_retirement_delay: DEFAULT_KEY_RETIREMENT_DELAY,
@@ -975,6 +987,10 @@ impl Settings {
 
         if let Some(email) = variables.text(BOOTSTRAP_EMAIL) {
             builder = builder.bootstrap_email(email);
+        }
+
+        if let Some(secret) = variables.text(BOOTSTRAP_CLIENT_SECRET) {
+            builder = builder.bootstrap_client_secret(secret);
         }
 
         for network in variables.list(TRUSTED_PROXIES) {
@@ -1167,6 +1183,9 @@ pub struct Builder {
 
     /// See [`Settings::bootstrap_email`].
     bootstrap_email: Option<String>,
+
+    /// The secret whose digest becomes [`Settings::bootstrap_client_secret`].
+    bootstrap_client_secret: Option<String>,
 
     /// See [`Settings::key_rotation_interval`].
     key_rotation_interval: Duration,
@@ -1514,6 +1533,30 @@ impl Builder {
         self
     }
 
+    /// Sets the secret of the first client of the management API, at least
+    /// [`MIN_CLIENT_SECRET_LENGTH`] characters. An instance registers that client at its
+    /// start, unless it is registered already. The default is to register none.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let settings = config::Settings::builder("data", "https://id.example.com")
+    ///     .master_key(config::MasterKey::new([7; 32]))
+    ///     .bootstrap_client_secret("0123456789abcdef0123456789abcdef")
+    ///     .build()?;
+    ///
+    /// assert!(settings.bootstrap_client_secret.is_some());
+    /// # Ok::<(), config::Error>(())
+    /// ```
+    #[must_use]
+    pub fn bootstrap_client_secret(mut self, secret: impl Into<String>) -> Self {
+        self.bootstrap_client_secret = Some(secret.into());
+
+        self
+    }
+
     /// Sets how much work hashing one password is. The default is the OWASP minimum,
     /// [`password::Cost::default`]. Raising it upgrades each user at their next login.
     ///
@@ -1673,6 +1716,10 @@ impl Builder {
             cluster.validate()?;
         }
 
+        if let Some(secret) = &self.bootstrap_client_secret {
+            validate_secret(BOOTSTRAP_CLIENT_SECRET, secret, MIN_CLIENT_SECRET_LENGTH)?;
+        }
+
         if let Some(wrong) = self.cors_origins.iter().find(|origin| !is_origin(origin)) {
             let reason = format!("`{wrong}` is not an origin such as https://admin.example.com");
 
@@ -1705,6 +1752,10 @@ impl Builder {
             event_retention: self.event_retention,
             password_cost: self.password_cost,
             bootstrap_email,
+            bootstrap_client_secret: self
+                .bootstrap_client_secret
+                .as_deref()
+                .map(secret::Digest::of),
             key_rotation_interval: self.key_rotation_interval,
             key_promotion_delay: self.key_promotion_delay,
             key_retirement_delay: self.key_retirement_delay,

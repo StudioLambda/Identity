@@ -75,6 +75,10 @@ let ada = identity.users().create(&users::Create::new("ada@example.com")).await?
 let invite = identity.users().link(&ada.id, users::Purpose::Invite).await?;
 ```
 
+Registering that client takes the API too, so set `IDENTITY_BOOTSTRAP_CLIENT_SECRET` at the first start to get the
+first one: `identity-bootstrap`, with that secret, which has at least 32 characters. It may do everything. Use it to
+register clients of your own, then remove the setting and delete it.
+
 ### Audit log
 
 `/api/v1/events` tells who signed in, who failed to, and who changed what. Events are kept for 90 days.

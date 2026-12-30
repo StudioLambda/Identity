@@ -417,3 +417,35 @@ fn cors_origins_are_a_list() {
         ["https://admin.example.com", "http://localhost:5173"]
     );
 }
+
+#[test]
+fn environment_keeps_only_the_digest_of_the_first_client_secret() {
+    let mut variables = variables();
+    let secret = "a secret of more than 32 characters";
+
+    assert!(read(&variables).unwrap().bootstrap_client_secret.is_none());
+
+    variables.insert(config::BOOTSTRAP_CLIENT_SECRET, secret.to_owned());
+
+    let settings = read(&variables).unwrap();
+    let digest = settings.bootstrap_client_secret.unwrap();
+
+    assert_eq!(
+        digest.to_hex(),
+        identity::secret::Digest::of(secret).to_hex()
+    );
+}
+
+#[test]
+fn environment_with_a_short_first_client_secret_names_it() {
+    let mut variables = variables();
+
+    variables.insert(config::BOOTSTRAP_CLIENT_SECRET, "too short".to_owned());
+
+    let error = read(&variables).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "IDENTITY_BOOTSTRAP_CLIENT_SECRET must be at least 32 characters"
+    );
+}

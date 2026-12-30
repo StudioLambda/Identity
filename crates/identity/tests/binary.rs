@@ -3,6 +3,9 @@
 use std::process::Command;
 use std::time::Duration;
 
+use identity_client::Client;
+use identity_client::users;
+
 mod common;
 
 /// The longest a test waits for the binary to start, to be ready or to stop.
@@ -131,4 +134,20 @@ fn binary_limits_the_requests_of_an_address() {
         .collect();
 
     assert_eq!(statuses, [200, 200, 429]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn binary_gives_a_script_its_first_client() {
+    let directory = common::TempDir::new();
+    let secret = "a secret of more than 32 characters";
+    let variables = [(identity::config::BOOTSTRAP_CLIENT_SECRET, secret)];
+    let started = common::start_binary_with(directory.path(), &variables);
+    let identity = Client::builder(format!("http://{}", started.address))
+        .credentials(identity::bootstrap::CLIENT_ID, secret)
+        .build()
+        .unwrap();
+    let ada = users::Create::new("ada@example.com");
+    let ada = identity.users().create(&ada).await.unwrap();
+
+    assert_eq!(identity.users().get(&ada.id).await.unwrap(), ada);
 }
