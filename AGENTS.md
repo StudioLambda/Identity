@@ -80,7 +80,8 @@ the root `Cargo.toml`.
   them to `ui/login/dist`, and the server puts them in its binary, so run it before the first `cargo build` and after
   a change to a page.
 - Nothing generated is committed, and we write no JavaScript, only Rust and TypeScript. The `Dockerfile` and CI build
-  the frontend, so a pull request never has a local build to keep up. The scripts of the `impeccable` skill are the only exception, because they are not ours.
+  the frontend, so a pull request never has a local build to keep up. The scripts of
+  the `impeccable` skill are the only exception, because they are not ours.
 
 - `api/openapi.yaml`: the contract of the management API, and the source of it. Change it before a handler.
   The server serves that very file when `IDENTITY_OPENAPI` is `true`. `npm run lint` in `ui` checks it, and
