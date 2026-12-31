@@ -19,6 +19,7 @@ import {
 import { useApi } from 'console:api/ApiContext'
 import { ClientAccess } from 'console:clients/ClientAccess'
 import { ClientFields } from 'console:clients/ClientFields'
+import { hostOf } from 'console:clients/hostOf'
 import { readClient } from 'console:clients/readClient'
 import { ReplaceSecret } from 'console:clients/ReplaceSecret'
 import { describeScope, grants, kinds } from 'console:clients/terms'
@@ -101,8 +102,15 @@ export function ClientPage({ id }: PageProps) {
   const { data: apis } = use(readingApis)
   const { data: attributes } = use(readingAttributes)
 
+  const isBlocked = !client.registered && client.groups?.length === 0
+
   async function save(data: FormData) {
     await send('patch', '/clients/{client_id}', { path, body: readClient(data) })
+    refresh()
+  }
+
+  async function block(groups: string[] | null) {
+    await send('patch', '/clients/{client_id}', { path, body: { groups } })
     refresh()
   }
 
@@ -121,8 +129,17 @@ export function ClientPage({ id }: PageProps) {
     <ProfileLayout
       media={<AppWindow size={26} />}
       title={client.name}
-      description={kinds[client.kind]}
-      badges={client.trusted ? <Badge size="small">Trusted</Badge> : undefined}
+      description={
+        client.registered
+          ? kinds[client.kind]
+          : `Nobody registered it. ${hostOf(client.id)} says what it is.`
+      }
+      badges={
+        <>
+          {client.trusted && <Badge size="small">Trusted</Badge>}
+          {isBlocked && <Badge size="small">Blocked</Badge>}
+        </>
+      }
       facts={
         <>
           <DescriptionItem term="Client id">{client.id}</DescriptionItem>
@@ -141,9 +158,11 @@ export function ClientPage({ id }: PageProps) {
       }
       actions={
         <>
-          <Button variant="solid" command="show-modal" commandFor="edit-client">
-            Edit
-          </Button>
+          {client.registered && (
+            <Button variant="solid" command="show-modal" commandFor="edit-client">
+              Edit
+            </Button>
+          )}
           <Button popoverTarget="client-actions" aria-haspopup="menu">
             More
           </Button>
@@ -153,6 +172,11 @@ export function ClientPage({ id }: PageProps) {
             )}
             {client.old_secret_expires_at !== null && (
               <MenuItem action={() => report(endOldSecret)}>End the old secret</MenuItem>
+            )}
+            {!client.registered && (
+              <MenuItem action={() => report(() => block(isBlocked ? null : []))}>
+                {isBlocked ? 'Let everyone use it' : 'Block'}
+              </MenuItem>
             )}
             <MenuItem variant="danger" action={() => openDialog('delete-client')}>
               Delete
@@ -180,21 +204,25 @@ export function ClientPage({ id }: PageProps) {
           />
         </Grid>
       </Panel>
-      <FormDialog
-        id="edit-client"
-        side="end"
-        title="Edit the client"
-        submitLabel="Save"
-        action={save}>
-        <ClientFields client={client} />
-      </FormDialog>
+      {client.registered && (
+        <FormDialog
+          id="edit-client"
+          side="end"
+          title="Edit the client"
+          submitLabel="Save"
+          action={save}>
+          <ClientFields client={client} />
+        </FormDialog>
+      )}
       <ReplaceSecret clientId={client.id} />
       <ConfirmDialog
         id="delete-client"
         title={`Delete ${client.name}?`}
         confirmLabel="Delete"
         action={remove}>
-        Nobody can sign in to it any more, and its tokens stop working. This cannot be undone.
+        {client.registered
+          ? 'Nobody can sign in to it any more, and its tokens stop working. This cannot be undone.'
+          : 'Its tokens stop working. It comes back when somebody signs in to it again. To keep it out, block it.'}
       </ConfirmDialog>
     </ProfileLayout>
   )

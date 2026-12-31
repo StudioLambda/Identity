@@ -100,6 +100,10 @@ pub const TRUSTED_PROXIES: &str = "IDENTITY_TRUSTED_PROXIES";
 /// The variable that holds the private networks that calls to other servers may reach.
 pub const OUTBOUND_NETWORKS: &str = "IDENTITY_OUTBOUND_NETWORKS";
 
+/// The variable that holds the hosts whose clients work without a registration, or `*` for every
+/// host.
+pub const CLIENT_HOSTS: &str = "IDENTITY_CLIENT_METADATA_HOSTS";
+
 /// The variable that holds the origins of web applications that may read answers of the API
 /// and the token endpoint from a browser, besides the origins of registered clients.
 pub const CORS_ORIGINS: &str = "IDENTITY_CORS_ORIGINS";
@@ -186,7 +190,7 @@ pub const RESTORE: &str = "IDENTITY_RESTORE";
 
 /// Every setting that a variable or the settings file can hold: all but [`CONFIG`], which says
 /// where that file is.
-pub const NAMES: [&str; 47] = [
+pub const NAMES: [&str; 48] = [
     DATA_DIR,
     ISSUER,
     LISTEN,
@@ -199,6 +203,7 @@ pub const NAMES: [&str; 47] = [
     SESSION_IDLE_TTL,
     TRUSTED_PROXIES,
     OUTBOUND_NETWORKS,
+    CLIENT_HOSTS,
     CORS_ORIGINS,
     REQUEST_BODY_LIMIT,
     REQUEST_TIMEOUT,
@@ -981,6 +986,10 @@ pub struct Settings {
     /// chose its address. Empty means public addresses alone. See [`crate::outbound`].
     pub outbound_networks: Vec<Network>,
 
+    /// The hosts whose clients work without a registration, or `*` for every host. Empty means
+    /// that a client has to be registered. See [`crate::document`].
+    pub client_hosts: Vec<String>,
+
     /// The origins, such as `https://admin.example.com`, that may read answers from a
     /// browser, besides the ones of registered clients.
     pub cors_origins: Vec<String>,
@@ -1107,6 +1116,7 @@ impl Settings {
             session_idle_ttl: DEFAULT_SESSION_IDLE_TTL,
             trusted_proxies: Vec::new(),
             outbound_networks: Vec::new(),
+            client_hosts: Vec::new(),
             cors_origins: Vec::new(),
             request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
@@ -1300,6 +1310,10 @@ impl Settings {
 
         for network in variables.networks(OUTBOUND_NETWORKS)? {
             builder = builder.outbound_network(network);
+        }
+
+        for host in variables.list(CLIENT_HOSTS) {
+            builder = builder.client_host(host);
         }
 
         for origin in variables.list(CORS_ORIGINS) {
@@ -1606,6 +1620,9 @@ pub struct Builder {
     /// See [`Settings::outbound_networks`].
     outbound_networks: Vec<Network>,
 
+    /// See [`Settings::client_hosts`].
+    client_hosts: Vec<String>,
+
     /// See [`Settings::cors_origins`].
     cors_origins: Vec<String>,
 
@@ -1863,6 +1880,29 @@ impl Builder {
     #[must_use]
     pub fn outbound_network(mut self, network: Network) -> Self {
         self.outbound_networks.push(network);
+
+        self
+    }
+
+    /// Accepts the clients of one host without a registration, or with `*` those of every host.
+    /// Call it once per host.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let settings = config::Settings::builder("data", "https://id.example.com")
+    ///     .master_key(config::MasterKey::new([7; 32]))
+    ///     .client_host("tool.example.com")
+    ///     .build()?;
+    ///
+    /// assert_eq!(settings.client_hosts, ["tool.example.com"]);
+    /// # Ok::<(), config::Error>(())
+    /// ```
+    #[must_use]
+    pub fn client_host(mut self, host: impl Into<String>) -> Self {
+        self.client_hosts.push(host.into());
 
         self
     }
@@ -2505,6 +2545,12 @@ impl Builder {
             return Err(InvalidError::new(CORS_ORIGINS, reason).into());
         }
 
+        if let Some(wrong) = self.client_hosts.iter().find(|host| !is_host(host)) {
+            let reason = format!("`{wrong}` is neither a host such as tool.example.com nor `*`");
+
+            return Err(InvalidError::new(CLIENT_HOSTS, reason).into());
+        }
+
         let bootstrap_email = self
             .bootstrap_email
             .map(|email| user::normalize_email(&email))
@@ -2523,6 +2569,7 @@ impl Builder {
             session_idle_ttl: self.session_idle_ttl,
             trusted_proxies: self.trusted_proxies,
             outbound_networks: self.outbound_networks,
+            client_hosts: self.client_hosts,
             cors_origins: self.cors_origins,
             request_body_limit: self.request_body_limit,
             request_timeout: self.request_timeout,
@@ -2622,6 +2669,13 @@ fn is_origin(text: &str) -> bool {
 
         origin.is_tuple() && origin.ascii_serialization() == text
     })
+}
+
+/// Returns whether `text` is `*` or a host alone, written the way it is in a parsed address.
+fn is_host(text: &str) -> bool {
+    let is_plain = |url: url::Url| url.host_str() == Some(text) && url.port().is_none();
+
+    text == "*" || url::Url::parse(&format!("https://{text}/")).is_ok_and(is_plain)
 }
 
 /// Returns whether a host can only be reached from the machine itself.

@@ -5,6 +5,7 @@ import { AppWindow } from 'lucide-react'
 import { Button, Item, LocalTime, Stack, Text } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
 import { type Consent } from 'console:api/schema'
+import { hostOf } from 'console:clients/hostOf'
 import { ConfirmDialog } from 'console:components/ConfirmDialog'
 
 /**
@@ -21,6 +22,16 @@ interface ConsentListProps {
    * read again.
    */
   readonly removeAction: (clientId: string) => Promise<unknown>
+}
+
+/**
+ * Names an app. What one that nobody registered calls itself proves nothing,
+ * so its host goes first.
+ */
+function nameOf(id: string, name: string) {
+  const host = hostOf(id)
+
+  return host === undefined ? name : `${host} (${name})`
 }
 
 /**
@@ -46,7 +57,7 @@ export function ConsentList({ consents, removeAction }: ConsentListProps) {
             as="li"
             flush
             media={<AppWindow size={18} />}
-            title={client_name}
+            title={nameOf(client_id, client_name)}
             description={
               <>
                 {scopes.map((scope) => scope.description).join(', ')}. Since{' '}

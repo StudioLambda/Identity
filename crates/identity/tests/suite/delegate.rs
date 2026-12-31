@@ -75,6 +75,7 @@ async fn service(app: &common::App, calls: &[&str], groups: Option<Vec<String>>)
             groups,
         }],
         client_id: Some(client.client.id.clone()),
+        allows_unregistered: false,
     };
     let api = resource::create(&app.store, "http://localhost:8080", &draft, store::now())
         .await

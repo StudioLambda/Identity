@@ -52,6 +52,7 @@ pub fn trials() -> Vec<libtest_mimic::Trial> {
             refresh_token_rotated_on_every_node_at_once_has_one_successor,
             node_that_knows_a_client_knows_its_api,
             device_asks_approves_and_waits_on_three_nodes,
+            client_that_one_node_read_about_is_known_on_the_others,
             passkey_ceremonies_started_on_one_node_finish_on_another,
             link_used_on_two_nodes_at_once_sets_one_password,
             failed_logins_counted_on_every_node_are_one_count,
@@ -777,6 +778,43 @@ fn device_asks_approves_and_waits_on_three_nodes(cluster: &mut common::cluster::
     assert!(tokens["refresh_token"].is_string());
 }
 
+/// A login of a client that nobody registered starts on one node, and its token request reaches
+/// another at once.
+fn client_that_one_node_read_about_is_known_on_the_others(cluster: &mut common::cluster::Cluster) {
+    let answer = |uri: axum::http::Uri, headers: axum::http::HeaderMap| async move {
+        let host = headers["host"].to_str().unwrap();
+
+        axum::Json(serde_json::json!({
+            "client_id": format!("http://{host}{uri}"),
+            "redirect_uris": [common::REDIRECT_URI],
+        }))
+    };
+    let settings = common::settings("unused")
+        .outbound_network(common::LOOPBACK.parse().unwrap())
+        .client_host("127.0.0.1")
+        .build()
+        .unwrap();
+    let first = cluster.node(1);
+    let tool = first.block_on(common::listen(axum::Router::new().fallback(answer)));
+    let state = identity::server::State::new(settings, first.store().clone());
+    let router = identity::server::router(state);
+
+    // Many rounds, because one race proves little.
+    for round in 0..20 {
+        let id = format!("{tool}/{round}.json");
+        let url = common::authorize_url(&id, &common::pkce().challenge, &[]);
+        let first = cluster.node(1);
+        let response = first.block_on(common::get(&router, &url));
+
+        assert!(response.status().is_redirection());
+
+        let other = cluster.node(round % 2 + 2);
+        let found = other.block_on(identity::client::find(other.store(), &id));
+
+        assert!(found.unwrap().is_some());
+    }
+}
+
 fn node_that_knows_a_client_knows_its_api(cluster: &mut common::cluster::Cluster) {
     let now = identity::store::now();
 
@@ -794,6 +832,7 @@ fn node_that_knows_a_client_knows_its_api(cluster: &mut common::cluster::Cluster
                 groups: None,
             }],
             client_id: None,
+            allows_unregistered: false,
         };
         let created = identity::resource::create(node.store(), "https://id.test", &draft, now);
         let api = node.block_on(created).unwrap();

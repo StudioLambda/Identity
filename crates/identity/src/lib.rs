@@ -69,6 +69,7 @@ pub mod consent;
 pub mod console;
 mod cors;
 pub mod device;
+pub mod document;
 mod event;
 pub mod exchange;
 pub mod factor;

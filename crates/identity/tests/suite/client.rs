@@ -620,9 +620,11 @@ async fn list_pages_by_id(app: common::App) {
         after: Some(after.to_owned()),
         limit,
     };
-    let first = client::list(&app.store, &page(&prefix, 2)).await.unwrap();
+    let first = client::list(&app.store, &page(&prefix, 2), None)
+        .await
+        .unwrap();
     let cursor = page(&first[1].id, 3);
-    let second = client::list(&app.store, &cursor).await.unwrap();
+    let second = client::list(&app.store, &cursor, None).await.unwrap();
     let listed: Vec<&str> = first
         .iter()
         .chain(&second)

@@ -106,6 +106,11 @@ The new token is about the same person and the same login, has only what both th
 billing API, and expires with the one it came from. Its `act` claim names each service it went through, the last one first.
 There is no refresh token: trade the next token the app sends. When no person is involved, use `client_credentials` instead.
 
+## Apps that nobody registered
+
+An API can be open to apps that you never registered, such as the AI tools of your people. See [AI tools and other apps that
+nobody registered](mcp.md).
+
 ## When something changes
 
 - **Somebody leaves a group.** Their next token, within five minutes, has the scope no more. Joining a group counts from the

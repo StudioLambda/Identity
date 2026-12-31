@@ -321,11 +321,13 @@ async fn call_apis(identity: &Client) -> Vec<Value> {
     let scope = apis::Scope::new("orders:read", "See your orders").groups(vec!["1".to_owned()]);
     let new = apis::Create::new("https://orders.example.com", "Orders")
         .scope(scope.clone())
-        .client_id("orders");
+        .client_id("orders")
+        .allows_unregistered(true);
     let changes = apis::Update::new()
         .name("Orders")
         .scopes(vec![scope])
-        .client_id("orders");
+        .client_id("orders")
+        .allows_unregistered(true);
 
     vec![
         wire(apis.list(&page).await),
@@ -389,6 +391,7 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
 
     vec![
         wire(clients.list(&page).await),
+        wire(clients.list_registered(false, &page).await),
         wire(clients.create(&new).await),
         wire(clients.get("1").await),
         wire(clients.update("1", &changes).await),

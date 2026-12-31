@@ -456,6 +456,7 @@ async fn client_is_created_read_changed_and_deleted(app: common::App) {
     let path = format!("/clients/{id}");
     let mut expected = wiki(&id);
 
+    expected["registered"] = true.into();
     expected["groups"] = Value::Null;
     expected["requires_second_factor"] = false.into();
     expected["old_secret_expires_at"] = Value::Null;

@@ -30,6 +30,7 @@ use axum::routing;
 
 use crate::client;
 use crate::consent;
+use crate::document;
 use crate::event;
 use crate::factor;
 use crate::grant;
@@ -398,9 +399,13 @@ pub fn routes() -> axum::Router<server::State> {
 
 /// Finds the client of a request and the place its answer goes to, or `None` when the
 /// request names no client we know or a redirect address the client did not register.
+///
+/// `caller` is the address of the request, which limits how many documents of clients it has us
+/// read.
 async fn find_target(
     state: &server::State,
     parameters: &oauth::Parameters,
+    caller: &str,
 ) -> Result<Option<(client::Client, Target)>, page::Error> {
     let single = |name: &str| parameters.count(name) == 1;
 
@@ -412,7 +417,13 @@ async fn find_target(
     let client_id = parameters.get("client_id").unwrap_or_default();
     let redirect_uri = parameters.get("redirect_uri").unwrap_or_default();
 
-    let Some(client) = client::find(state.store(), client_id).await? else {
+    let found = if document::is_address(client_id) {
+        document::resolve(state, client_id, caller, store::now()).await?
+    } else {
+        client::find(state.store(), client_id).await?
+    };
+
+    let Some(client) = found else {
         return Ok(None);
     };
 
@@ -469,6 +480,11 @@ impl Pending {
         &self.client
     }
 
+    /// Returns the address the answer goes to.
+    pub(crate) fn redirect_uri(&self) -> &str {
+        &self.target.redirect_uri
+    }
+
     /// Returns the scopes the request asks for.
     pub(crate) fn scopes(&self) -> &[String] {
         &self.request.scopes
@@ -505,7 +521,8 @@ pub(crate) enum Checked {
     /// The client or the redirect address is wrong: the answer is our own error page.
     Invalid,
 
-    /// The request breaks the profile: the answer is this redirect to the client.
+    /// The request breaks the profile: the answer is this redirect to the client. For a client
+    /// whose document cannot be used it is a page of our own.
     Refused(axum::response::Response),
 
     /// The request may go on.
@@ -517,8 +534,14 @@ pub(crate) enum Checked {
 pub(crate) async fn check(
     state: &server::State,
     parameters: &oauth::Parameters,
+    caller: &str,
 ) -> Result<Checked, page::Error> {
-    let Some((client, target)) = find_target(state, parameters).await? else {
+    let found = match find_target(state, parameters, caller).await {
+        Err(page::Error::Document(error)) => return Ok(Checked::Refused(error.explain()?)),
+        found => found?,
+    };
+
+    let Some((client, target)) = found else {
         return Ok(Checked::Invalid);
     };
 
@@ -531,14 +554,7 @@ pub(crate) async fn check(
     };
 
     let resource = parameters.get("resource");
-    let api = resource::resolve(
-        state.store(),
-        issuer,
-        resource,
-        &request.scopes,
-        &client.scopes,
-    )
-    .await?;
+    let api = resource::resolve(state.store(), issuer, resource, &request.scopes, &client).await?;
 
     request.api = match api {
         Ok(api) => api,
@@ -568,7 +584,7 @@ async fn authorize(
     let parameters = oauth::Parameters::parse(&encoded);
     let issuer = state.settings().issuer.as_str();
 
-    let mut pending = match check(&state, &parameters).await? {
+    let mut pending = match check(&state, &parameters, &address).await? {
         Checked::Invalid => return Ok(invalid()),
         Checked::Refused(response) => return Ok(response),
         Checked::Valid(pending) => *pending,

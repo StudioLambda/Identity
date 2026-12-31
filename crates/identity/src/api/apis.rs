@@ -74,6 +74,7 @@ impl From<resource::Scope> for ScopeView {
             { "name": "orders:read", "description": "See your orders", "groups": null }
         ],
         "client_id": null,
+        "allows_unregistered": false,
         "created_at": "2026-12-30T10:00:00Z",
         "updated_at": "2026-12-30T10:00:00Z"
     }),
@@ -98,6 +99,10 @@ struct View {
     #[schema(required)]
     client_id: Option<String>,
 
+    /// Whether clients that nobody registered may ask people for its scopes. It only matters
+    /// with the setting `IDENTITY_CLIENT_METADATA_HOSTS`.
+    allows_unregistered: bool,
+
     /// When it was registered.
     created_at: Time,
 
@@ -114,6 +119,7 @@ impl From<resource::Api> for View {
             name: api.name,
             scopes: api.scopes.into_iter().map(ScopeView::from).collect(),
             client_id: api.client_id,
+            allows_unregistered: api.allows_unregistered,
             created_at: Time(api.created_at),
             updated_at: Time(api.updated_at),
         }
@@ -235,6 +241,12 @@ struct Create {
     /// The client that the API calls other APIs with, or `null` when it calls none.
     #[serde(default)]
     client_id: Option<String>,
+
+    /// Whether clients that nobody registered may ask people for its scopes. It only matters
+    /// with the setting `IDENTITY_CLIENT_METADATA_HOSTS`.
+    #[schema(default = false)]
+    #[serde(default)]
+    allows_unregistered: bool,
 }
 
 /// Register an API
@@ -258,6 +270,7 @@ async fn create(
         name: body.name,
         scopes: body.scopes.into_iter().map(resource::Scope::from).collect(),
         client_id: body.client_id,
+        allows_unregistered: body.allows_unregistered,
     };
     let issuer = &state.settings().issuer;
     let created = resource::create(state.store(), issuer, &draft, store::now())
@@ -319,6 +332,12 @@ struct Update {
     #[schema(value_type = Option<String>)]
     #[serde(default)]
     client_id: change::Field<String>,
+
+    /// Whether clients that nobody registered may ask people for its scopes from now on. With
+    /// `false`, the logins that they have for it end.
+    #[schema(value_type = bool)]
+    #[serde(default, deserialize_with = "super::present")]
+    allows_unregistered: Option<bool>,
 }
 
 /// Change an API
@@ -342,6 +361,7 @@ async fn update(
         ("name", body.name.is_some()),
         ("scopes", body.scopes.is_some()),
         ("client_id", body.client_id.is_change()),
+        ("allows_unregistered", body.allows_unregistered.is_some()),
     ]);
     let scopes = body.scopes.map(|scopes| {
         let scopes = scopes.into_iter().map(resource::Scope::from);
@@ -352,6 +372,7 @@ async fn update(
         name: body.name,
         scopes,
         client_id: body.client_id,
+        allows_unregistered: body.allows_unregistered,
     };
     let given = changes.scopes.as_deref().unwrap_or_default();
     let api = resource::update(state.store(), &id, &changes, store::now())

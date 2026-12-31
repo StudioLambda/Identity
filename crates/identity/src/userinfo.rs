@@ -27,6 +27,7 @@ use axum::response::IntoResponse;
 use axum::routing;
 
 use crate::attribute;
+use crate::document;
 use crate::oauth;
 use crate::server;
 use crate::session;
@@ -45,7 +46,7 @@ const OPENID: &str = "openid";
 /// # async fn run(store: &identity::store::Store, user: &identity::user::User) {
 /// use identity::userinfo;
 ///
-/// if let Err(userinfo::Error::User(cause)) = userinfo::Claims::of(store, user, "openid").await {
+/// if let Err(userinfo::Error::User(cause)) = userinfo::Claims::of(store, user, "openid", "wiki").await {
 ///     println!("the groups could not be read: {cause}");
 /// }
 /// # }
@@ -78,7 +79,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// # -> Result<(), identity::userinfo::Error> {
 /// use identity::userinfo;
 ///
-/// let claims = userinfo::Claims::of(store, user, "openid email").await?;
+/// let claims = userinfo::Claims::of(store, user, "openid email", "wiki").await?;
 ///
 /// assert_eq!(claims.sub, user.id);
 /// assert_eq!(claims.email.as_deref(), Some(user.email.as_str()));
@@ -131,13 +132,18 @@ impl Claims {
     /// ```no_run
     /// # async fn run(store: &identity::store::Store, user: &identity::user::User)
     /// # -> Result<(), identity::userinfo::Error> {
-    /// let claims = identity::userinfo::Claims::of(store, user, "openid groups").await?;
+    /// let claims = identity::userinfo::Claims::of(store, user, "openid groups", "wiki").await?;
     ///
     /// println!("{} is in {:?}", claims.sub, claims.groups);
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn of(store: &store::Store, user: &user::User, scope: &str) -> Result<Self> {
+    pub async fn of(
+        store: &store::Store,
+        user: &user::User,
+        scope: &str,
+        client_id: &str,
+    ) -> Result<Self> {
         let has = |name: &str| scope.split(' ').any(|granted| granted == name);
         let profile = has("profile");
         let email = has("email");
@@ -148,6 +154,13 @@ impl Claims {
             None
         };
 
+        // What the company keeps about people is not for a client that nobody registered.
+        let attributes = if document::is_address(client_id) {
+            attribute::Values::new()
+        } else {
+            attribute::released(store, &user.id, scope).await?
+        };
+
         Ok(Self {
             sub: user.id.clone(),
             name: profile.then(|| user.name.clone()),
@@ -155,7 +168,7 @@ impl Claims {
             email: email.then(|| user.email.clone()),
             email_verified: email.then_some(user.email_verified),
             groups,
-            attributes: attribute::released(store, &user.id, scope).await?,
+            attributes,
         })
     }
 }
@@ -290,7 +303,7 @@ async fn answer(
         .map_err(|error| fault(&error))?
         .ok_or(Refusal::InvalidToken)?
         .user;
-    let claims = Claims::of(state.store(), &user, &access.scope).await;
+    let claims = Claims::of(state.store(), &user, &access.scope, &access.client_id).await;
     let body = axum::Json(claims.map_err(|error| fault(&error))?);
 
     Ok(([(header::CACHE_CONTROL, "no-store")], body).into_response())

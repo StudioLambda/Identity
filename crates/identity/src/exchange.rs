@@ -33,6 +33,7 @@ use base64::Engine;
 
 use crate::authorize;
 use crate::client;
+use crate::document;
 use crate::event;
 use crate::grant;
 use crate::limiter;
@@ -190,7 +191,10 @@ pub(crate) async fn authenticate(
     let refused = |description| Failure::invalid_client(description, presented.basic);
     let found = client::find(state.store(), &presented.id).await;
 
-    let Some(client) = found.map_err(|error| Failure::fault(&error))? else {
+    let known = found.map_err(|error| Failure::fault(&error))?;
+    let accepted = known.filter(|client| document::is_accepted(state.settings(), &client.id));
+
+    let Some(client) = accepted else {
         return Err(refused("the client is unknown or its secret is wrong"));
     };
 
@@ -208,6 +212,10 @@ pub(crate) async fn authenticate(
     if !proven {
         return Err(refused("the client is unknown or its secret is wrong"));
     }
+
+    document::touch(state.store(), &client, store::now())
+        .await
+        .map_err(|error| Failure::fault(&error))?;
 
     Ok(client)
 }
@@ -596,7 +604,7 @@ impl Login {
         let allowed = user::allowed_scopes(state.store(), &self.user.id, granted).await;
         let scope = allowed.map_err(|error| Failure::fault(&error))?.join(" ");
         let scope = scope.as_str();
-        let released = userinfo::Claims::of(state.store(), &self.user, scope).await;
+        let released = userinfo::Claims::of(state.store(), &self.user, scope, &client.id).await;
         let about = released.map_err(|error| Failure::fault(&error))?;
         let subject = Subject {
             id: &self.user.id,
@@ -754,8 +762,7 @@ async fn requested(
         scopes = implied.map_err(|error| Failure::fault(&error))?;
     }
 
-    let resolved =
-        resource::resolve(state.store(), issuer, resource, &scopes, &client.scopes).await;
+    let resolved = resource::resolve(state.store(), issuer, resource, &scopes, client).await;
     let api = resolved
         .map_err(|error| Failure::fault(&error))?
         .map_err(Failure::invalid_target)?;

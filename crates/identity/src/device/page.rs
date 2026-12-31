@@ -312,7 +312,7 @@ async fn look_up(
         Err(response) => return Ok(response),
     };
     let api = question.code.api.as_ref();
-    let asks = consent::Asks::of(state.store(), &question.scopes, api).await?;
+    let asks = consent::Asks::of(state.store(), &question.client, &question.scopes, api).await?;
     let code = device::read_user_code(&form.user_code).unwrap_or_default();
     let page = ConfirmPage {
         name: &person.user.name,

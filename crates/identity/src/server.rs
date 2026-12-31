@@ -25,6 +25,7 @@ use crate::config;
 use crate::consent;
 use crate::cors;
 use crate::device;
+use crate::document;
 use crate::exchange;
 use crate::factor;
 use crate::federation;
@@ -174,6 +175,9 @@ pub struct State {
     /// The requests of each client address, or `None` when they are not limited.
     limiter: Option<limiter::Limiter>,
 
+    /// Limits how many documents of clients one address has this instance read.
+    documents: limiter::Limiter,
+
     /// When each device that waits for a login last asked.
     polls: device::Polls,
 
@@ -212,6 +216,7 @@ impl State {
             providers: federation::Directory::default(),
             mailer,
             limiter: per_minute.map(limiter::Limiter::new),
+            documents: limiter::Limiter::new(document::READS_PER_MINUTE),
             polls: device::Polls::default(),
             metrics: metric::Registry::new(),
         }
@@ -343,6 +348,11 @@ impl State {
     /// ```
     pub fn providers(&self) -> &federation::Directory {
         &self.providers
+    }
+
+    /// Returns the limiter of the documents of clients that one address has us read.
+    pub(crate) fn documents(&self) -> &limiter::Limiter {
+        &self.documents
     }
 
     /// Returns the limiter of requests per address, or `None` when the settings turn it

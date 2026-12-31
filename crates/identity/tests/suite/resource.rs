@@ -67,6 +67,7 @@ async fn register(app: &common::App, scopes: Vec<resource::Scope>) -> resource::
         name: "Orders".to_owned(),
         scopes,
         client_id: None,
+        allows_unregistered: false,
     };
 
     resource::create(&app.store, "http://localhost:8080", &draft, store::now())

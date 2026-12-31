@@ -21,6 +21,7 @@ use hiqlite::macros::sql;
 
 use crate::bootstrap;
 use crate::change;
+use crate::document;
 use crate::key;
 use crate::oauth;
 use crate::secret;
@@ -43,6 +44,10 @@ pub const MAX_NAME_LENGTH: usize = 64;
 /// ```
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// The change is about something that the document of the client says.
+    #[error("nobody registered this client, so only its groups and its second factor can change")]
+    Unregistered,
+
     /// The id is empty, too long, or has a character other than a letter, a digit, `-`,
     /// `_` or `.`.
     #[error("the id of a client is 1 to 64 letters, digits, `-`, `_` or `.`")]
@@ -344,6 +349,13 @@ pub struct Client {
     /// When the client last changed, in Unix seconds.
     pub updated_at: i64,
 
+    /// When the document of a client that nobody registered has to be read again, in Unix
+    /// seconds, or `None` for a registered client: see [`document`].
+    pub(crate) document_expires_at: Option<i64>,
+
+    /// When a client that nobody registered was last used, to a day.
+    pub(crate) last_used_at: Option<i64>,
+
     /// When the secret before the current one stops working, in Unix seconds, or `None` when
     /// there is none. The time may have passed: see [`Client::old_secret_expiry`].
     old_secret_expires_at: Option<i64>,
@@ -357,6 +369,22 @@ pub struct Client {
 
 /// Provides the checks a request of the client is held against.
 impl Client {
+    /// Tells whether an administrator registered the client. One that nobody registered has the
+    /// address of its document as its id: see [`document`].
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(client: &identity::client::Client) {
+    /// if !client.is_registered() {
+    ///     println!("{} is only what it says it is called", client.name);
+    /// }
+    /// # }
+    /// ```
+    pub fn is_registered(&self) -> bool {
+        !document::is_address(&self.id)
+    }
+
     /// Tells whether `presented` is the secret of the client, or the one before it while that
     /// still works.
     ///
@@ -471,7 +499,7 @@ impl Client {
     }
 }
 
-/// Reads a client from a row with every column of `clients`, and the groups as `group_ids`.
+/// Reads a client from a row as the view `known_clients` has it.
 impl From<&mut hiqlite::Row<'_>> for Client {
     fn from(row: &mut hiqlite::Row<'_>) -> Self {
         let kind: String = row.get("kind");
@@ -490,7 +518,7 @@ impl From<&mut hiqlite::Row<'_>> for Client {
             kind: Kind::parse(&kind).unwrap_or(Kind::Public),
             redirect_uris: split(&row.get::<String>("redirect_uris"), '\n'),
             post_logout_redirect_uris: split(&row.get::<String>("post_logout_redirect_uris"), '\n'),
-            scopes: split(&row.get::<String>("scopes"), ' '),
+            scopes: split(&row.get::<String>("held_scopes"), ' '),
             grants: grants.split(' ').filter_map(Grant::parse).collect(),
             signing_algorithm: key::Algorithm::parse(&algorithm).unwrap_or(key::Algorithm::Es256),
             trusted: row.get::<i64>("trusted") != 0,
@@ -498,6 +526,8 @@ impl From<&mut hiqlite::Row<'_>> for Client {
             groups: restricted.then(|| split(&groups.unwrap_or_default(), ' ')),
             created_at: row.get("created_at"),
             updated_at: row.get("updated_at"),
+            document_expires_at: row.get("document_expires_at"),
+            last_used_at: row.get("last_used_at"),
             old_secret_expires_at: row.get("old_secret_expires_at"),
             secret_digest: digest.as_deref().and_then(secret::Digest::from_hex),
             old_secret_digest: old_digest.as_deref().and_then(secret::Digest::from_hex),
@@ -823,6 +853,27 @@ pub struct Changes {
     pub groups: change::Field<Vec<String>>,
 }
 
+/// Provides the rule for clients that nobody registered.
+impl Changes {
+    /// Checks that only what an administrator decides about such a client changes. Its document
+    /// says the rest.
+    fn check_unregistered(&self) -> Result<()> {
+        let is_described = self.name.is_some()
+            || self.redirect_uris.is_some()
+            || self.post_logout_redirect_uris.is_some()
+            || self.scopes.is_some()
+            || self.grants.is_some()
+            || self.signing_algorithm.is_some()
+            || self.trusted.is_some();
+
+        if is_described {
+            return Err(Error::Unregistered);
+        }
+
+        Ok(())
+    }
+}
+
 /// A client that was just registered, with its secret. This is the only moment the
 /// secret exists in the clear.
 ///
@@ -930,6 +981,11 @@ fn same_redirect(registered: &str, presented: &str) -> bool {
     registered == presented
 }
 
+/// Tells whether an address leads to a program on the computer of the person.
+pub(crate) fn is_loopback_uri(uri: &str) -> bool {
+    portless(uri).is_some()
+}
+
 /// Returns an `http` address on a loopback host without its port, or `None` for any
 /// other address.
 fn portless(uri: &str) -> Option<url::Url> {
@@ -956,8 +1012,13 @@ fn check_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Cuts a name that somebody else chose to the length that a client may have.
+pub(crate) fn shortened(name: &str) -> String {
+    name.trim().chars().take(MAX_NAME_LENGTH).collect()
+}
+
 /// Returns a name trimmed, when it is one a client may have.
-fn normalize_name(name: &str) -> Result<String> {
+pub(crate) fn normalize_name(name: &str) -> Result<String> {
     let trimmed = name.trim();
     let length = trimmed.chars().count();
 
@@ -1246,6 +1307,8 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Cre
         groups: settings.groups,
         created_at: now,
         updated_at: now,
+        document_expires_at: None,
+        last_used_at: None,
         old_secret_expires_at: None,
         secret_digest: digest,
         old_secret_digest: None,
@@ -1338,29 +1401,25 @@ pub async fn admits(store: &store::Store, client: &Client, user_id: &str) -> Res
 /// # }
 /// ```
 pub async fn find(store: &store::Store, id: &str) -> Result<Option<Client>> {
-    let query = sql!(
-        "SELECT *, (
-            SELECT group_concat(group_id, ' ') FROM client_groups WHERE client_id = clients.id
-        ) AS group_ids
-        FROM clients WHERE id = ?1"
-    );
+    let query = sql!("SELECT * FROM known_clients WHERE id = ?1");
     let found = store
         .client()
         .query_map_optional(query, params!(id.to_owned()))
-        .await;
+        .await
+        .map_err(Error::Store)?;
 
-    found.map_err(Error::Store)
+    // One that nobody registered may be some milliseconds old, from another instance.
+    if found.is_none() && document::is_address(id) {
+        return find_fresh(store, id).await;
+    }
+
+    Ok(found)
 }
 
 /// Returns the client with the given id as the leader holds it, for a caller that is
 /// about to write, or that just wrote.
-async fn find_fresh(store: &store::Store, id: &str) -> Result<Option<Client>> {
-    let query = sql!(
-        "SELECT *, (
-            SELECT group_concat(group_id, ' ') FROM client_groups WHERE client_id = clients.id
-        ) AS group_ids
-        FROM clients WHERE id = ?1"
-    );
+pub(crate) async fn find_fresh(store: &store::Store, id: &str) -> Result<Option<Client>> {
+    let query = sql!("SELECT * FROM known_clients WHERE id = ?1");
     let policy = hiqlite::ReadPolicy::ReadIndex;
     let read = store
         .client()
@@ -1371,7 +1430,8 @@ async fn find_fresh(store: &store::Store, id: &str) -> Result<Option<Client>> {
 }
 
 /// Returns a page of the clients, in the order of their ids. The page goes on after the id
-/// in [`store::Page::after`].
+/// in [`store::Page::after`]. `is_registered` picks the ones that an administrator registered,
+/// or the others.
 ///
 /// # Errors
 ///
@@ -1384,22 +1444,25 @@ async fn find_fresh(store: &store::Store, id: &str) -> Result<Option<Client>> {
 /// use identity::client;
 /// use identity::store;
 ///
-/// let first = client::list(store, &store::Page::first(50)).await?;
+/// let first = client::list(store, &store::Page::first(50), None).await?;
 /// let after = first.last().map(|client| client.id.clone());
-/// let second = client::list(store, &store::Page { after, limit: 50 }).await?;
+/// let second = client::list(store, &store::Page { after, limit: 50 }, None).await?;
 /// # let _ = second;
 /// # Ok(())
 /// # }
 /// ```
-pub async fn list(store: &store::Store, page: &store::Page) -> Result<Vec<Client>> {
+pub async fn list(
+    store: &store::Store,
+    page: &store::Page,
+    is_registered: Option<bool>,
+) -> Result<Vec<Client>> {
     let query = sql!(
-        "SELECT *, (
-            SELECT group_concat(group_id, ' ') FROM client_groups WHERE client_id = clients.id
-        ) AS group_ids
-        FROM clients WHERE id > ?1 ORDER BY id LIMIT ?2"
+        "SELECT * FROM known_clients
+        WHERE id > ?1 AND (?3 IS NULL OR (document_expires_at IS NULL) = ?3)
+        ORDER BY id LIMIT ?2"
     );
     let after = page.after.clone().unwrap_or_default();
-    let parameters = params!(after, i64::from(page.limit));
+    let parameters = params!(after, i64::from(page.limit), is_registered.map(i64::from));
     let found = store.client().query_map(query, parameters).await;
 
     found.map_err(Error::Store)
@@ -1429,10 +1492,7 @@ pub async fn list_of_group(
     page: &store::Page,
 ) -> Result<Vec<Client>> {
     let query = sql!(
-        "SELECT *, (
-            SELECT group_concat(group_id, ' ') FROM client_groups WHERE client_id = clients.id
-        ) AS group_ids
-        FROM clients
+        "SELECT * FROM known_clients
         WHERE id > ?1 AND restricted = 1
             AND id IN (SELECT client_id FROM client_groups WHERE group_id = ?3)
         ORDER BY id LIMIT ?2"
@@ -1519,6 +1579,10 @@ pub async fn update(
         return Ok(None);
     };
 
+    if !client.is_registered() {
+        changes.check_unregistered()?;
+    }
+
     let name = changes.name.as_deref().map(normalize_name).transpose()?;
     let lists = changes.clone();
 
@@ -1538,7 +1602,10 @@ pub async fn update(
     });
 
     check(client.kind, &settings)?;
-    check_scopes(store, &settings.scopes).await?;
+
+    if changes.scopes.is_some() {
+        check_scopes(store, &settings.scopes).await?;
+    }
 
     // A group that was deleted since is no fault of a change that does not name it.
     if changes.groups.is_change() {
@@ -1547,7 +1614,8 @@ pub async fn update(
 
     let update = sql!(
         "UPDATE clients
-        SET name = ?2, redirect_uris = ?3, post_logout_redirect_uris = ?4, scopes = ?5,
+        SET name = ?2, redirect_uris = ?3, post_logout_redirect_uris = ?4,
+            scopes = coalesce(?5, scopes),
             grant_types = ?6, signing_algorithm = ?7, trusted = ?8, restricted = ?9,
             requires_second_factor = ?10, updated_at = ?11
         WHERE id = ?1"
@@ -1560,7 +1628,8 @@ pub async fn update(
         client.name.clone(),
         settings.redirect_uris.join("\n"),
         settings.post_logout_redirect_uris.join("\n"),
-        settings.scopes.join(" "),
+        // The scopes of a client that nobody registered are more than its row has.
+        changes.scopes.as_ref().map(|_| settings.scopes.join(" ")),
         grant_text(&settings.grants),
         settings.signing_algorithm.as_str(),
         i64::from(settings.trusted),

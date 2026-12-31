@@ -9,7 +9,7 @@ groups, passwords, sessions, the login page, one-time links, the first administr
 authorization code flow with PKCE, refresh tokens, client credentials, consent, UserInfo, revocation,
 introspection, logout, the cleanup of expired rows, scheduled key rotation, a second factor at login (TOTP and
 recovery codes), passkeys, limits on failed logins and on requests per address, a brand (a primary color and a logo), clients that are limited to
-some groups, tokens for your own APIs, attributes of users, and logins on devices without a browser. The management API covers users, groups,
+some groups, tokens for your own APIs, attributes of users, logins on devices without a browser, and clients that nobody registered. The management API covers users, groups,
 clients, APIs, attributes, keys, the brand, the audit log and a user's own account, and has a Rust client. The opt-in console is a client of that API. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
 the GitHub milestones have the order of the work.
 
@@ -109,6 +109,10 @@ the root `Cargo.toml`.
 
 - A login on a device without a browser is in `device.rs`, its page in `device/page.rs` and its grant in
   `exchange/device.rs`. Waiting never writes to the store. The session it opens has a `client_id`, and no browser ever holds it.
+
+- A client that nobody registered is in `document.rs`: its id is the address of its document, and it is a row of `clients` that the
+  authorization endpoint writes. The view `known_clients` alone says which scopes it has, so read clients from the view.
+  `document::is_accepted` says whether the settings still take it.
 
 - What the deployment keeps about users besides the columns of `users` is in `attribute.rs`. `attribute::released` alone says
   which values a scope gives an app. The scope of an attribute, of an API and a built-in one never share a name.

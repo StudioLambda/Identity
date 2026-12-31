@@ -24,6 +24,7 @@ mod console;
 mod contract;
 mod delegate;
 mod device;
+mod document;
 mod event;
 mod exchange;
 mod factor;
@@ -86,6 +87,7 @@ fn main() -> std::process::ExitCode {
         contract::cases(),
         delegate::cases(),
         device::cases(),
+        document::cases(),
         event::cases(),
         exchange::cases(),
         factor::cases(),

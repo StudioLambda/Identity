@@ -73,6 +73,9 @@ pub struct Api {
     /// The `client_id` that the API calls other APIs with, or `None` when it calls none.
     pub client_id: Option<String>,
 
+    /// Whether applications that nobody registered may ask people for its scopes.
+    pub allows_unregistered: bool,
+
     /// When it was registered.
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -108,6 +111,10 @@ pub struct Create {
     /// The client that it calls other APIs with.
     #[serde(skip_serializing_if = "Option::is_none")]
     client_id: Option<String>,
+
+    /// Whether applications that nobody registered may ask people for its scopes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allows_unregistered: Option<bool>,
 }
 
 /// Provides building an API.
@@ -119,6 +126,7 @@ impl Create {
             name: name.into(),
             scopes: Vec::new(),
             client_id: None,
+            allows_unregistered: None,
         }
     }
 
@@ -134,6 +142,15 @@ impl Create {
     #[must_use]
     pub fn client_id(mut self, id: impl Into<String>) -> Self {
         self.client_id = Some(id.into());
+
+        self
+    }
+
+    /// Says whether applications that nobody registered may ask people for its scopes. The default
+    /// is no.
+    #[must_use]
+    pub fn allows_unregistered(mut self, allowed: bool) -> Self {
+        self.allows_unregistered = Some(allowed);
 
         self
     }
@@ -153,6 +170,10 @@ pub struct Update {
     /// The client from now on, or `null` for none.
     #[serde(skip_serializing_if = "Option::is_none")]
     client_id: Option<Value>,
+
+    /// Whether applications that nobody registered may ask people for its scopes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allows_unregistered: Option<bool>,
 }
 
 /// Provides building a change.
@@ -190,6 +211,15 @@ impl Update {
     #[must_use]
     pub fn without_client(mut self) -> Self {
         self.client_id = Some(Value::Null);
+
+        self
+    }
+
+    /// Says whether applications that nobody registered may ask people for its scopes. With
+    /// `false`, the logins they have for it end.
+    #[must_use]
+    pub fn allows_unregistered(mut self, allowed: bool) -> Self {
+        self.allows_unregistered = Some(allowed);
 
         self
     }
