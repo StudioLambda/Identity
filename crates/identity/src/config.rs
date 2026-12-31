@@ -856,7 +856,7 @@ pub struct Settings {
     /// console signs in with, at its start.
     pub console: bool,
 
-    /// Whether the contract of the management API is served, at `/api/v1/openapi.yaml`.
+    /// Whether the contract of the management API is served, at `/api/v1/openapi.json`.
     pub openapi: bool,
 
     /// Whether an administrator needs a login with a second factor to manage Identity.

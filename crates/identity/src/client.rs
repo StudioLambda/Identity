@@ -150,8 +150,16 @@ impl fmt::Display for UriProblem {
 /// assert_eq!(client::Kind::Public.as_str(), "public");
 /// assert_eq!(client::Kind::parse("confidential"), Some(client::Kind::Confidential));
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
 #[serde(rename_all = "snake_case")]
+#[schema(
+    as = ClientKind,
+    rename_all = "snake_case",
+    description = "`confidential` keeps a secret on a server. `public` runs where users can read it, such \
+        as a browser or a phone."
+)]
 pub enum Kind {
     /// A client with a backend, which holds a secret and proves itself with it.
     Confidential,
@@ -202,8 +210,11 @@ impl Kind {
 /// assert_eq!(client::Grant::AuthorizationCode.as_str(), "authorization_code");
 /// assert_eq!(client::Grant::parse("password"), None);
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = GrantType, rename_all = "snake_case", description = "How a client gets tokens.")]
 pub enum Grant {
     /// A person signs in and the client exchanges the code it gets back.
     AuthorizationCode,

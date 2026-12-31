@@ -20,7 +20,7 @@ use crate::totp;
 use crate::user;
 
 /// The media type of a problem.
-const MEDIA_TYPE: &str = "application/problem+json";
+pub(super) const MEDIA_TYPE: &str = "application/problem+json";
 
 /// The kinds of problems. The contract lists them, and none changes its meaning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +67,28 @@ pub(crate) enum Kind {
 
 /// Provides what each kind is on the wire.
 impl Kind {
+    /// Every kind, in the order of the contract.
+    const ALL: [Self; 13] = [
+        Self::Malformed,
+        Self::Unauthenticated,
+        Self::Forbidden,
+        Self::SecondFactorRequired,
+        Self::NotFound,
+        Self::MethodNotAllowed,
+        Self::Conflict,
+        Self::TooLarge,
+        Self::Invalid,
+        Self::Throttled,
+        Self::Timeout,
+        Self::Internal,
+        Self::Unavailable,
+    ];
+
+    /// Returns the `type`.
+    fn urn(self) -> String {
+        format!("urn:identity:problem:{}", self.name())
+    }
+
     /// Returns the last part of the `type`.
     fn name(self) -> &'static str {
         match self {
@@ -106,7 +128,7 @@ impl Kind {
     }
 
     /// Returns the HTTP status.
-    fn status(self) -> http::StatusCode {
+    pub(super) fn status(self) -> http::StatusCode {
         match self {
             Self::Malformed => http::StatusCode::BAD_REQUEST,
             Self::Unauthenticated => http::StatusCode::UNAUTHORIZED,
@@ -139,12 +161,13 @@ impl Kind {
 }
 
 /// A field of the body that is at fault.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[schema(example = json!({"field": "email", "detail": "is not an email address"}))]
 pub(crate) struct FieldError {
-    /// The name of the field, or `name/index` for an entry of a list.
+    /// The name of the field. An entry of a list is `name/index`, counted from 0.
     field: String,
 
-    /// What is wrong with it.
+    /// What is wrong with it, for people.
     detail: String,
 }
 
@@ -167,23 +190,51 @@ pub(crate) struct Problem {
     retry_after: Option<i64>,
 }
 
-/// The body of a problem.
-#[derive(serde::Serialize)]
-struct Document<'a> {
-    /// The kind, as a URN.
+/// Describes the `type` of a problem, for the contract.
+fn type_schema() -> utoipa::openapi::Object {
+    let names = Kind::ALL.map(Kind::urn);
+
+    utoipa::openapi::ObjectBuilder::new()
+        .schema_type(utoipa::openapi::Type::String)
+        .format(Some(utoipa::openapi::SchemaFormat::Custom(
+            "uri".to_owned(),
+        )))
+        .description(Some("The kind of the problem, for programs."))
+        .enum_values(Some(names))
+        .build()
+}
+
+/// What went wrong (RFC 9457).
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(
+    as = Problem,
+    example = json!({
+        "type": "urn:identity:problem:invalid",
+        "title": "A field is not valid",
+        "status": 422,
+        "detail": "one field is not valid",
+        "errors": [{"field": "redirect_uris/0", "detail": "must use https"}]
+    }),
+)]
+pub(super) struct Document<'a> {
+    /// The kind of the problem, for programs.
+    #[schema(schema_with = type_schema)]
     r#type: String,
 
-    /// The kind, in words.
+    /// The kind of the problem, for people. It is the same for every problem of a type.
     title: &'static str,
 
-    /// The HTTP status, once more.
+    /// The HTTP status.
+    #[schema(value_type = i32)]
     status: u16,
 
     /// What went wrong this time.
+    #[schema(value_type = String, required = false)]
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<&'a str>,
 
-    /// The fields at fault.
+    /// The fields at fault, when there are any.
+    #[schema(value_type = Vec<FieldError>, required = false)]
     #[serde(skip_serializing_if = "<[FieldError]>::is_empty")]
     errors: &'a [FieldError],
 }
@@ -294,7 +345,7 @@ impl IntoResponse for Problem {
     fn into_response(self) -> response::Response {
         let status = self.kind.status();
         let document = Document {
-            r#type: format!("urn:identity:problem:{}", self.kind.name()),
+            r#type: self.kind.urn(),
             title: self.kind.title(),
             status: status.as_u16(),
             detail: self.detail.as_deref(),

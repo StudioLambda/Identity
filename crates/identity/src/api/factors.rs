@@ -11,7 +11,8 @@
 
 use axum::extract;
 use axum::http;
-use axum::routing;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 use super::Administrator;
 use super::Body;
@@ -20,6 +21,9 @@ use super::Person;
 use super::Problem;
 use super::Time;
 use super::account;
+use super::contract::Conflict;
+use super::contract::Id;
+use super::contract::NotFound;
 use super::users;
 use crate::event;
 use crate::passkey;
@@ -29,6 +33,21 @@ use crate::session;
 use crate::store;
 use crate::totp;
 
+/// The kinds of factors, for the contract.
+#[derive(utoipa::ToSchema)]
+#[schema(rename_all = "snake_case")]
+#[expect(
+    dead_code,
+    reason = "a view holds the name of its kind, and only the contract lists them"
+)]
+enum FactorKind {
+    /// An authenticator app.
+    Totp,
+
+    /// A passkey.
+    Passkey,
+}
+
 /// The name of an authenticator app in the API and in the events.
 const TOTP: &str = "totp";
 
@@ -36,28 +55,16 @@ const TOTP: &str = "totp";
 const PASSKEY: &str = "passkey";
 
 /// Returns the routes of the second factors.
-pub(super) fn routes() -> axum::Router<server::State> {
-    axum::Router::new()
-        .route("/users/{id}/factors", routing::get(factors))
-        .route(
-            "/users/{id}/factors/{factor_id}",
-            routing::delete(remove_factor),
-        )
-        .route("/account/totp", routing::post(start_totp))
-        .route("/account/totp/confirm", routing::post(confirm_totp))
-        .route("/account/totp/remove", routing::post(remove_totp))
-        .route(
-            "/account/passkeys",
-            routing::get(passkeys).post(add_passkey),
-        )
-        .route(
-            "/account/passkeys/registrations",
-            routing::post(start_passkey),
-        )
-        .route(
-            "/account/passkeys/{id}",
-            routing::patch(rename_passkey).delete(remove_passkey),
-        )
+pub(super) fn routes() -> OpenApiRouter<server::State> {
+    OpenApiRouter::new()
+        .routes(routes!(factors))
+        .routes(routes!(remove_factor))
+        .routes(routes!(start_totp))
+        .routes(routes!(confirm_totp))
+        .routes(routes!(remove_totp))
+        .routes(routes!(passkeys, add_passkey))
+        .routes(routes!(start_passkey))
+        .routes(routes!(rename_passkey, remove_passkey))
 }
 
 /// Refuses to change the factors of an administrator whose login skipped the ones they have.
@@ -92,25 +99,48 @@ async fn strengthen(state: &server::State, person: &Person, methods: &[&str]) {
     }
 }
 
-/// The body of a change that needs the current password.
-#[derive(serde::Deserialize)]
+/// Proof that the person is still there, for a change that a stolen token must not make.
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(example = json!({"current_password": "correct horse battery"}))]
 struct Reauthentication {
-    /// The password of the account. Only an account without one may leave it out.
+    /// Required when the account has a password. A wrong one counts as a failed login.
+    #[schema(required = false, value_type = String, format = "password")]
     current_password: Option<String>,
 }
 
 /// The key of a new authenticator app.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(
+    example = json!({
+        "secret": "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+        "otpauth_uri": "otpauth://totp/id.example.com:ada%40example.com?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=id.example.com"
+    }),
+)]
 struct TotpSetup {
-    /// The key in base 32.
+    /// The secret in Base32, to type into the app.
     secret: String,
 
-    /// The `otpauth` address for a QR code.
+    /// The same as an `otpauth://` address, to show as a QR code.
+    #[schema(format = "uri")]
     otpauth_uri: String,
 }
 
-/// Answers `POST /account/totp`.
+/// Start adding an authenticator app
+///
+/// Answers with the secret for the app, which is in this response and nowhere else. The
+/// app is not asked for at login until `POST /account/totp/confirm` proves that it works.
+/// Starting again replaces a secret that was not confirmed.
+#[utoipa::path(
+    post,
+    path = "/account/totp",
+    operation_id = "startTotp",
+    request_body = Reauthentication,
+    responses(
+        (status = 201, description = "The secret for the app.", body = TotpSetup),
+        (status = 409, response = Conflict),
+    ),
+)]
 async fn start_totp(
     person: Person,
     extract::State(state): extract::State<server::State>,
@@ -138,21 +168,37 @@ async fn start_totp(
 }
 
 /// The body that proves that the app works.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(example = json!({"code": "123456"}))]
 struct TotpConfirm {
     /// The code the app shows now.
+    #[schema(pattern = r"^[0-9]{6}$")]
     code: String,
 }
 
 /// The codes that replace a lost app.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(example = json!({"recovery_codes": ["k7qm-x2fp-9wtd-0a4e", "h3vn-c8rj-5bzs-m61y"]}))]
 struct RecoveryCodes {
-    /// Every code, in clear. They are not shown again.
+    /// Ten codes. They are not shown again.
     recovery_codes: Vec<String>,
 }
 
-/// Answers `POST /account/totp/confirm`.
+/// Confirm an authenticator app
+///
+/// From now on a login asks for a code. The recovery codes are in this response and
+/// nowhere else. Each one replaces a code of the app once.
+#[utoipa::path(
+    post,
+    path = "/account/totp/confirm",
+    operation_id = "confirmTotp",
+    request_body = TotpConfirm,
+    responses(
+        (status = 200, description = "The recovery codes.", body = RecoveryCodes),
+        (status = 409, response = Conflict),
+    ),
+)]
 async fn confirm_totp(
     person: Person,
     extract::State(state): extract::State<server::State>,
@@ -185,10 +231,24 @@ async fn confirm_totp(
     }
 }
 
-/// Answers `POST /account/totp/remove`.
+/// Remove your authenticator app
 ///
-/// A password that was only long enough next to a second factor must be replaced first:
-/// after this it protects the account alone.
+/// The recovery codes go with it. A password of fewer than 15 characters has to be
+/// replaced first, because it would protect the account alone. It is a `POST` because it needs
+/// the current password,
+/// and a `DELETE` has no body that every client and proxy passes on.
+#[utoipa::path(
+    post,
+    path = "/account/totp/remove",
+    operation_id = "removeTotp",
+    request_body = Reauthentication,
+    responses(
+        (status = 204, description = "A login does not ask for a code any more."),
+        (status = 404, response = NotFound),
+    ),
+)]
+// A password that was only long enough next to a second factor must be replaced first: after
+// this it protects the account alone.
 async fn remove_totp(
     person: Person,
     extract::State(state): extract::State<server::State>,
@@ -222,18 +282,30 @@ async fn remove_totp(
 }
 
 /// A passkey, for its user.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(
+    as = Passkey,
+    example = json!({
+        "id": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c45",
+        "name": "Laptop",
+        "created_at": "2026-12-30T10:00:00Z",
+        "last_used_at": null
+    }),
+)]
 struct PasskeyView {
     /// The id of the passkey.
+    #[schema(value_type = Id)]
     id: String,
 
-    /// What the user calls it.
+    /// A name to tell your passkeys apart.
+    #[schema(min_length = 1, max_length = 64)]
     name: String,
 
     /// When it was added.
     created_at: Time,
 
-    /// When it last signed the user in.
+    /// When it last signed you in.
+    #[schema(required, value_type = Option<String>, format = "date-time")]
     last_used_at: Option<Time>,
 }
 
@@ -249,7 +321,17 @@ impl From<passkey::Passkey> for PasskeyView {
     }
 }
 
-/// Answers `GET /account/passkeys`.
+/// List your passkeys
+///
+/// In the order they were added. The list is short and has one page.
+#[utoipa::path(
+    get,
+    path = "/account/passkeys",
+    operation_id = "listPasskeys",
+    responses(
+        (status = 200, description = "Every passkey of the account.", body = List<PasskeyView>),
+    ),
+)]
 async fn passkeys(
     person: Person,
     extract::State(state): extract::State<server::State>,
@@ -261,19 +343,46 @@ async fn passkeys(
 }
 
 /// What the browser needs to make a passkey.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(
+    as = PasskeyRegistration,
+    example = json!({
+        "id": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c44",
+        "options": {
+            "challenge": "c29tZSBjaGFsbGVuZ2U",
+            "rp": {"id": "id.example.com", "name": "Identity"}
+        },
+        "expires_at": "2026-12-30T10:05:00Z"
+    }),
+)]
 struct Registration {
     /// The id to send back with the credential.
+    #[schema(value_type = Id)]
     id: String,
 
-    /// The options for `navigator.credentials.create`.
+    /// A `PublicKeyCredentialCreationOptionsJSON` (WebAuthn Level 3). Pass it through
+    /// `PublicKeyCredential.parseCreationOptionsFromJSON` to `navigator.credentials.create`.
+    #[schema(value_type = serde_json::Map<String, serde_json::Value>)]
     options: serde_json::Value,
 
     /// When the registration can no longer be finished.
     expires_at: Time,
 }
 
-/// Answers `POST /account/passkeys/registrations`.
+/// Start adding a passkey
+///
+/// The registration can be finished once, within a few minutes. A deployment whose issuer
+/// is an IP address answers with a conflict: a passkey belongs to a host name.
+#[utoipa::path(
+    post,
+    path = "/account/passkeys/registrations",
+    operation_id = "startPasskey",
+    request_body = Reauthentication,
+    responses(
+        (status = 201, description = "What to pass to the browser.", body = Registration),
+        (status = 409, response = Conflict),
+    ),
+)]
 async fn start_passkey(
     person: Person,
     extract::State(state): extract::State<server::State>,
@@ -295,20 +404,42 @@ async fn start_passkey(
 }
 
 /// The body that finishes a registration.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(
+    example = json!({
+        "registration_id": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c44",
+        "name": "Laptop",
+        "credential": {"id": "bXkgY3JlZGVudGlhbA", "type": "public-key"}
+    }),
+)]
 struct PasskeyCreate {
     /// The id of the registration.
+    #[schema(value_type = Id)]
     registration_id: String,
 
-    /// What the user calls the passkey.
+    /// A name to tell your passkeys apart.
+    #[schema(min_length = 1, max_length = 64)]
     name: String,
 
-    /// What the browser made, as `toJSON()` writes it.
+    /// The `toJSON()` of the credential that the browser made (`RegistrationResponseJSON`).
+    #[schema(value_type = serde_json::Map<String, serde_json::Value>)]
     credential: serde_json::Value,
 }
 
-/// Answers `POST /account/passkeys`.
+/// Finish adding a passkey
+///
+/// Takes what the browser made of the options of `POST /account/passkeys/registrations`.
+#[utoipa::path(
+    post,
+    path = "/account/passkeys",
+    operation_id = "createPasskey",
+    request_body = PasskeyCreate,
+    responses(
+        (status = 201, description = "The passkey that was added.", body = PasskeyView),
+        (status = 409, response = Conflict),
+    ),
+)]
 async fn add_passkey(
     person: Person,
     extract::State(state): extract::State<server::State>,
@@ -347,15 +478,25 @@ async fn add_passkey(
 }
 
 /// What a user may change about a passkey.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(example = json!({"name": "Old laptop"}))]
 struct PasskeyUpdate {
-    /// The new name.
+    /// A name to tell your passkeys apart.
+    #[schema(value_type = String, min_length = 1, max_length = 64)]
     #[serde(default, deserialize_with = "super::present")]
     name: Option<String>,
 }
 
-/// Answers `PATCH /account/passkeys/{id}`. A body without a name changes nothing.
+/// Rename a passkey
+#[utoipa::path(
+    patch,
+    path = "/account/passkeys/{passkey_id}",
+    operation_id = "updatePasskey",
+    request_body = PasskeyUpdate,
+    responses((status = 200, description = "The passkey as it is now.", body = PasskeyView)),
+)]
+// A body without a name changes nothing.
 async fn rename_passkey(
     person: Person,
     extract::State(state): extract::State<server::State>,
@@ -378,7 +519,18 @@ async fn rename_passkey(
     Ok(axum::Json(passkey.into()))
 }
 
-/// Answers `DELETE /account/passkeys/{id}`.
+/// Remove a passkey
+///
+/// The last passkey of an account that has no password cannot be removed.
+#[utoipa::path(
+    delete,
+    path = "/account/passkeys/{passkey_id}",
+    operation_id = "deletePasskey",
+    responses(
+        (status = 204, description = "The passkey does not sign in any more."),
+        (status = 409, response = Conflict),
+    ),
+)]
 async fn remove_passkey(
     person: Person,
     extract::State(state): extract::State<server::State>,
@@ -401,13 +553,25 @@ async fn remove_passkey(
     }
 }
 
-/// A second factor of any kind, for an administrator.
-#[derive(serde::Serialize)]
+/// Something a user proves who they are with, besides the password.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(
+    as = Factor,
+    example = json!({
+        "id": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c3f",
+        "kind": "totp",
+        "name": "",
+        "created_at": "2026-12-30T10:00:00Z",
+        "last_used_at": null
+    }),
+)]
 struct FactorView {
     /// The id of the factor.
+    #[schema(value_type = Id)]
     id: String,
 
-    /// What it is: `totp` or `passkey`.
+    /// `totp` is an authenticator app.
+    #[schema(value_type = FactorKind)]
     kind: &'static str,
 
     /// The name of a passkey, or an empty text.
@@ -417,6 +581,7 @@ struct FactorView {
     created_at: Time,
 
     /// When it last signed the user in.
+    #[schema(required, value_type = Option<String>, format = "date-time")]
     last_used_at: Option<Time>,
 }
 
@@ -446,7 +611,18 @@ impl From<totp::Factor> for FactorView {
     }
 }
 
-/// Answers `GET /users/{id}/factors`.
+/// List the factors of a user
+///
+/// The authenticator app and the passkeys, in the order they were added. A factor that
+/// was never confirmed is not listed. The list is short and has one page.
+#[utoipa::path(
+    get,
+    path = "/users/{user_id}/factors",
+    operation_id = "listUserFactors",
+    responses(
+        (status = 200, description = "Every factor of the user.", body = List<FactorView>),
+    ),
+)]
 async fn factors(
     _: Administrator,
     extract::State(state): extract::State<server::State>,
@@ -470,29 +646,36 @@ async fn factors(
 #[derive(serde::Deserialize)]
 struct FactorPath {
     /// The id of the user.
-    id: String,
+    user_id: String,
 
     /// The id of the factor.
     factor_id: String,
 }
 
-/// Answers `DELETE /users/{id}/factors/{factor_id}`.
+/// Remove a factor of a user
 ///
-/// Unlike the user, an administrator may remove the last way in: the user lost it, and gets
-/// back with a one-time link.
+/// For a user who lost it. Removing the authenticator app removes the recovery codes too.
+#[utoipa::path(
+    delete,
+    path = "/users/{user_id}/factors/{factor_id}",
+    operation_id = "removeUserFactor",
+    responses((status = 204, description = "The factor is gone.")),
+)]
+// Unlike the user, an administrator may remove the last way in: the user lost it, and gets
+// back with a one-time link.
 async fn remove_factor(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(path): extract::Path<FactorPath>,
 ) -> Result<http::StatusCode, Problem> {
     let store = state.store();
-    let app = totp::find(store, &path.id).await?;
+    let app = totp::find(store, &path.user_id).await?;
     let app = app.filter(|factor| factor.confirmed_at.is_some() && factor.id == path.factor_id);
 
     let (kind, is_removed) = if app.is_some() {
-        (TOTP, totp::remove(store, &path.id).await?)
+        (TOTP, totp::remove(store, &path.user_id).await?)
     } else {
-        let is_removed = passkey::revoke(store, &path.id, &path.factor_id).await?;
+        let is_removed = passkey::revoke(store, &path.user_id, &path.factor_id).await?;
 
         (PASSKEY, is_removed)
     };
@@ -501,7 +684,9 @@ async fn remove_factor(
         return Err(Problem::not_found());
     }
 
-    let entry = admin.event(event::Kind::FactorRemoved).subject(path.id);
+    let entry = admin
+        .event(event::Kind::FactorRemoved)
+        .subject(path.user_id);
 
     event::record(store, entry.detail("factor", kind)).await;
 

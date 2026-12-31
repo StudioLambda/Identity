@@ -22,7 +22,7 @@ use crate::common;
 use crate::common::contract;
 
 crate::harness![
-    contract_is_served_as_written_without_a_token,
+    contract_is_served_without_a_token,
     contract_is_not_there_when_the_settings_leave_it_off,
     request_without_a_token_is_refused,
     session_cookie_alone_is_refused,
@@ -80,17 +80,17 @@ fn signed(app: &common::App, change: impl FnOnce(&mut token::AccessClaims)) -> S
     token::sign_access(&app.keys.snapshot(), key::Algorithm::Es256, &claims).unwrap()
 }
 
-async fn contract_is_served_as_written_without_a_token(app: common::App) {
-    let response = common::get(&app.router(), "/api/v1/openapi.yaml").await;
+async fn contract_is_served_without_a_token(app: common::App) {
+    let response = common::get(&app.router(), "/api/v1/openapi.json").await;
 
     assert_eq!(response.status(), http::StatusCode::OK);
-    assert_eq!(response.headers()["content-type"], "application/yaml");
-    assert_eq!(common::text(response).await, contract::CONTRACT);
+    assert_eq!(response.headers()["content-type"], "application/json");
+    assert_eq!(common::json(response).await, contract::contract());
 }
 
 async fn contract_is_not_there_when_the_settings_leave_it_off(app: common::App) {
     let router = app.router_with(|builder| builder.openapi(false));
-    let response = common::get(&router, "/api/v1/openapi.yaml").await;
+    let response = common::get(&router, "/api/v1/openapi.json").await;
 
     assert_eq!(response.status(), http::StatusCode::NOT_FOUND);
 }

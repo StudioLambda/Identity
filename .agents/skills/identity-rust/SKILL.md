@@ -242,6 +242,10 @@ from instead.
   the server listens on."). The following paragraphs cover behavior, inputs,
   ownership and edge cases. Functions that return `Result` have an `# Errors`
   section naming each failure; functions that can panic have `# Panics`.
+- In `api/`, a handler with `#[utoipa::path]` and a type with `utoipa::ToSchema` are the contract
+  of the management API, so their documentation is for the people who call it. That of a handler
+  starts with a short imperative without a full stop ("List the users"), then says what the caller
+  has to know. What only concerns the code is a `//` comment.
 - Every `pub` item carries an `# Examples` section with a doctest that runs. In
   `identity-client` the builders and the crate itself do, and a call that needs a server is
   `no_run`: its other items are fields and one-line calls.

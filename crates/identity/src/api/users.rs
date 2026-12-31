@@ -2,7 +2,8 @@
 
 use axum::extract;
 use axum::http;
-use axum::routing;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 use super::Administrator;
 use super::Body;
@@ -11,6 +12,8 @@ use super::Paging;
 use super::Problem;
 use super::Time;
 use super::account;
+use super::contract::Conflict;
+use super::contract::Id;
 use super::groups;
 use crate::event;
 use crate::link;
@@ -20,38 +23,45 @@ use crate::store;
 use crate::user;
 
 /// Returns the routes of the users.
-pub(super) fn routes() -> axum::Router<server::State> {
-    axum::Router::new()
-        .route("/users", routing::get(list).post(create))
-        .route(
-            "/users/{id}",
-            routing::get(show).patch(update).delete(remove),
-        )
-        .route("/users/{id}/groups", routing::get(list_groups))
-        .route(
-            "/users/{id}/sessions",
-            routing::get(sessions).delete(end_sessions),
-        )
-        .route(
-            "/users/{id}/sessions/{session_id}",
-            routing::delete(end_session),
-        )
-        .route("/users/{id}/links", routing::post(issue_link))
+pub(super) fn routes() -> OpenApiRouter<server::State> {
+    OpenApiRouter::new()
+        .routes(routes!(list, create))
+        .routes(routes!(show, update, remove))
+        .routes(routes!(list_groups))
+        .routes(routes!(sessions, end_sessions))
+        .routes(routes!(end_session))
+        .routes(routes!(issue_link))
 }
 
 /// A user, without anything that could sign in.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(
+    as = User,
+    example = json!({
+        "id": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c3d",
+        "email": "ada@example.com",
+        "email_verified": true,
+        "name": "Ada Lovelace",
+        "has_password": true,
+        "disabled": false,
+        "disabled_at": null,
+        "created_at": "2026-12-30T10:00:00Z",
+        "updated_at": "2026-12-30T10:00:00Z"
+    }),
+)]
 pub(super) struct View {
     /// The id of the user.
+    #[schema(value_type = Id)]
     pub(super) id: String,
 
-    /// What the user signs in with.
+    /// What the user signs in with, in lower case.
+    #[schema(format = "email")]
     email: String,
 
     /// Whether the address is proven to be theirs.
     email_verified: bool,
 
-    /// The display name.
+    /// The display name, which may be empty.
     name: String,
 
     /// Whether the user has set a password.
@@ -60,7 +70,8 @@ pub(super) struct View {
     /// Whether the user is kept from signing in.
     disabled: bool,
 
-    /// Since when.
+    /// When the user was disabled.
+    #[schema(required, value_type = Option<String>, format = "date-time")]
     disabled_at: Option<Time>,
 
     /// When the user was created.
@@ -95,14 +106,26 @@ pub(super) async fn existing(state: &server::State, id: &str) -> Result<user::Us
 }
 
 /// Which users a list shows.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 struct Filter {
-    /// What the address or the name contains.
+    /// Only users whose email address or name contains this text. The case counts only for
+    /// letters outside ASCII.
+    #[param(max_length = 200)]
     #[serde(default)]
     search: String,
 }
 
-/// Answers `GET /users`.
+/// List the users
+///
+/// In the order they were created.
+#[utoipa::path(
+    get,
+    path = "/users",
+    operation_id = "listUsers",
+    params(super::PagingQuery, Filter),
+    responses((status = 200, description = "A page of users.", body = List<View>)),
+)]
 async fn list(
     _: Administrator,
     paging: Paging,
@@ -116,22 +139,38 @@ async fn list(
 }
 
 /// The body that creates a user.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = UserCreate, example = json!({"email": "ada@example.com", "name": "Ada Lovelace"}))]
 struct Create {
     /// What the user signs in with.
+    #[schema(format = "email", max_length = 254)]
     email: String,
 
     /// The display name.
+    #[schema(max_length = 200, default = "")]
     #[serde(default)]
     name: String,
 
     /// Whether the address is known to be theirs.
+    #[schema(default = false)]
     #[serde(default)]
     email_verified: bool,
 }
 
-/// Answers `POST /users`.
+/// Create a user
+///
+/// The user has no password yet. Issue an invite link to let them set one.
+#[utoipa::path(
+    post,
+    path = "/users",
+    operation_id = "createUser",
+    request_body = Create,
+    responses(
+        (status = 201, description = "The user that was created.", body = View),
+        (status = 409, response = Conflict),
+    ),
+)]
 async fn create(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,
@@ -151,7 +190,13 @@ async fn create(
     Ok((http::StatusCode::CREATED, axum::Json(created.into())))
 }
 
-/// Answers `GET /users/{id}`.
+/// Read a user
+#[utoipa::path(
+    get,
+    path = "/users/{user_id}",
+    operation_id = "getUser",
+    responses((status = 200, description = "The user.", body = View)),
+)]
 async fn show(
     _: Administrator,
     extract::State(state): extract::State<server::State>,
@@ -163,27 +208,45 @@ async fn show(
 }
 
 /// The body that changes a user. A field that is left out stays as it is.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = UserUpdate, example = json!({"name": "Ada King", "disabled": false}))]
 struct Update {
-    /// The new address.
+    /// Changing it does not change `email_verified`.
+    #[schema(value_type = String, format = "email", max_length = 254)]
     #[serde(default, deserialize_with = "super::present")]
     email: Option<String>,
 
     /// The new display name.
+    #[schema(value_type = String, max_length = 200)]
     #[serde(default, deserialize_with = "super::present")]
     name: Option<String>,
 
     /// Whether the address is known to be theirs.
+    #[schema(value_type = bool)]
     #[serde(default, deserialize_with = "super::present")]
     email_verified: Option<bool>,
 
     /// Whether the user is kept from signing in.
+    #[schema(value_type = bool)]
     #[serde(default, deserialize_with = "super::present")]
     disabled: Option<bool>,
 }
 
-/// Answers `PATCH /users/{id}`.
+/// Change a user
+///
+/// Setting `disabled` to `true` ends every session and refresh token of the user. The
+/// last administrator who can sign in cannot be disabled.
+#[utoipa::path(
+    patch,
+    path = "/users/{user_id}",
+    operation_id = "updateUser",
+    request_body = Update,
+    responses(
+        (status = 200, description = "The user as it is now.", body = View),
+        (status = 409, response = Conflict),
+    ),
+)]
 async fn update(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,
@@ -216,7 +279,19 @@ async fn update(
     Ok(axum::Json(user.into()))
 }
 
-/// Answers `DELETE /users/{id}`.
+/// Delete a user
+///
+/// Deletes everything the user has: sessions, links, factors, consents and memberships.
+/// It cannot be undone. The last administrator who can sign in cannot be deleted.
+#[utoipa::path(
+    delete,
+    path = "/users/{user_id}",
+    operation_id = "deleteUser",
+    responses(
+        (status = 204, description = "The user is gone."),
+        (status = 409, response = Conflict),
+    ),
+)]
 async fn remove(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,
@@ -233,7 +308,16 @@ async fn remove(
     Ok(http::StatusCode::NO_CONTENT)
 }
 
-/// Answers `GET /users/{id}/groups`.
+/// List the groups of a user
+///
+/// In the order the groups were created.
+#[utoipa::path(
+    get,
+    path = "/users/{user_id}/groups",
+    operation_id = "listUserGroups",
+    params(super::PagingQuery),
+    responses((status = 200, description = "A page of groups.", body = List<groups::View>)),
+)]
 async fn list_groups(
     _: Administrator,
     paging: Paging,
@@ -247,7 +331,18 @@ async fn list_groups(
     Ok(axum::Json(groups::page(&paging, found)))
 }
 
-/// Answers `GET /users/{id}/sessions`.
+/// List the sessions of a user
+///
+/// Only sessions that are still good, the newest first.
+#[utoipa::path(
+    get,
+    path = "/users/{user_id}/sessions",
+    operation_id = "listUserSessions",
+    params(super::PagingQuery),
+    responses(
+        (status = 200, description = "A page of sessions.", body = List<account::SessionView>),
+    ),
+)]
 async fn sessions(
     _: Administrator,
     paging: Paging,
@@ -261,7 +356,15 @@ async fn sessions(
     Ok(axum::Json(list))
 }
 
-/// Answers `DELETE /users/{id}/sessions`.
+/// End every session of a user
+///
+/// Their refresh tokens end too.
+#[utoipa::path(
+    delete,
+    path = "/users/{user_id}/sessions",
+    operation_id = "revokeUserSessions",
+    responses((status = 204, description = "The user has no session.")),
+)]
 async fn end_sessions(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,
@@ -281,25 +384,33 @@ async fn end_sessions(
 #[derive(serde::Deserialize)]
 struct SessionPath {
     /// The id of the user.
-    id: String,
+    user_id: String,
 
     /// The id of the session.
     session_id: String,
 }
 
-/// Answers `DELETE /users/{id}/sessions/{session_id}`.
+/// End a session of a user
+///
+/// Its refresh tokens end too.
+#[utoipa::path(
+    delete,
+    path = "/users/{user_id}/sessions/{session_id}",
+    operation_id = "revokeUserSession",
+    responses((status = 204, description = "The session has ended.")),
+)]
 async fn end_session(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(path): extract::Path<SessionPath>,
 ) -> Result<http::StatusCode, Problem> {
-    if !session::revoke_of(state.store(), &path.id, &path.session_id).await? {
+    if !session::revoke_of(state.store(), &path.user_id, &path.session_id).await? {
         return Err(Problem::not_found());
     }
 
     let entry = admin
         .event(event::Kind::SessionRevoked)
-        .subject(path.id)
+        .subject(path.user_id)
         .detail("session_id", path.session_id);
 
     event::record(state.store(), entry).await;
@@ -308,27 +419,51 @@ async fn end_session(
 }
 
 /// The body that issues a link.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(example = json!({"purpose": "invite"}))]
 struct LinkCreate {
-    /// What the link is for: `invite` or `recovery`.
+    /// `invite` for a new user, good for seven days. `recovery` for one who forgot the
+    /// password, good for an hour.
+    #[schema(value_type = link::Purpose)]
     purpose: String,
 }
 
 /// A link, in the one answer that has it.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(
+    as = Link,
+    example = json!({
+        "url": "https://id.example.com/link/q2Xv0c5l3m8Yb1Zt7Rk4Nw9Js6Pd2Hf5Gg8Vx1Cz3Bn",
+        "purpose": "invite",
+        "expires_at": "2027-01-06T10:00:00Z"
+    }),
+)]
 struct LinkView {
-    /// The address to give to the user.
+    /// The address to give to the user. Whoever has it can set the password.
+    #[schema(format = "uri")]
     url: String,
 
-    /// What the link is for.
+    /// `invite` for a new user, good for seven days. `recovery` for one who forgot the
+    /// password, good for an hour.
+    #[schema(value_type = link::Purpose)]
     purpose: &'static str,
 
     /// When it stops working.
     expires_at: Time,
 }
 
-/// Answers `POST /users/{id}/links`.
+/// Issue a link that sets a password
+///
+/// The link works once. Identity sends no email, so deliver it yourself. It is in this
+/// response and nowhere else. A new link closes the earlier ones of the user.
+#[utoipa::path(
+    post,
+    path = "/users/{user_id}/links",
+    operation_id = "createUserLink",
+    request_body = LinkCreate,
+    responses((status = 201, description = "The link.", body = LinkView)),
+)]
 async fn issue_link(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,

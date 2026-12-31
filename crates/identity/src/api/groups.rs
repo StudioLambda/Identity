@@ -2,7 +2,8 @@
 
 use axum::extract;
 use axum::http;
-use axum::routing;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 use super::Administrator;
 use super::Body;
@@ -10,6 +11,8 @@ use super::List;
 use super::Paging;
 use super::Problem;
 use super::Time;
+use super::contract::Conflict;
+use super::contract::Id;
 use super::users;
 use crate::event;
 use crate::server;
@@ -17,24 +20,27 @@ use crate::store;
 use crate::user;
 
 /// Returns the routes of the groups.
-pub(super) fn routes() -> axum::Router<server::State> {
-    axum::Router::new()
-        .route("/groups", routing::get(list).post(create))
-        .route(
-            "/groups/{id}",
-            routing::get(show).patch(update).delete(remove),
-        )
-        .route("/groups/{id}/members", routing::get(members))
-        .route(
-            "/groups/{id}/members/{user_id}",
-            routing::put(add_member).delete(remove_member),
-        )
+pub(super) fn routes() -> OpenApiRouter<server::State> {
+    OpenApiRouter::new()
+        .routes(routes!(list, create))
+        .routes(routes!(show, update, remove))
+        .routes(routes!(members))
+        .routes(routes!(add_member, remove_member))
 }
 
 /// A group.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(
+    as = Group,
+    example = json!({
+        "id": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c40",
+        "name": "editors",
+        "created_at": "2026-12-30T10:00:00Z"
+    }),
+)]
 pub(super) struct View {
     /// The id of the group.
+    #[schema(value_type = Id)]
     id: String,
 
     /// What the `groups` claim carries.
@@ -69,7 +75,16 @@ async fn existing(state: &server::State, id: &str) -> Result<user::Group, Proble
     found.ok_or_else(Problem::not_found)
 }
 
-/// Answers `GET /groups`.
+/// List the groups
+///
+/// In the order they were created.
+#[utoipa::path(
+    get,
+    path = "/groups",
+    operation_id = "listGroups",
+    params(super::PagingQuery),
+    responses((status = 200, description = "A page of groups.", body = List<View>)),
+)]
 async fn list(
     _: Administrator,
     paging: Paging,
@@ -81,14 +96,26 @@ async fn list(
 }
 
 /// The body that creates a group.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = GroupCreate, example = json!({"name": "editors"}))]
 struct Create {
     /// The name of the group.
+    #[schema(min_length = 1)]
     name: String,
 }
 
-/// Answers `POST /groups`.
+/// Create a group
+#[utoipa::path(
+    post,
+    path = "/groups",
+    operation_id = "createGroup",
+    request_body = Create,
+    responses(
+        (status = 201, description = "The group that was created.", body = View),
+        (status = 409, response = Conflict),
+    ),
+)]
 async fn create(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,
@@ -106,7 +133,13 @@ async fn create(
     Ok((http::StatusCode::CREATED, axum::Json(created.into())))
 }
 
-/// Answers `GET /groups/{id}`.
+/// Read a group
+#[utoipa::path(
+    get,
+    path = "/groups/{group_id}",
+    operation_id = "getGroup",
+    responses((status = 200, description = "The group.", body = View)),
+)]
 async fn show(
     _: Administrator,
     extract::State(state): extract::State<server::State>,
@@ -118,15 +151,29 @@ async fn show(
 }
 
 /// The body that changes a group.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = GroupUpdate, example = json!({"name": "writers"}))]
 struct Update {
     /// The new name.
+    #[schema(value_type = String, min_length = 1)]
     #[serde(default, deserialize_with = "super::present")]
     name: Option<String>,
 }
 
-/// Answers `PATCH /groups/{id}`.
+/// Rename a group
+///
+/// The next tokens of its members carry the new name. The group `admins` cannot be renamed.
+#[utoipa::path(
+    patch,
+    path = "/groups/{group_id}",
+    operation_id = "updateGroup",
+    request_body = Update,
+    responses(
+        (status = 200, description = "The group as it is now.", body = View),
+        (status = 409, response = Conflict),
+    ),
+)]
 async fn update(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,
@@ -151,7 +198,18 @@ async fn update(
     Ok(axum::Json(renamed.into()))
 }
 
-/// Answers `DELETE /groups/{id}`.
+/// Delete a group
+///
+/// Its members stay. The group `admins` cannot be deleted.
+#[utoipa::path(
+    delete,
+    path = "/groups/{group_id}",
+    operation_id = "deleteGroup",
+    responses(
+        (status = 204, description = "The group is gone."),
+        (status = 409, response = Conflict),
+    ),
+)]
 async fn remove(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,
@@ -171,7 +229,16 @@ async fn remove(
     Ok(http::StatusCode::NO_CONTENT)
 }
 
-/// Answers `GET /groups/{id}/members`.
+/// List the members of a group
+///
+/// In the order the users were created.
+#[utoipa::path(
+    get,
+    path = "/groups/{group_id}/members",
+    operation_id = "listGroupMembers",
+    params(super::PagingQuery),
+    responses((status = 200, description = "A page of users.", body = List<users::View>)),
+)]
 async fn members(
     _: Administrator,
     paging: Paging,
@@ -189,26 +256,34 @@ async fn members(
 #[derive(serde::Deserialize)]
 struct MemberPath {
     /// The id of the group.
-    id: String,
+    group_id: String,
 
     /// The id of the user.
     user_id: String,
 }
 
-/// Answers `PUT /groups/{id}/members/{user_id}`.
+/// Add a user to a group
+///
+/// Adding a member again changes nothing.
+#[utoipa::path(
+    put,
+    path = "/groups/{group_id}/members/{user_id}",
+    operation_id = "addGroupMember",
+    responses((status = 204, description = "The user is a member.")),
+)]
 async fn add_member(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(path): extract::Path<MemberPath>,
 ) -> Result<http::StatusCode, Problem> {
-    let group = existing(&state, &path.id).await?;
+    let group = existing(&state, &path.group_id).await?;
     let user = users::existing(&state, &path.user_id).await?;
 
     user::add_member(state.store(), &group.name, &user.id, store::now()).await?;
 
     let entry = admin
         .event(event::Kind::MemberAdded)
-        .subject(path.id)
+        .subject(path.group_id)
         .detail("user_id", user.id);
 
     event::record(state.store(), entry).await;
@@ -216,13 +291,24 @@ async fn add_member(
     Ok(http::StatusCode::NO_CONTENT)
 }
 
-/// Answers `DELETE /groups/{id}/members/{user_id}`.
+/// Remove a user from a group
+///
+/// The last member of `admins` who can sign in cannot be removed.
+#[utoipa::path(
+    delete,
+    path = "/groups/{group_id}/members/{user_id}",
+    operation_id = "removeGroupMember",
+    responses(
+        (status = 204, description = "The user is not a member any more."),
+        (status = 409, response = Conflict),
+    ),
+)]
 async fn remove_member(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(path): extract::Path<MemberPath>,
 ) -> Result<http::StatusCode, Problem> {
-    let group = existing(&state, &path.id).await?;
+    let group = existing(&state, &path.group_id).await?;
 
     if !user::remove_member(state.store(), &group.name, &path.user_id).await? {
         return Err(Problem::not_found());
@@ -230,7 +316,7 @@ async fn remove_member(
 
     let entry = admin
         .event(event::Kind::MemberRemoved)
-        .subject(path.id)
+        .subject(path.group_id)
         .detail("user_id", path.user_id);
 
     event::record(state.store(), entry).await;

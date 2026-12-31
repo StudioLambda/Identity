@@ -73,7 +73,6 @@ RUN npm run build --workspace console
 
 FROM toolchain AS build
 
-COPY api api
 COPY crates crates
 COPY --from=ui /ui/login/dist ui/login/dist
 
@@ -81,7 +80,6 @@ RUN /compile
 
 FROM toolchain AS build-console
 
-COPY api api
 COPY crates crates
 COPY --from=ui /ui/login/dist ui/login/dist
 COPY --from=ui-console /ui/console/dist/client ui/console/dist/client
