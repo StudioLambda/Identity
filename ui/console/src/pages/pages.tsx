@@ -3,6 +3,7 @@ import {
   AppWindow,
   CircleUser,
   KeyRound,
+  LogIn,
   Palette,
   ScrollText,
   Server,
@@ -22,6 +23,8 @@ import { EventsPage } from 'console:pages/EventsPage'
 import { GroupPage } from 'console:pages/GroupPage'
 import { GroupsPage } from 'console:pages/GroupsPage'
 import { KeysPage } from 'console:pages/KeysPage'
+import { ProviderPage } from 'console:pages/ProviderPage'
+import { ProvidersPage } from 'console:pages/ProvidersPage'
 import { SignUpPage } from 'console:pages/SignUpPage'
 import { UserPage } from 'console:pages/UserPage'
 import { UsersPage } from 'console:pages/UsersPage'
@@ -138,6 +141,14 @@ export const pages: readonly Page[] = [
     icon: <ScrollText size={18} />,
     isForAdmins: true,
     List: EventsPage,
+  },
+  {
+    name: 'providers',
+    title: 'Providers',
+    icon: <LogIn size={18} />,
+    isForAdmins: true,
+    List: ProvidersPage,
+    Details: ProviderPage,
   },
   {
     name: 'sign-up',

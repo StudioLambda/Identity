@@ -29,6 +29,7 @@ use identity_client::attributes;
 use identity_client::brand;
 use identity_client::clients;
 use identity_client::events;
+use identity_client::providers;
 use identity_client::sign_up;
 use identity_client::users;
 use serde_json::Value;
@@ -299,6 +300,8 @@ async fn call_people(identity: &Client) -> Vec<Value> {
         wire(users.send_link("1", users::Purpose::Recovery).await),
         wire(users.factors("1").await),
         wire(users.remove_factor("1", "2").await),
+        wire(users.connections("1").await),
+        wire(users.remove_connection("1", "2").await),
         wire(groups.list(&page).await),
         wire(groups.create("staff").await),
         wire(groups.get("1").await),
@@ -404,6 +407,34 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
     ]
 }
 
+/// Makes every call to the providers.
+async fn call_providers(identity: &Client) -> Vec<Value> {
+    let providers = identity.providers();
+    let new = providers::Create::new("Google", "id", "secret")
+        .kind(providers::Kind::Openid)
+        .issuer("https://accounts.google.com")
+        .scopes(["openid"])
+        .creates_users(true)
+        .domains(["example.com"])
+        .trusts_email(true);
+    let changes = providers::Update::new()
+        .name("Google")
+        .client_id("id")
+        .client_secret("secret")
+        .scopes(["openid"])
+        .creates_users(true)
+        .domains(["example.com"])
+        .trusts_email(true);
+
+    vec![
+        wire(providers.list().await),
+        wire(providers.create(&new).await),
+        wire(providers.get("1").await),
+        wire(providers.update("1", &changes).await),
+        wire(providers.delete("1").await),
+    ]
+}
+
 /// Makes every call to the account.
 async fn call_account(identity: &Client) -> Vec<Value> {
     let page = Page::first().after("before").limit(10);
@@ -427,6 +458,11 @@ async fn call_account(identity: &Client) -> Vec<Value> {
     let changes = account::Update {
         name: Some("Ada".to_owned()),
     };
+    let connection = account::ConnectionCreate {
+        provider_id: "1".to_owned(),
+        current_password: Some("old".to_owned()),
+        return_to: Some("/console".to_owned()),
+    };
 
     vec![
         wire(account.get().await),
@@ -446,6 +482,10 @@ async fn call_account(identity: &Client) -> Vec<Value> {
         wire(account.create_passkey(&passkey).await),
         wire(account.rename_passkey("1", "Phone").await),
         wire(account.delete_passkey("1").await),
+        wire(account.providers().await),
+        wire(account.connections().await),
+        wire(account.start_connection(&connection).await),
+        wire(account.remove_connection("1").await),
     ]
 }
 
@@ -480,6 +520,7 @@ async fn every_call_follows_the_contract(_app: common::App) {
         results.extend(call_apis(&identity).await);
         results.extend(call_attributes(&identity).await);
         results.extend(call_account(&identity).await);
+        results.extend(call_providers(&identity).await);
 
         let state = stub.state.lock().unwrap();
 

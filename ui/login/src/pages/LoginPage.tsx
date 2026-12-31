@@ -3,6 +3,7 @@ import { Page } from 'login:Page'
 import { getPasskey, PasskeyForm } from 'login:PasskeyForm'
 import { Person } from 'login:Person'
 import { PostForm } from 'login:PostForm'
+import { type ProviderLink, ProviderLinks } from 'login:ProviderLinks'
 
 /**
  * Props for the LoginPage component, as the server sends them.
@@ -23,19 +24,26 @@ interface LoginPageProps {
    * Whether people make accounts on their own here.
    */
   readonly can_sign_up: boolean
+
+  /**
+   * Whether an app wants a new login of somebody who is signed in.
+   */
+  readonly reauth: boolean
+  readonly providers: readonly ProviderLink[]
 }
 
 /**
  * Renders the form for the address and the password.
  */
 export function LoginPage(props: LoginPageProps) {
-  const { error, csrf, email, return_to, has_passkeys, can_recover, can_sign_up } = props
+  const { error, csrf, email, return_to, has_passkeys, can_recover, can_sign_up, providers } = props
+  const reauth = props.reauth ? '1' : ''
   const signUp = return_to === '' ? '/sign-up' : `/sign-up?${new URLSearchParams({ return_to })}`
 
   return (
     <Page media={<Person />} title="Welcome" description="Sign in to continue." error={error}>
       <Stack gap="medium">
-        <PostForm action="/login" hidden={{ csrf, return_to }}>
+        <PostForm action="/login" hidden={{ csrf, return_to, reauth }}>
           <Field label="Email" name="email">
             <Input
               size="large"
@@ -62,10 +70,16 @@ export function LoginPage(props: LoginPageProps) {
           </Button>
         </PostForm>
         {has_passkeys && (
-          <PasskeyForm action="/login/passkey" csrf={csrf} return_to={return_to} ask={getPasskey}>
+          <PasskeyForm
+            action="/login/passkey"
+            csrf={csrf}
+            return_to={return_to}
+            reauth={reauth}
+            ask={getPasskey}>
             Sign in with a passkey
           </PasskeyForm>
         )}
+        <ProviderLinks providers={providers} />
         {(can_recover || can_sign_up) && (
           <Stack align="center" gap="small">
             {can_recover && <Link href="/forgot-password">Forgot your password?</Link>}

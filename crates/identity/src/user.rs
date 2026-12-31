@@ -651,7 +651,7 @@ pub(crate) async fn members(
 }
 
 /// Reads a user through the leader, so that a write this instance just made is seen.
-async fn find_fresh(store: &store::Store, id: &str) -> Result<Option<User>> {
+pub(crate) async fn find_fresh(store: &store::Store, id: &str) -> Result<Option<User>> {
     let query = sql!(
         "SELECT id, email, email_verified, name, password_hash IS NOT NULL AS has_password,
             disabled_at, created_at, updated_at

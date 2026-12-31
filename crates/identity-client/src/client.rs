@@ -22,6 +22,7 @@ use crate::keys::Keys;
 use crate::problem::Error;
 use crate::problem::Problem;
 use crate::problem::TokenError;
+use crate::providers::Providers;
 use crate::sign_up::SignUp;
 use crate::users::Users;
 
@@ -246,6 +247,11 @@ impl Client {
     /// Leads to the brand of the pages.
     pub fn brand(&self) -> Branding<'_> {
         Branding { client: self }
+    }
+
+    /// Leads to the providers that people can sign in with.
+    pub fn providers(&self) -> Providers<'_> {
+        Providers { client: self }
     }
 
     /// Leads to who can make an account.

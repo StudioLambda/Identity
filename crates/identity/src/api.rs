@@ -51,6 +51,7 @@ mod groups;
 mod instance;
 mod keys;
 pub(crate) mod problem;
+mod providers;
 mod sign_up;
 mod users;
 
@@ -101,6 +102,7 @@ fn resources() -> OpenApiRouter<server::State> {
         .merge(instance::routes())
         .merge(apis::routes())
         .merge(attributes::routes())
+        .merge(providers::routes())
         .merge(sign_up::routes())
         .merge(keys::routes())
         .merge(users::routes())

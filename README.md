@@ -67,6 +67,7 @@ three as a StatefulSet.
 - [Configuration](docs/configuration.md): every setting, the settings file, and your own color and logo.
 - [Tokens for your own APIs](docs/apis.md): register a service, and what it must check in a token.
 - [Attributes](docs/attributes.md): keep a department or a user name for people, and choose which apps see it.
+- [Other providers](docs/providers.md): signing in with Google, GitHub or any other provider.
 - [Backups and recovery](docs/backup.md): what is taken every night, and how to bring a cluster back.
 - [Security](docs/security.md): what Identity protects against, and what it does not.
 - [Load test](load/README.md): what one instance and three can take.

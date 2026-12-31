@@ -80,6 +80,11 @@ interface PasskeyFormProps {
    * What to ask the browser for: a passkey, or a new one.
    */
   readonly ask: AskFunction
+
+  /**
+   * `1` when an app wants a new login of somebody who is signed in.
+   */
+  readonly reauth?: string
   readonly children: ReactNode
 }
 
@@ -87,7 +92,8 @@ interface PasskeyFormProps {
  * Renders a button that asks for a passkey, where the browser has them. The
  * form is sent like any other, so the server answers with a page.
  */
-export function PasskeyForm({ action, csrf, return_to, ask, children }: PasskeyFormProps) {
+export function PasskeyForm(props: PasskeyFormProps) {
+  const { action, csrf, return_to, ask, reauth, children } = props
   const reference = useRef<HTMLFormElement>(null)
 
   async function send() {
@@ -115,6 +121,7 @@ export function PasskeyForm({ action, csrf, return_to, ask, children }: PasskeyF
     <form ref={reference} method="post" action={action}>
       <input type="hidden" name="csrf" value={csrf} />
       <input type="hidden" name="return_to" value={return_to} />
+      {reauth !== undefined && <input type="hidden" name="reauth" value={reauth} />}
       <input type="hidden" name="ceremony" />
       <input type="hidden" name="credential" />
       <Stack>

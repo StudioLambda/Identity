@@ -11,6 +11,7 @@ use crate::consents::Consent;
 use crate::page::List;
 use crate::page::Page;
 use crate::problem::Error;
+use crate::providers::Connection;
 use crate::users::Session;
 
 /// The account of a user, as the user sees it.
@@ -153,6 +154,40 @@ pub struct PasskeyCreate {
 
     /// The `RegistrationResponseJSON` of `WebAuthn`.
     pub credential: serde_json::Map<String, serde_json::Value>,
+}
+
+/// A provider that can be connected.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
+pub struct ProviderName {
+    /// The id of the provider.
+    pub id: String,
+
+    /// Its name.
+    pub name: String,
+}
+
+/// The body that starts connecting an account at a provider.
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ConnectionCreate {
+    /// The provider to connect.
+    pub provider_id: String,
+
+    /// The password, or nothing for an account that has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_password: Option<String>,
+
+    /// Where the browser goes afterwards: a path on the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_to: Option<String>,
+}
+
+/// Where the browser goes to connect an account.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
+pub struct ConnectionStart {
+    /// The address, which works for five minutes in the browser of the user.
+    pub url: String,
 }
 
 /// The body that renames a passkey.
@@ -322,6 +357,40 @@ impl Account<'_> {
     /// Removes a passkey.
     pub async fn delete_passkey(&self, id: &str) -> Result<(), Error> {
         let path = ["account", "passkeys", id];
+        let call = self.client.call(Method::DELETE, &path)?;
+
+        self.client.run(call).await
+    }
+
+    /// Lists the providers that can be connected.
+    pub async fn providers(&self) -> Result<List<ProviderName>, Error> {
+        let call = self.client.call(Method::GET, &["account", "providers"])?;
+
+        self.client.fetch(call).await
+    }
+
+    /// Lists the accounts at providers that sign the user in.
+    pub async fn connections(&self) -> Result<List<Connection>, Error> {
+        let call = self.client.call(Method::GET, &["account", "connections"])?;
+
+        self.client.fetch(call).await
+    }
+
+    /// Starts connecting an account. The browser of the user has to go on with the answer.
+    pub async fn start_connection(
+        &self,
+        connection: &ConnectionCreate,
+    ) -> Result<ConnectionStart, Error> {
+        let call = self
+            .client
+            .call(Method::POST, &["account", "connections"])?;
+
+        self.client.fetch(call.body(connection)).await
+    }
+
+    /// Removes a connection, unless it is the last way to sign in.
+    pub async fn remove_connection(&self, id: &str) -> Result<(), Error> {
+        let path = ["account", "connections", id];
         let call = self.client.call(Method::DELETE, &path)?;
 
         self.client.run(call).await

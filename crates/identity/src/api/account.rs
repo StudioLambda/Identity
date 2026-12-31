@@ -206,11 +206,15 @@ async fn update(
     Ok(axum::Json(view))
 }
 
+/// How long a login counts in place of a password, in seconds.
+const RECENT: i64 = 10 * 60;
+
 /// Checks the password of a signed-in user again, for a change that a stolen token must
 /// not make.
 ///
 /// A wrong one counts as a failed login, under the same limit, so this is no way around
-/// it. An account without a password passes: there is nothing to ask for.
+/// it. An account without a password needs a login of the last [`RECENT`] seconds instead: a
+/// provider or a passkey opened it, and only a login asks for those.
 pub(crate) async fn reauthenticate(
     state: &server::State,
     person: &Person,
@@ -221,7 +225,13 @@ pub(crate) async fn reauthenticate(
     let now = store::now();
 
     if !person.user.has_password {
-        return Ok(());
+        let is_recent = now - person.session.created_at < RECENT;
+
+        return if is_recent {
+            Ok(())
+        } else {
+            Err(Problem::login_required())
+        };
     }
 
     let Some(password) = password else {
@@ -332,7 +342,8 @@ struct EmailChange {
     #[schema(format = "email", max_length = 254)]
     email: String,
 
-    /// The password the account has now. An account without one leaves it out.
+    /// The password the account has now. An account without one leaves it out, and needs a
+    /// login of the last ten minutes.
     #[schema(format = "password", value_type = String)]
     #[serde(default)]
     current_password: Option<String>,
