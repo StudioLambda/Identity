@@ -9,8 +9,8 @@ groups, passwords, sessions, the login page, one-time links, the first administr
 authorization code flow with PKCE, refresh tokens, client credentials, consent, UserInfo, revocation,
 introspection, logout, the cleanup of expired rows, scheduled key rotation, a master key that can be changed, a second factor at login (TOTP and
 recovery codes), passkeys, limits on failed logins and on requests per address, a brand (a primary color and a logo), clients that are limited to
-some groups, and tokens for your own APIs. The management API covers users, groups,
-clients, APIs, keys, the brand, the audit log and a user's own account, and has a Rust client. The opt-in console is a client of that API. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
+some groups, tokens for your own APIs, email over SMTP for links and forgotten passwords, and open sign-up. The management API covers users, groups,
+clients, APIs, keys, the brand, who can sign up, the audit log and a user's own account, and has a Rust client. The opt-in console is a client of that API. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
 the GitHub milestones have the order of the work.
 
 ## Principles
@@ -50,7 +50,8 @@ say so to change one.
 | Second factor     | TOTP in 1.0, passkeys in 1.1                              | TOTP is small and needs no hardware                                           |
 | Administrators    | A second factor to manage, on by default                  | They can change everything. `IDENTITY_ADMIN_SECOND_FACTOR=false` turns it off |
 | Crates            | Never on crates.io: `publish = false` in every crate      | Erik decided it. Identity ships as a container image                          |
-| Email             | None in 1.0. The API returns one-time links               | No outbound dependency and no abuse surface                                   |
+| Email             | Optional, over SMTP. Without it, the API returns the links | No outbound dependency for whoever does not want one                          |
+| Sign-up           | By invitation, until an administrator or a setting opens it | Each company decides. It needs email, which proves the address                |
 | Migrations        | At start, through the Raft log, once for the cluster      | An embedded store has no database for a separate command to connect to        |
 | TLS               | Terminated by the proxy. Identity listens on plain HTTP   | Fewer dependencies and a smaller image                                        |
 | HTTP client       | reqwest with rustls and ring, in the Rust client only     | The most used, and ring is already built. aws-lc would be a second one        |

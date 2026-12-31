@@ -784,3 +784,44 @@ fn environment_rejects_another_master_key_that_is_no_other_key() {
         assert!(!error.to_string().contains("ab"));
     }
 }
+
+#[test]
+fn sign_up_reads_who_can_and_needs_a_mail_server_to_open() {
+    let mut variables = variables();
+
+    variables.insert(config::SIGN_UP, "closed".to_owned());
+
+    assert!(read(&variables).unwrap().sign_up.is_some());
+
+    variables.insert(config::SIGN_UP, "example.com, Example.org".to_owned());
+
+    let error = read(&variables).unwrap_err().to_string();
+
+    assert!(error.contains(config::SMTP_URL), "{error}");
+
+    variables.insert(config::SMTP_URL, "smtps://mail.example.com".to_owned());
+    variables.insert(config::EMAIL_FROM, "id@example.com".to_owned());
+
+    let policy = read(&variables).unwrap().sign_up.unwrap();
+
+    assert_eq!(policy.listed(), ["example.com", "example.org"]);
+}
+
+#[test]
+fn sign_up_rejects_what_is_no_domain() {
+    for text in [
+        "everyone",
+        "@example.com",
+        "example..com",
+        "example.com/x",
+        ",",
+    ] {
+        let mut variables = variables();
+
+        variables.insert(config::SIGN_UP, text.to_owned());
+
+        let error = read(&variables).unwrap_err().to_string();
+
+        assert!(error.contains(config::SIGN_UP), "{text}: {error}");
+    }
+}

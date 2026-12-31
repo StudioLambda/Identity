@@ -34,6 +34,8 @@
   factor still counts.
 - **An address that is not theirs.** An account moves to another address only after its password and a link that went to
   that address. The one before gets a message, every other session ends, and an address that somebody has gives no hint.
+- **Accounts for anyone.** Only invited people have an account, unless you open sign-up. Even then there is no user until
+  someone opens the link that went to the address, and the page gives an address that has an account the same answer.
 - **A listener between instances.** Their traffic is encrypted with TLS, and no instance joins without two shared secrets.
 
 `crates/identity/tests/suite/security.rs` attacks the server the way RFC 9700 describes, and the conformance suite of the OpenID

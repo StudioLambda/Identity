@@ -2,6 +2,7 @@ import { type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ConfirmEmailPage } from 'login:pages/ConfirmEmailPage'
 import { ConsentPage } from 'login:pages/ConsentPage'
+import { CreateAccountPage } from 'login:pages/CreateAccountPage'
 import { DeviceConfirmPage } from 'login:pages/DeviceConfirmPage'
 import { DeviceDecidedPage } from 'login:pages/DeviceDecidedPage'
 import { DevicePage } from 'login:pages/DevicePage'
@@ -14,6 +15,7 @@ import { NoAccessPage } from 'login:pages/NoAccessPage'
 import { NoticePage } from 'login:pages/NoticePage'
 import { RecoveryCodesPage } from 'login:pages/RecoveryCodesPage'
 import { SetPasswordPage } from 'login:pages/SetPasswordPage'
+import { SignUpPage } from 'login:pages/SignUpPage'
 import { SignedInPage } from 'login:pages/SignedInPage'
 import { SignOutPage } from 'login:pages/SignOutPage'
 import { TotpPage } from 'login:pages/TotpPage'
@@ -25,6 +27,7 @@ import '@studiolambda/design/styles.css'
 const pages = {
   'confirm-email': ConfirmEmailPage,
   'consent': ConsentPage,
+  'create-account': CreateAccountPage,
   'device': DevicePage,
   'device-confirm': DeviceConfirmPage,
   'device-decided': DeviceDecidedPage,
@@ -38,6 +41,7 @@ const pages = {
   'recovery-codes': RecoveryCodesPage,
   'set-password': SetPasswordPage,
   'sign-out': SignOutPage,
+  'sign-up': SignUpPage,
   'signed-in': SignedInPage,
   'totp': TotpPage,
 }

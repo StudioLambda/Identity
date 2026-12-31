@@ -23,6 +23,7 @@ use crate::brand;
 use crate::mail;
 use crate::password;
 use crate::secret;
+use crate::sign_up;
 use crate::user;
 
 mod file;
@@ -58,6 +59,10 @@ pub const EMAIL_LIMIT: &str = "IDENTITY_EMAIL_LIMIT";
 /// The variable that says whether people move their account to another address on their own,
 /// `true` or `false`.
 pub const ACCOUNT_EMAIL_CHANGE: &str = "IDENTITY_ACCOUNT_EMAIL_CHANGE";
+
+/// The variable that says who can make an account: `closed`, `open`, or domains. When it is
+/// set, nobody can change it in the console.
+pub const SIGN_UP: &str = "IDENTITY_SIGN_UP";
 
 /// The variable that holds the directory of the embedded store.
 pub const DATA_DIR: &str = "IDENTITY_DATA_DIR";
@@ -181,7 +186,7 @@ pub const RESTORE: &str = "IDENTITY_RESTORE";
 
 /// Every setting that a variable or the settings file can hold: all but [`CONFIG`], which says
 /// where that file is.
-pub const NAMES: [&str; 46] = [
+pub const NAMES: [&str; 47] = [
     DATA_DIR,
     ISSUER,
     LISTEN,
@@ -228,6 +233,7 @@ pub const NAMES: [&str; 46] = [
     EMAIL_FROM,
     EMAIL_LIMIT,
     ACCOUNT_EMAIL_CHANGE,
+    SIGN_UP,
 ];
 
 /// The variable the operating system or Kubernetes sets to the host name.
@@ -1041,6 +1047,9 @@ pub struct Settings {
     /// that it is theirs. It needs a mail server. An administrator always can.
     pub account_email_change: bool,
 
+    /// Who can make an account, or `None` when administrators choose it.
+    pub sign_up: Option<sign_up::Policy>,
+
     /// How long a signing key signs before a rotation prepares its successor. Zero turns
     /// the schedule off: keys then rotate only when someone starts a rotation.
     pub key_rotation_interval: Duration,
@@ -1117,6 +1126,7 @@ impl Settings {
             mail_server: None,
             email_limit: DEFAULT_EMAIL_LIMIT,
             account_email_change: true,
+            sign_up: None,
             key_rotation_interval: DEFAULT_KEY_ROTATION_INTERVAL,
             key_promotion_delay: DEFAULT_KEY_PROMOTION_DELAY,
             key_retirement_delay: DEFAULT_KEY_RETIREMENT_DELAY,
@@ -1409,7 +1419,7 @@ impl Variables<'_> {
         Ok(first.with_other(&other))
     }
 
-    /// Reads everything about email into the builder.
+    /// Reads everything about email, and who can make an account with it, into the builder.
     fn email(&self, mut builder: Builder) -> Result<Builder> {
         if let Some(server) = self.mail_server()? {
             builder = builder.mail_server(server);
@@ -1423,6 +1433,14 @@ impl Variables<'_> {
 
         if let Some(enabled) = self.parsed(ACCOUNT_EMAIL_CHANGE, "must be true or false")? {
             builder = builder.account_email_change(enabled);
+        }
+
+        if let Some(text) = self.text(SIGN_UP) {
+            let policy = text.parse().map_err(|error: sign_up::InvalidDomains| {
+                InvalidError::new(SIGN_UP, error.to_string())
+            })?;
+
+            builder = builder.sign_up(policy);
         }
 
         Ok(builder)
@@ -1644,6 +1662,9 @@ pub struct Builder {
 
     /// See [`Settings::account_email_change`].
     account_email_change: bool,
+
+    /// See [`Settings::sign_up`].
+    sign_up: Option<sign_up::Policy>,
 
     /// See [`Settings::key_rotation_interval`].
     key_rotation_interval: Duration,
@@ -2231,6 +2252,28 @@ impl Builder {
         self
     }
 
+    /// Fixes who can make an account. The default is to let administrators choose it.
+    ///
+    /// Anything but nobody needs a mail server.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    /// use identity::sign_up;
+    ///
+    /// let builder = config::Settings::builder("data", "https://id.example.com")
+    ///     .sign_up(sign_up::Policy::domains(["example.com"])?);
+    /// # let _ = builder;
+    /// # Ok::<(), sign_up::InvalidDomains>(())
+    /// ```
+    #[must_use]
+    pub fn sign_up(mut self, policy: sign_up::Policy) -> Self {
+        self.sign_up = Some(policy);
+
+        self
+    }
+
     /// Sets how much work hashing one password is. The default is the OWASP minimum,
     /// [`password::Cost::default`]. Raising it upgrades each user at their next login.
     ///
@@ -2446,6 +2489,14 @@ impl Builder {
             validate_secret(BOOTSTRAP_CLIENT_SECRET, secret, MIN_CLIENT_SECRET_LENGTH)?;
         }
 
+        let is_open = |policy: &sign_up::Policy| policy.mode() != sign_up::Mode::Closed;
+
+        if self.sign_up.as_ref().is_some_and(is_open) && self.mail_server.is_none() {
+            let reason = format!("needs {SMTP_URL}, because people prove their address by email");
+
+            return Err(InvalidError::new(SIGN_UP, reason).into());
+        }
+
         validate_backup(&self.backup, self.restore.as_ref())?;
 
         if let Some(wrong) = self.cors_origins.iter().find(|origin| !is_origin(origin)) {
@@ -2494,6 +2545,7 @@ impl Builder {
             mail_server: self.mail_server,
             email_limit: self.email_limit,
             account_email_change: self.account_email_change,
+            sign_up: self.sign_up,
             key_rotation_interval: self.key_rotation_interval,
             key_promotion_delay: self.key_promotion_delay,
             key_retirement_delay: self.key_retirement_delay,

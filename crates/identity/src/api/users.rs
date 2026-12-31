@@ -600,7 +600,7 @@ async fn send_link(
     let issued = link::issue_by_email(state.store(), user, purpose, store::now()).await?;
     let url = link::url(state.settings(), issued.token.expose());
     let letter = mail::Letter {
-        user_id: user.id.clone(),
+        user_id: Some(user.id.clone()),
         to: user.email.clone(),
         message: match purpose {
             link::Purpose::Invite => mail::Message::Invite(url),

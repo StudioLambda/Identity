@@ -435,7 +435,7 @@ async fn submit(
 
     if link.is_a_move() {
         let notice = mail::Letter {
-            user_id: link.user_id,
+            user_id: Some(link.user_id),
             to: link.replaces,
             message: mail::Message::AddressChanged,
         };

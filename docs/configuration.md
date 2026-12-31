@@ -66,6 +66,16 @@ A connection is always encrypted, except to a server on the same machine. For on
 `smtp://mail.internal?tls=none` turns encryption off, for the password too. Use a sender whose domain lists the mail
 server in SPF and DKIM, or the messages end up as spam.
 
+## Sign-up
+
+| Variable           | Default               | What it is                                                                                         |
+| ------------------ | --------------------- | -------------------------------------------------------------------------------------------------- |
+| `IDENTITY_SIGN_UP` | chosen in the console | Who can make an account: `closed` for only the people you invite, `open` for anyone, or domains with commas in between, such as `example.com, example.org` |
+
+It starts closed, and an administrator changes it under **Sign-up** in the console. What is set here is fixed. Opening it
+needs a mail server, because people prove their address before they have an account. A domain does not include its
+subdomains. New people are in no group, so an app that is limited to certain groups stays closed to them.
+
 ## Brand
 
 | Variable                 | Default                | What it is                                                                                |

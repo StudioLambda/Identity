@@ -33,6 +33,7 @@ use crate::resource;
 use crate::secret;
 use crate::server;
 use crate::session;
+use crate::sign_up;
 use crate::throttle;
 use crate::totp;
 use crate::user;
@@ -126,6 +127,10 @@ pub enum Error {
     /// A one-time link could not be read or redeemed.
     #[error(transparent)]
     Link(#[from] link::Error),
+
+    /// A sign-up could not be read or written.
+    #[error(transparent)]
+    SignUp(#[from] sign_up::Error),
 
     /// The link of an address could not be read or used.
     #[error(transparent)]
@@ -591,4 +596,12 @@ pub fn local_destination(text: &str) -> Option<&str> {
 /// ```
 pub fn see_other(location: &str) -> axum::response::Response {
     axum::response::Redirect::to(location).into_response()
+}
+
+/// Turns a hint such as `use at least 15 characters` into a sentence for the page.
+pub(crate) fn sentence(hint: &str) -> String {
+    let mut characters = hint.chars();
+    let first = characters.next().map(|first| first.to_ascii_uppercase());
+
+    first.into_iter().chain(characters).chain(['.']).collect()
 }

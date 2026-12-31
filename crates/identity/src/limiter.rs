@@ -41,6 +41,7 @@ use crate::login;
 use crate::oauth;
 use crate::page;
 use crate::server;
+use crate::sign_up;
 
 /// The header in which each proxy adds the address it was called from.
 const FORWARDED_FOR: &str = "x-forwarded-for";
@@ -286,7 +287,9 @@ fn is_under(path: &str, page: &str) -> bool {
 
 /// Tells whether `path` is a page that the limit covers, which answers in words.
 fn is_page(path: &str) -> bool {
-    is_under(path, login::PATH) || is_under(path, device::page::PATH) || path == forgot::PATH
+    let is_form = path == forgot::PATH || path == sign_up::PATH;
+
+    is_under(path, login::PATH) || is_under(path, device::page::PATH) || is_form
 }
 
 /// Tells whether the limit covers `path`.

@@ -35,6 +35,7 @@ use crate::password;
 use crate::secret;
 use crate::server;
 use crate::session;
+use crate::sign_up;
 use crate::store;
 use crate::throttle;
 use crate::totp;
@@ -100,6 +101,9 @@ struct LoginPage<'a> {
 
     /// Whether a link to set a new password can be sent by email.
     can_recover: bool,
+
+    /// Whether people make accounts on their own here.
+    can_sign_up: bool,
 }
 
 /// The form that asks for a code of the authenticator app.
@@ -389,6 +393,7 @@ async fn show(
         return_to,
         has_passkeys: passkey::is_available(settings),
         can_recover: state.mailer().is_on(),
+        can_sign_up: sign_up::is_possible(&state).await?,
     };
 
     Ok(csrf.attach(page::show(http::StatusCode::OK, "login", &form)?))
@@ -438,6 +443,7 @@ async fn submit(
             return_to,
             has_passkeys: passkey::is_available(settings),
             can_recover: state.mailer().is_on(),
+            can_sign_up: sign_up::is_possible(&state).await?,
         };
 
         return page::show(http::StatusCode::UNAUTHORIZED, "login", &page);
@@ -494,6 +500,31 @@ struct Browser<'a> {
 
     /// The address it came from, empty when it is not known.
     address: &'a str,
+}
+
+/// Someone who made an account a moment ago, in this request.
+pub(crate) struct Newcomer {
+    /// The id of the user.
+    pub(crate) user_id: String,
+
+    /// The hash of the password they just chose.
+    pub(crate) password_hash: String,
+}
+
+/// Signs in someone who just chose their password, and sends the browser on. They would only
+/// type it again.
+pub(crate) async fn welcome(
+    state: &server::State,
+    headers: &http::HeaderMap,
+    address: &str,
+    newcomer: Newcomer,
+    return_to: &str,
+) -> Result<axum::response::Response, page::Error> {
+    let browser = Browser { headers, address };
+    let login = session::Login::new(newcomer.user_id, PASSWORD_ONLY.iter().copied())
+        .password_hash(newcomer.password_hash);
+
+    finish(state, &browser, login, return_to).await
 }
 
 /// Starts the session of a login that passed every check, and sends the browser on.
@@ -697,6 +728,7 @@ async fn submit_passkey(
             return_to: page::local_destination(&form.return_to).unwrap_or_default(),
             has_passkeys: true,
             can_recover: state.mailer().is_on(),
+            can_sign_up: sign_up::is_possible(&state).await?,
         };
 
         state.metrics().count_login(metric::Login::Failed);
