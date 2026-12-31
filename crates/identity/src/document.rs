@@ -48,6 +48,10 @@ const SHORTEST_LIFE: Duration = Duration::from_mins(5);
 /// The longest a document is kept, whatever its server says.
 const LONGEST_LIFE: Duration = Duration::from_hours(24);
 
+/// How many clients that nobody agreed to are kept, the newest ones. One beyond it is read again
+/// when somebody comes back with it, so a stranger who makes up clients cannot fill the store.
+pub const MOST_UNUSED: i64 = 500;
+
 /// How long a client that nobody uses is remembered. It comes back with its next login, but
 /// people are asked for their consent again.
 pub const FORGET_AFTER: Duration = Duration::from_hours(90 * 24);
@@ -467,7 +471,7 @@ async fn postpone(store: &store::Store, address: &str, now: i64) -> Result<()> {
     updated.map(|_| ()).map_err(Error::Store)
 }
 
-/// Writes what a document says. When its redirect addresses are others than before, everybody is
+/// Writes what a document says, and forgets the oldest clients beyond [`MOST_UNUSED`]. When its redirect addresses are others than before, everybody is
 /// asked for their consent again, because the client may be in other hands.
 async fn write(
     store: &store::Store,
@@ -499,6 +503,18 @@ async fn write(
             name = ?2, redirect_uris = ?3, grant_types = ?5, document_expires_at = ?7,
             last_used_at = ?6"
     );
+    // Anybody can have a document read, before they sign in. One that somebody uses has a consent,
+    // and one that an administrator changed is theirs to delete.
+    let forget = sql!(
+        "DELETE FROM clients WHERE id IN (
+            SELECT id FROM clients
+            WHERE document_expires_at IS NOT NULL AND restricted = 0
+                AND requires_second_factor = 0 AND backchannel_logout_uri IS NULL
+                AND NOT EXISTS (SELECT 1 FROM consents WHERE client_id = clients.id)
+                AND NOT EXISTS (SELECT 1 FROM refresh_tokens WHERE client_id = clients.id)
+            ORDER BY last_used_at DESC, id DESC LIMIT -1 OFFSET ?1
+        )"
+    );
     let batch = vec![
         (ask_again, params!(address.to_owned(), addresses.clone())),
         (
@@ -513,6 +529,7 @@ async fn write(
                 expires_at
             ),
         ),
+        (forget, params!(MOST_UNUSED)),
     ];
     let outcomes = store.client().txn(batch).await.map_err(Error::Store)?;
 

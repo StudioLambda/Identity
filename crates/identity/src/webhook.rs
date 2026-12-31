@@ -33,9 +33,10 @@ const MAX_ADDRESS: usize = 2048;
 const OLD_SECRET_LIFE: i64 = 24 * 60 * 60;
 
 /// Puts a call in the queue for every webhook that wants to hear of an event. `?1` is the id of
-/// the event and `?2` its kind. It writes nothing when there is none.
+/// the event and `?2` its kind. It writes nothing when there is none, or when the call waits
+/// already.
 pub(crate) const QUEUE_EVENT: &str = sql!(
-    "INSERT INTO deliveries (id, kind, receiver, subject)
+    "INSERT OR IGNORE INTO deliveries (id, kind, receiver, subject)
     SELECT 'webhook:' || ?1 || ':' || id, 'webhook', id, ?1 FROM webhooks
     WHERE is_enabled = 1 AND (events IS NULL OR ?2 IN (SELECT value FROM json_each(events)))"
 );

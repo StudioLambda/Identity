@@ -237,7 +237,8 @@ pub(crate) async fn add_by_email(
 /// Makes a user for somebody new, with the connection. Returns their id, or `None` when
 /// somebody has the address or the account at the provider by now.
 ///
-/// The address counts as verified here only when the provider is trusted with that.
+/// The address counts as verified here only when the provider is trusted with that. Otherwise it
+/// is claimed: what the user signs in with ends when somebody proves the address with a link.
 pub(crate) async fn create_user(
     store: &store::Store,
     provider: &provider::Provider,
@@ -248,8 +249,8 @@ pub(crate) async fn create_user(
     let user_id = uuid::Uuid::now_v7().to_string();
 
     let create = sql!(
-        "INSERT INTO users (id, email, name, email_verified, created_at, updated_at)
-        SELECT ?1, ?2, ?3, ?4, ?5, ?5
+        "INSERT INTO users (id, email, name, email_verified, created_at, updated_at, is_claimed)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?5, NOT ?4
         WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = ?2)
             AND EXISTS (SELECT 1 FROM providers WHERE id = ?6 AND creates_users = 1)
             AND NOT EXISTS (
@@ -290,7 +291,8 @@ pub(crate) async fn create_user(
 /// the account belongs to somebody.
 ///
 /// Like a password that is set with a link, it ends every session of the user, and proves the
-/// address that the link was sent to.
+/// address that the link was sent to. What a claimed account signed in with before ends, as in
+/// [`crate::link::redeem`].
 pub(crate) async fn accept_invite(
     store: &store::Store,
     token: &str,
@@ -320,6 +322,22 @@ pub(crate) async fn accept_invite(
     );
 
     // Each of these does nothing unless the first one made its row.
+    let end_connections = sql!(
+        "DELETE FROM connections
+        WHERE id != ?1 AND user_id = (
+            SELECT users.id FROM users JOIN connections AS own ON own.user_id = users.id
+            WHERE own.id = ?1 AND is_claimed = 1 AND email_verified = 0
+                AND email = (SELECT emailed_to FROM links WHERE token_digest = ?2)
+        )"
+    );
+    let end_passkeys = sql!(
+        "DELETE FROM passkeys
+        WHERE user_id = (
+            SELECT users.id FROM users JOIN connections AS own ON own.user_id = users.id
+            WHERE own.id = ?1 AND is_claimed = 1 AND email_verified = 0
+                AND email = (SELECT emailed_to FROM links WHERE token_digest = ?2)
+        )"
+    );
     let verify = sql!(
         "UPDATE users SET email_verified = 1, updated_at = ?3
         WHERE id = (SELECT user_id FROM connections WHERE id = ?1)
@@ -338,6 +356,8 @@ pub(crate) async fn accept_invite(
 
     let batch = vec![
         (connect, connection),
+        (end_connections, params!(id.clone(), digest.clone())),
+        (end_passkeys, params!(id.clone(), digest.clone())),
         (verify, params!(id.clone(), digest.clone(), now)),
         (end_sessions, params!(id.clone())),
         (end_moves, params!(id.clone())),

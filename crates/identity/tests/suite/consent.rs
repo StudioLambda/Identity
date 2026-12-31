@@ -229,9 +229,15 @@ async fn deny_records_nothing(app: common::App) {
     }
 
     let scopes = ["openid".to_owned()];
-    let covered = consent::covers(&app.store, &scene.person.user.id, &scene.client.id, &scopes)
-        .await
-        .unwrap();
+    let covered = consent::covers(
+        &app.store,
+        &scene.person.user.id,
+        &scene.client.id,
+        &scopes,
+        None,
+    )
+    .await
+    .unwrap();
 
     assert!(!covered);
     assert!(location(&ask(&mut scene, &[]).await).starts_with("/consent?"));
@@ -395,13 +401,13 @@ async fn recorded_scopes_add_up(app: common::App) {
     let now = store::now();
 
     assert!(
-        !consent::covers(&app.store, user_id, client_id, &list(&["openid"]))
+        !consent::covers(&app.store, user_id, client_id, &list(&["openid"]), None)
             .await
             .unwrap()
     );
     // Even a request for nothing is a login the person has to agree to once.
     assert!(
-        !consent::covers(&app.store, user_id, client_id, &[])
+        !consent::covers(&app.store, user_id, client_id, &[], None)
             .await
             .unwrap()
     );
@@ -411,6 +417,7 @@ async fn recorded_scopes_add_up(app: common::App) {
         user_id,
         client_id,
         &list(&["openid", "email"]),
+        None,
         now,
     )
     .await
@@ -420,6 +427,7 @@ async fn recorded_scopes_add_up(app: common::App) {
         user_id,
         client_id,
         &list(&["profile", "openid"]),
+        None,
         now,
     )
     .await
@@ -430,15 +438,22 @@ async fn recorded_scopes_add_up(app: common::App) {
             &app.store,
             user_id,
             client_id,
-            &list(&["openid", "email", "profile"])
+            &list(&["openid", "email", "profile"]),
+            None
         )
         .await
         .unwrap()
     );
     assert!(
-        !consent::covers(&app.store, user_id, client_id, &list(&["openid", "groups"]))
-            .await
-            .unwrap()
+        !consent::covers(
+            &app.store,
+            user_id,
+            client_id,
+            &list(&["openid", "groups"]),
+            None
+        )
+        .await
+        .unwrap()
     );
 }
 
@@ -472,7 +487,7 @@ async fn people_see_what_they_approved_and_nobody_else_does(app: common::App) {
     let scopes = ["openid".to_owned(), "email".to_owned()];
 
     for client in [id, trusted.as_str()] {
-        consent::record(&app.store, &user, client, &scopes, store::now())
+        consent::record(&app.store, &user, client, &scopes, None, store::now())
             .await
             .unwrap();
     }
@@ -519,6 +534,7 @@ async fn approved_login(app: &common::App) -> (common::Scene, serde_json::Value)
         &person.user.id,
         &created.client.id,
         &scopes,
+        None,
         store::now(),
     )
     .await

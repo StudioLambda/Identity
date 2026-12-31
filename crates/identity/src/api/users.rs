@@ -278,7 +278,8 @@ async fn write_attributes(
 #[serde(deny_unknown_fields)]
 #[schema(as = UserUpdate, example = json!({"name": "Ada King", "disabled": false}))]
 struct Update {
-    /// Changing it does not change `email_verified`.
+    /// A new address is not verified, unless `email_verified` says so in the same request. The
+    /// links that were sent to the one before stop working.
     #[schema(value_type = String, format = "email", max_length = 254)]
     #[serde(default, deserialize_with = "super::present")]
     email: Option<String>,

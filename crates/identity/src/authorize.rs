@@ -730,7 +730,9 @@ async fn needs_consent(
         return Ok(true);
     }
 
-    let covered = consent::covers(state.store(), user_id, &client.id, &request.scopes).await?;
+    let api_id = request.api.as_ref().map(|api| api.id.as_str());
+    let scopes = &request.scopes;
+    let covered = consent::covers(state.store(), user_id, &client.id, scopes, api_id).await?;
 
     Ok(!covered)
 }

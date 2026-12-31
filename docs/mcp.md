@@ -63,7 +63,7 @@ Then add `https://notes.example.com/mcp` in the tool, and it opens the login pag
 
 The consent page starts with the host of the app, because its name is only what it says. It also says where the answer goes, and
 warns when that is a program on the same computer, since any program there can pretend to be another. People are asked once,
-and again when the app wants more or returns to other addresses than before.
+and again when the app wants more, wants another API or returns to other addresses than before.
 
 They take it back on their account page, as for any app.
 

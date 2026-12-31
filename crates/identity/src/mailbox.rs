@@ -27,6 +27,9 @@ use crate::session;
 use crate::store;
 use crate::user;
 
+/// What the path of every link starts with. The token follows.
+pub(crate) const PATH_PREFIX: &str = "/email/";
+
 /// How long a link can be used: one hour, because the person is waiting for it.
 pub const TTL: Duration = Duration::from_hours(1);
 
@@ -322,7 +325,7 @@ async fn run(
 
 /// Returns the address of a link, for the message that carries it.
 pub(crate) fn url(settings: &config::Settings, token: &secret::Token) -> String {
-    format!("{}/email/{}", settings.issuer, token.expose())
+    format!("{}{PATH_PREFIX}{}", settings.issuer, token.expose())
 }
 
 /// The page with the button.
@@ -385,7 +388,7 @@ async fn show(
     };
 
     let csrf = page::Csrf::issue(state.settings(), &headers)?;
-    let action = format!("/email/{token}");
+    let action = format!("{PATH_PREFIX}{token}");
     let form = ConfirmEmailPage {
         csrf: csrf.field(),
         action: &action,

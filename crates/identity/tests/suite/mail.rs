@@ -115,8 +115,11 @@ async fn a_changed_address_is_not_proven_by_an_old_link(app: common::App) {
     api.send("POST", &format!("{user}/links"), body).await;
     api.send("PATCH", &user, json!({ "email": common::unique_email() }))
         .await;
-    open(&api, &common::link_in(&server.letter(&email, 1).await)).await;
 
+    let link = common::link_in(&server.letter(&email, 1).await);
+    let page = common::get(&api.router, &link).await;
+
+    assert_eq!(page.status(), http::StatusCode::NOT_FOUND);
     assert_eq!(api.get(&user).await["email_verified"], false);
 }
 

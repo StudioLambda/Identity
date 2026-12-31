@@ -20,6 +20,8 @@ use tracing::Instrument;
 use crate::api::problem;
 use crate::config;
 use crate::link;
+use crate::mailbox;
+use crate::sign_up;
 
 /// The header that carries the request id on the response.
 pub const REQUEST_ID: http::HeaderName = http::HeaderName::from_static("x-request-id");
@@ -138,14 +140,17 @@ async fn security_headers(
 
 /// Returns the path of a request as the log may hold it.
 ///
-/// The path of a one-time link is the secret that sets a password, so whoever reads the log
-/// could use a link that was opened and not used yet.
+/// The path of a one-time link is a secret that sets a password, proves an address or makes an
+/// account, so whoever reads the log could use a link that was opened and not used yet.
 fn loggable_path(path: &str) -> &str {
-    if path.starts_with(link::PATH_PREFIX) {
-        return link::PATH_PREFIX;
-    }
+    let links = [
+        link::PATH_PREFIX,
+        mailbox::PATH_PREFIX,
+        sign_up::LINK_PREFIX,
+    ];
+    let link = links.into_iter().find(|prefix| path.starts_with(prefix));
 
-    path
+    link.unwrap_or(path)
 }
 
 /// Sets a header to a fixed value unless the handler already set it.

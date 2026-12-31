@@ -65,12 +65,14 @@ fn log_never_holds_the_token_of_a_link() {
     let listening = common::wait_for_log(&mut lines, "listening");
     let address = listening["address"].as_str().unwrap();
 
-    common::http_get(address, "/link/the-secret-of-a-link").unwrap();
+    for prefix in ["/link/", "/sign-up/", "/email/"] {
+        common::http_get(address, &format!("{prefix}the-secret-of-a-link")).unwrap();
 
-    let request = common::wait_for_log(&mut lines, "request finished");
+        let request = common::wait_for_log(&mut lines, "request finished");
 
-    assert!(!request.to_string().contains("the-secret"), "{request}");
-    assert!(request.to_string().contains("/link/"), "{request}");
+        assert!(!request.to_string().contains("the-secret"), "{request}");
+        assert!(request.to_string().contains(prefix), "{request}");
+    }
 }
 
 #[test]

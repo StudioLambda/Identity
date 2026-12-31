@@ -18,6 +18,7 @@ use axum::response::IntoResponse;
 use identity::cleanup;
 use identity::client;
 use identity::config;
+use identity::document;
 use identity::resource;
 use identity::store;
 use serde_json::Value;
@@ -27,6 +28,8 @@ use crate::common;
 
 crate::harness![
     tool_that_nobody_registered_uses_an_api_that_is_open_to_it,
+    every_api_is_asked_for_once,
+    clients_that_nobody_agreed_to_never_fill_the_store,
     closed_api_is_refused_and_closing_it_ends_the_logins,
     documents_that_break_a_rule_send_nobody_anywhere,
     documents_that_cannot_be_read_send_nobody_anywhere,
@@ -307,6 +310,74 @@ async fn tool_that_nobody_registered_uses_an_api_that_is_open_to_it(app: common:
 
     assert_eq!(claims["aud"], api.identifier);
     assert_eq!(claims["scope"], "");
+}
+
+/// A token can be for an API and have none of its scopes, so the scopes do not answer for it.
+async fn every_api_is_asked_for_once(app: common::App) {
+    let tool = Tool::start().await;
+    let (one, two) = (api(&app, true).await, api(&app, true).await);
+    let mut browser = browser(&app).await;
+    let pkce = common::pkce();
+    let first = [("scope", ""), ("resource", one.identifier.as_str())];
+    let second = [("scope", ""), ("resource", two.identifier.as_str())];
+
+    for more in [&[("scope", "openid")], &first[..], &second[..]] {
+        let response = ask(&mut browser, &tool, &pkce, more).await;
+        let page = consent_page(&mut browser, response).await;
+
+        approve(&mut browser, &page).await;
+    }
+
+    for more in [first, second] {
+        let answer = ask(&mut browser, &tool, &pkce, &more).await;
+
+        assert!(common::location_query(&answer).contains_key("code"));
+    }
+}
+
+async fn clients_that_nobody_agreed_to_never_fill_the_store(_: common::App) {
+    let (app, _directory) = common::App::private().await;
+    let used = Tool::start().await;
+
+    tokens(&app, &used, &[]).await;
+
+    // As if strangers had made them up, one after the other, after that login.
+    let insert = "WITH RECURSIVE made (number) AS (
+            SELECT 1 UNION ALL SELECT number + 1 FROM made WHERE number < ?1
+        )
+        INSERT INTO clients (id, name, kind, redirect_uris, scopes, grant_types, created_at,
+            updated_at, last_used_at, document_expires_at)
+        SELECT 'https://made.example.com/' || number, 'Made up', 'public', '', '', '',
+            ?2, ?2, ?2 + number, ?2 FROM made";
+    let made = document::MOST_UNUSED + 20;
+    let now = store::now() - 86_400;
+
+    app.store
+        .client()
+        .execute(insert, hiqlite::params!(made, now))
+        .await
+        .unwrap();
+
+    let newest = Tool::start().await;
+    let mut browser = browser(&app).await;
+
+    ask(&mut browser, &newest, &common::pkce(), &[]).await;
+
+    let ids = "SELECT id FROM clients WHERE document_expires_at IS NOT NULL";
+    let left = app.store.client().query_raw(ids, hiqlite::params!()).await;
+    let expected = usize::try_from(document::MOST_UNUSED).unwrap() + 1;
+
+    assert_eq!(left.unwrap().len(), expected);
+
+    for (id, stays) in [
+        (used.id.as_str(), true),
+        (newest.id.as_str(), true),
+        ("https://made.example.com/1", false),
+    ] {
+        let found = client::find(&app.store, id).await.unwrap();
+
+        assert_eq!(found.is_some(), stays, "{id}");
+    }
 }
 
 async fn closed_api_is_refused_and_closing_it_ends_the_logins(app: common::App) {

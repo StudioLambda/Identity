@@ -7,6 +7,9 @@
     reason = "a harness test is a test: its name is its documentation, and it panics to fail"
 )]
 
+use axum::http;
+use identity::forgot;
+use identity::store;
 use identity::user;
 
 use crate::common;
@@ -17,6 +20,7 @@ crate::harness![
     email_that_is_not_an_address_is_refused,
     user_is_found_by_id_and_by_email_in_any_case,
     update_changes_only_the_named_fields,
+    a_new_email_is_not_verified_and_ends_the_links_of_the_old_one,
     update_to_the_email_of_another_user_is_refused,
     update_of_an_unknown_user_finds_nobody,
     disabled_user_is_still_readable_and_flagged,
@@ -153,6 +157,52 @@ async fn update_changes_only_the_named_fields(app: common::App) {
     assert_eq!(verified.email, address.to_lowercase());
     assert!(verified.email_verified);
     assert_eq!(verified.name, "Grace");
+}
+
+async fn a_new_email_is_not_verified_and_ends_the_links_of_the_old_one(app: common::App) {
+    let server = common::MailServer::start().await;
+    let router = app.router_with(|builder| builder.mail_server(server.setting()));
+    let person = common::person(&app.store).await;
+    let old = person.user.email.clone();
+    let mut browser = common::Browser::new(router);
+    let page = common::text(browser.get(forgot::PATH).await).await;
+    let csrf = common::hidden_field(&page, "csrf");
+    let fields = [("csrf", csrf.as_str()), ("email", old.as_str())];
+
+    browser.post(forgot::PATH, &fields).await;
+
+    let path = common::link_in(&server.letter(&old, 1).await);
+
+    assert_eq!(browser.get(&path).await.status(), http::StatusCode::OK);
+
+    let change = async |changes: user::Changes| {
+        user::update(&app.store, &person.user.id, &changes, store::now())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let verify = user::Changes {
+        email_verified: Some(true),
+        ..user::Changes::default()
+    };
+    let same = user::Changes {
+        email: Some(old.clone()),
+        ..user::Changes::default()
+    };
+    let other = user::Changes {
+        email: Some(common::unique_email()),
+        ..user::Changes::default()
+    };
+
+    change(verify).await;
+
+    assert!(change(same).await.email_verified);
+    assert_eq!(browser.get(&path).await.status(), http::StatusCode::OK);
+    assert!(!change(other).await.email_verified);
+    assert_eq!(
+        browser.get(&path).await.status(),
+        http::StatusCode::NOT_FOUND
+    );
 }
 
 async fn update_to_the_email_of_another_user_is_refused(app: common::App) {

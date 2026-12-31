@@ -16,10 +16,14 @@ use axum::extract;
 use axum::http;
 use axum::response::IntoResponse;
 use axum::routing;
+use identity::bootstrap;
 use identity::connection;
+use identity::forgot;
 use identity::link;
+use identity::passkey;
 use identity::provider;
 use identity::secret;
+use identity::session;
 use identity::store;
 use identity::user;
 use serde_json::Value;
@@ -35,6 +39,8 @@ crate::harness![
     an_address_never_finds_an_administrator_or_an_unverified_user,
     a_second_factor_is_still_asked_for,
     a_disabled_user_stays_out,
+    whoever_proves_an_address_gets_the_account_alone,
+    the_first_administrator_shares_the_account_with_nobody,
     claims_that_are_wrong_sign_nobody_in,
     an_answer_needs_the_browser_and_the_provider_it_started_with,
     a_login_can_go_on_at_another_instance,
@@ -458,6 +464,98 @@ async fn a_second_factor_is_still_asked_for(app: common::App) {
 
     assert_eq!(session.amr, ["fed", "otp", "mfa"]);
     assert!(session.has_second_factor());
+}
+
+async fn whoever_proves_an_address_gets_the_account_alone(app: common::App) {
+    let server = common::MailServer::start().await;
+    let provider = provider(&app, open).await;
+    let subject = common::unique();
+
+    // Somebody who says there that the address is theirs, and adds another way in.
+    let (stranger, _) = sign_in(&app, &provider, &subject, json!({})).await;
+    let user = user_in(&app, &stranger).await;
+
+    common::add_passkey(&app.store, &user, false).await;
+
+    assert!(!user.email_verified);
+
+    let router = app.router_with(|builder| builder.mail_server(server.setting()));
+    let mut owner = common::Browser::new(router);
+    let page = common::text(owner.get(forgot::PATH).await).await;
+    let csrf = common::hidden_field(&page, "csrf");
+    let fields = [("csrf", csrf.as_str()), ("email", user.email.as_str())];
+
+    owner.post(forgot::PATH, &fields).await;
+
+    let path = common::link_in(&server.letter(&user.email, 1).await);
+    let csrf = common::hidden_field(&common::text(owner.get(&path).await).await, "csrf");
+    let password = "four quiet words together";
+    let fields = [("csrf", csrf.as_str()), ("password", password)];
+    let set = owner.post(&path, &fields).await;
+
+    assert_eq!(set.status(), http::StatusCode::OK);
+    assert!(is_only_theirs(&app, &user.id).await);
+
+    let (_, answer) = sign_in(&app, &provider, &subject, json!({})).await;
+
+    assert_eq!(answer.status(), http::StatusCode::FORBIDDEN);
+
+    // The address is proven now, so what the owner adds stays when they forget the password.
+    let user = user::find(&app.store, &user.id).await.unwrap().unwrap();
+
+    common::add_passkey(&app.store, &user, false).await;
+
+    let page = common::text(owner.get(forgot::PATH).await).await;
+    let csrf = common::hidden_field(&page, "csrf");
+    let fields = [("csrf", csrf.as_str()), ("email", user.email.as_str())];
+
+    owner.post(forgot::PATH, &fields).await;
+
+    let path = common::link_in(&server.letter(&user.email, 2).await);
+    let csrf = common::hidden_field(&common::text(owner.get(&path).await).await, "csrf");
+    let fields = [("csrf", csrf.as_str()), ("password", password)];
+
+    owner.post(&path, &fields).await;
+
+    assert!(!is_only_theirs(&app, &user.id).await);
+}
+
+/// Returns whether a user has no connection and no passkey.
+async fn is_only_theirs(app: &common::App, user_id: &str) -> bool {
+    let connections = connection::list(&app.store, user_id).await.unwrap();
+    let passkeys = passkey::list(&app.store, user_id).await.unwrap();
+
+    connections.is_empty() && passkeys.is_empty()
+}
+
+async fn the_first_administrator_shares_the_account_with_nobody(_: common::App) {
+    let (app, _directory) = common::App::private().await;
+    let provider = provider(&app, open).await;
+    let subject = common::unique();
+    let (stranger, _) = sign_in(&app, &provider, &subject, json!({})).await;
+    let user = user_in(&app, &stranger).await;
+    let settings = common::settings("unused")
+        .bootstrap_email(user.email.as_str())
+        .build()
+        .unwrap();
+    let invite = bootstrap::run(&app.store, &settings, store::now()).await;
+
+    assert!(invite.unwrap().is_some());
+    assert!(
+        user::is_member(&app.store, user::ADMINS, &user.id)
+            .await
+            .unwrap()
+    );
+    assert!(is_only_theirs(&app, &user.id).await);
+
+    let (_, answer) = sign_in(&app, &provider, &subject, json!({})).await;
+
+    assert_eq!(answer.status(), http::StatusCode::FORBIDDEN);
+
+    let page = store::Page::first(10);
+    let sessions = session::list(&app.store, &settings, &user.id, &page, store::now()).await;
+
+    assert_eq!(sessions.unwrap().len(), 0);
 }
 
 async fn a_disabled_user_stays_out(app: common::App) {

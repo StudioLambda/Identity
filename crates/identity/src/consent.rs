@@ -43,7 +43,7 @@ pub const PATH: &str = "/consent";
 ///
 /// let scopes = ["openid".to_owned()];
 ///
-/// if let Err(consent::Error::Store(cause)) = consent::covers(store, "user", "client", &scopes).await {
+/// if let Err(consent::Error::Store(cause)) = consent::covers(store, "user", "client", &scopes, None).await {
 ///     println!("the store failed: {cause}");
 /// }
 /// # }
@@ -58,19 +58,46 @@ pub enum Error {
 /// The result of a function of this module.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// One row with the scopes a user approved for a client.
-struct ScopesRow {
+/// What a user approved for a client.
+#[derive(Default)]
+struct Approval {
     /// The scopes, separated by a space.
     scopes: String,
+
+    /// The ids of the APIs that its tokens can be for, separated by a space.
+    api_ids: String,
 }
 
-/// Reads the scopes from a row with the column `scopes`.
-impl From<&mut hiqlite::Row<'_>> for ScopesRow {
+/// Reads an approval from a row with the columns `scopes` and `api_ids`.
+impl From<&mut hiqlite::Row<'_>> for Approval {
     fn from(row: &mut hiqlite::Row<'_>) -> Self {
         Self {
             scopes: row.get("scopes"),
+            api_ids: row.get("api_ids"),
         }
     }
+}
+
+/// How an approval answers a request.
+impl Approval {
+    /// Returns whether it has every one of `scopes`, and the API when there is one.
+    fn covers(&self, scopes: &[String], api_id: Option<&str>) -> bool {
+        let has = |list: &str, name: &str| list.split(' ').any(|held| held == name);
+        let has_scopes = scopes.iter().all(|scope| has(&self.scopes, scope));
+
+        has_scopes && api_id.is_none_or(|id| has(&self.api_ids, id))
+    }
+}
+
+/// Returns a list that is separated by a space with the names that it lacks at its end.
+fn joined<'a>(list: String, names: impl Iterator<Item = &'a str>) -> String {
+    names.fold(list, |list, name| {
+        if list.split(' ').any(|held| held == name) {
+            return list;
+        }
+
+        format!("{list} {name}").trim_start().to_owned()
+    })
 }
 
 /// Returns what one scope lets a client do, in words for the person who decides.
@@ -95,7 +122,10 @@ pub fn describe(scope: &str) -> &'static str {
     }
 }
 
-/// Tells whether the user has approved every one of `scopes` for the client.
+/// Tells whether the user has approved every one of `scopes` for the client, and tokens for the
+/// API with the id `api_id`.
+///
+/// The scopes do not answer for the API: a token can be for an API and have none of its scopes.
 ///
 /// The local copy answers first. It can trail an approval that another instance just
 /// recorded, so a no is asked again through the leader.
@@ -110,7 +140,7 @@ pub fn describe(scope: &str) -> &'static str {
 /// # async fn run(store: &identity::store::Store) -> Result<(), identity::consent::Error> {
 /// let scopes = ["openid".to_owned(), "email".to_owned()];
 ///
-/// if !identity::consent::covers(store, "user", "client", &scopes).await? {
+/// if !identity::consent::covers(store, "user", "client", &scopes, None).await? {
 ///     println!("ask the person");
 /// }
 /// # Ok(())
@@ -121,23 +151,23 @@ pub async fn covers(
     user_id: &str,
     client_id: &str,
     scopes: &[String],
+    api_id: Option<&str>,
 ) -> Result<bool> {
-    let within = |approved: &[String]| scopes.iter().all(|scope| approved.contains(scope));
-    let query = sql!("SELECT scopes FROM consents WHERE user_id = ?1 AND client_id = ?2");
+    let query = sql!("SELECT scopes, api_ids FROM consents WHERE user_id = ?1 AND client_id = ?2");
     let parameters = params!(user_id.to_owned(), client_id.to_owned());
-    let local: Option<ScopesRow> = store
+    let local: Option<Approval> = store
         .client()
         .query_map_optional(query, parameters)
         .await
         .map_err(Error::Store)?;
 
-    if local.is_some_and(|row| within(&split(&row.scopes))) {
+    if local.is_some_and(|approval| approval.covers(scopes, api_id)) {
         return Ok(true);
     }
 
     let approved = approved(store, user_id, client_id).await?;
 
-    Ok(approved.is_some_and(|scopes| within(&scopes)))
+    Ok(approved.is_some_and(|approval| approval.covers(scopes, api_id)))
 }
 
 /// Splits stored scopes into a list.
@@ -154,17 +184,17 @@ async fn approved(
     store: &store::Store,
     user_id: &str,
     client_id: &str,
-) -> Result<Option<Vec<String>>> {
-    let query = sql!("SELECT scopes FROM consents WHERE user_id = ?1 AND client_id = ?2");
+) -> Result<Option<Approval>> {
+    let query = sql!("SELECT scopes, api_ids FROM consents WHERE user_id = ?1 AND client_id = ?2");
     let parameters = params!(user_id.to_owned(), client_id.to_owned());
     let policy = hiqlite::ReadPolicy::ReadIndex;
-    let rows: Vec<ScopesRow> = store
+    let rows: Vec<Approval> = store
         .client()
         .query_consistent_map(query, parameters, policy)
         .await
         .map_err(Error::Store)?;
 
-    Ok(rows.first().map(|row| split(&row.scopes)))
+    Ok(rows.into_iter().next())
 }
 
 /// Records that the user approved `scopes` for the client, on top of what they approved
@@ -180,7 +210,7 @@ async fn approved(
 /// # async fn run(store: &identity::store::Store) -> Result<(), identity::consent::Error> {
 /// let scopes = ["openid".to_owned()];
 ///
-/// identity::consent::record(store, "user", "client", &scopes, identity::store::now()).await?;
+/// identity::consent::record(store, "user", "client", &scopes, None, identity::store::now()).await?;
 /// # Ok(())
 /// # }
 /// ```
@@ -189,24 +219,28 @@ pub async fn record(
     user_id: &str,
     client_id: &str,
     scopes: &[String],
+    api_id: Option<&str>,
     now: i64,
 ) -> Result<()> {
-    let mut all = approved(store, user_id, client_id)
+    let before = approved(store, user_id, client_id)
         .await?
         .unwrap_or_default();
-
-    for scope in scopes {
-        if !all.contains(scope) {
-            all.push(scope.clone());
-        }
-    }
+    let scopes = joined(before.scopes, scopes.iter().map(String::as_str));
+    let api_ids = joined(before.api_ids, api_id.into_iter());
 
     let upsert = sql!(
-        "INSERT INTO consents (user_id, client_id, scopes, granted_at) VALUES (?1, ?2, ?3, ?4)
-        ON CONFLICT (user_id, client_id) DO UPDATE SET scopes = ?3, granted_at = ?4"
+        "INSERT INTO consents (user_id, client_id, scopes, granted_at, api_ids)
+        VALUES (?1, ?2, ?3, ?4, ?5)
+        ON CONFLICT (user_id, client_id) DO UPDATE SET scopes = ?3, granted_at = ?4, api_ids = ?5"
     );
 
-    let parameters = params!(user_id.to_owned(), client_id.to_owned(), all.join(" "), now);
+    let parameters = params!(
+        user_id.to_owned(),
+        client_id.to_owned(),
+        scopes,
+        now,
+        api_ids
+    );
 
     store
         .client()
@@ -623,6 +657,7 @@ async fn submit(
         &question.user.id,
         client_id,
         scopes,
+        pending.api().map(|api| api.id.as_str()),
         store::now(),
     )
     .await?;

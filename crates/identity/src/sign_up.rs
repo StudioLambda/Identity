@@ -37,6 +37,9 @@ use crate::user;
 /// The path of the page that asks for an address.
 pub const PATH: &str = "/sign-up";
 
+/// What the path of every link starts with. The token follows.
+pub(crate) const LINK_PREFIX: &str = "/sign-up/";
+
 /// How long a link can be used: one hour, because the person is waiting for it.
 pub const TTL: Duration = Duration::from_hours(1);
 

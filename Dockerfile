@@ -88,8 +88,8 @@ RUN /compile --features identity/console
 
 FROM scratch AS runtime
 
-# The certificate authorities that a bucket for backups is verified against. Nothing else
-# here connects to a public address.
+# The certificate authorities that every server outside is verified against: a bucket for backups,
+# a mail server, a provider, a webhook.
 COPY --from=toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 
 # No shell, no package manager, no libc: the binary is all that runs. It runs as a user
