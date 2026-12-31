@@ -33,8 +33,8 @@ Foundation runs in CI.
 
 ## What it does not
 
-- **Whoever holds the master key and the data** can sign tokens as this deployment. Keep the two apart. The master key
-  cannot be changed in place yet.
+- **Whoever holds the master key and the data** can sign tokens as this deployment. Keep the two apart. See
+  [when the master key leaks](#when-the-master-key-leaks).
 - **A stolen access token works until it expires.** Apps that verify tokens on their own do not learn that a session ended.
   Introspection does.
 - **A flood of requests.** The limit by address sheds a careless client. It is counted by each instance and is no
@@ -49,6 +49,22 @@ Foundation runs in CI.
 - **An open instance port.** Identity speaks plain HTTP and relies on a proxy for TLS. Never publish its port, nor the two
   ports the instances talk over.
 - **`/metrics` asks for no credentials.** It names no user, client or address, but do not let the proxy pass it on.
+
+## When the master key leaks
+
+The key alone opens nothing without the data, but whoever gets a backup later could use it. [Change
+it](backup.md#changing-the-master-key), and delete the backups from before as soon as you can do without them.
+
+If the data or a backup may have leaked with it, changing the key does not take back what was read. Do these too:
+
+1. Rotate the signing keys with `POST /api/v1/keys/rotate`. A few minutes later a new key signs, and once the last token of
+   the old one has expired it is no longer published. If `GET /api/v1/keys` already showed a key as `next` before you
+   started, rotate again after that one signs.
+2. Have everyone add their authenticator app again, because the secrets of the old ones are known. Remove a person's app on
+   their page in the console.
+3. Replace the password of the email server, and the credentials of the bucket, if they were next to the key.
+
+Passwords, client secrets, sessions and links are only in the data as digests, which the key does not open.
 
 ## Certification
 

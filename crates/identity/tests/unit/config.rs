@@ -759,3 +759,28 @@ fn mail_server_rejects_what_it_cannot_use() {
         assert!(error.contains(setting), "{url} {from}: {error}");
     }
 }
+
+#[test]
+fn environment_reads_another_master_key() {
+    let mut variables = variables();
+
+    assert!(!read(&variables).unwrap().master_key.has_other());
+
+    variables.insert(config::OTHER_MASTER_KEY, "cd".repeat(32));
+
+    assert!(read(&variables).unwrap().master_key.has_other());
+}
+
+#[test]
+fn environment_rejects_another_master_key_that_is_no_other_key() {
+    for value in ["ab".repeat(32), "short".to_owned()] {
+        let mut variables = variables();
+
+        variables.insert(config::OTHER_MASTER_KEY, value);
+
+        let error = read(&variables).unwrap_err();
+
+        assert_eq!(error.setting(), config::OTHER_MASTER_KEY);
+        assert!(!error.to_string().contains("ab"));
+    }
+}

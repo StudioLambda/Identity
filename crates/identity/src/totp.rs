@@ -265,6 +265,9 @@ pub enum Confirmation {
 /// The stored key of a factor.
 #[derive(Debug)]
 struct Sealed {
+    /// The id of the factor. Another enrollment has another one.
+    id: String,
+
     /// The key, sealed under the master key.
     secret: Vec<u8>,
 
@@ -278,6 +281,7 @@ impl From<&mut hiqlite::Row<'_>> for Sealed {
         let confirmed_at: Option<i64> = row.get("confirmed_at");
 
         Self {
+            id: row.get("id"),
             secret: row.get("sealed_secret"),
             is_confirmed: confirmed_at.is_some(),
         }
@@ -285,7 +289,7 @@ impl From<&mut hiqlite::Row<'_>> for Sealed {
 }
 
 /// Returns the context a key is sealed under, which ties it to the row of its user.
-fn context(user_id: &str) -> String {
+pub(crate) fn context(user_id: &str) -> String {
     format!("totp:{user_id}")
 }
 
@@ -419,7 +423,7 @@ fn enrollment(key: &[u8], issuer: &str, email: &str) -> Result<Enrollment> {
 /// Reads the sealed key of a user through the leader, which has seen every write: another
 /// instance may have started the enrollment a moment ago.
 async fn read_sealed(store: &store::Store, user_id: &str) -> Result<Option<Sealed>> {
-    let query = sql!("SELECT sealed_secret, confirmed_at FROM totp_factors WHERE user_id = ?1");
+    let query = sql!("SELECT id, sealed_secret, confirmed_at FROM totp_factors WHERE user_id = ?1");
     let policy = hiqlite::ReadPolicy::ReadIndex;
 
     let rows: Vec<Sealed> = store
@@ -482,7 +486,7 @@ pub async fn confirm(
         .map(|_| RecoveryCode::generate())
         .collect::<Result<Vec<_>>>()?;
 
-    let confirmed = write_confirmation(store, user_id, pending.secret, step, &codes, now).await?;
+    let confirmed = write_confirmation(store, user_id, pending.id, step, &codes, now).await?;
 
     Ok(if confirmed {
         Confirmation::Confirmed(codes)
@@ -491,20 +495,20 @@ pub async fn confirm(
     })
 }
 
-/// Marks the pending factor with this sealed key as confirmed and stores the digests of its
+/// Marks the pending factor with this id as confirmed and stores the digests of its
 /// recovery codes, in one step. Returns `false`, with nothing written, when another request
 /// confirmed the factor or replaced its key in the meantime.
 async fn write_confirmation(
     store: &store::Store,
     user_id: &str,
-    sealed: Vec<u8>,
+    id: String,
     step: i64,
     codes: &[RecoveryCode],
     now: i64,
 ) -> Result<bool> {
     let mark = sql!(
         "UPDATE totp_factors SET confirmed_at = ?3, last_step = ?4
-        WHERE user_id = ?1 AND sealed_secret = ?2 AND confirmed_at IS NULL"
+        WHERE user_id = ?1 AND id = ?2 AND confirmed_at IS NULL"
     );
 
     let insert = sql!(
@@ -519,7 +523,7 @@ async fn write_confirmation(
     let digests = serde_json::Value::from(digests).to_string();
 
     let batch = vec![
-        (mark, params!(user_id.to_owned(), sealed, now, step)),
+        (mark, params!(user_id.to_owned(), id, now, step)),
         (insert, params!(user_id.to_owned(), digests, now)),
     ];
 
@@ -594,15 +598,12 @@ async fn accept_app(
 
     let advance = sql!(
         "UPDATE totp_factors SET last_step = ?3, last_used_at = ?4
-        WHERE user_id = ?1 AND sealed_secret = ?2 AND confirmed_at IS NOT NULL AND last_step < ?3"
+        WHERE user_id = ?1 AND id = ?2 AND confirmed_at IS NOT NULL AND last_step < ?3"
     );
 
     let advanced = store
         .client()
-        .execute(
-            advance,
-            params!(user_id.to_owned(), sealed.secret, step, now),
-        )
+        .execute(advance, params!(user_id.to_owned(), sealed.id, step, now))
         .await;
 
     Ok(advanced.map_err(Error::Store)? == 1)

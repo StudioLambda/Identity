@@ -603,7 +603,7 @@ fn decoding_key(
 
 /// Returns the context a private key is sealed under. It names the row, so a sealed key
 /// copied to another row does not open there.
-fn seal_context(id: &str) -> String {
+pub(crate) fn seal_context(id: &str) -> String {
     format!("signing_key:{id}")
 }
 

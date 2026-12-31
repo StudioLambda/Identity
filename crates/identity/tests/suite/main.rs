@@ -40,6 +40,7 @@ mod oauth;
 mod passkey;
 mod passkey_login;
 mod refresh;
+mod reseal;
 mod rotation;
 mod rust_client;
 mod second_factor;
@@ -94,6 +95,7 @@ fn main() -> std::process::ExitCode {
         passkey::cases(),
         passkey_login::cases(),
         refresh::cases(),
+        reseal::cases(),
         rotation::cases(),
         rust_client::cases(),
         second_factor::cases(),
@@ -108,7 +110,7 @@ fn main() -> std::process::ExitCode {
         userinfo::cases(),
     ];
 
-    let clusters = [cluster::trials(), backup::trials()];
+    let clusters = [cluster::trials(), backup::trials(), reseal::trials()];
 
     common::run(
         cases.into_iter().flatten().collect(),

@@ -455,6 +455,23 @@ pub fn seal(key: &config::MasterKey, context: &str, plain: &[u8]) -> Result<Vec<
 /// # Ok::<(), secret::Error>(())
 /// ```
 pub fn open(key: &config::MasterKey, context: &str, sealed: &[u8]) -> Result<Opened> {
+    let opened = decrypt(key.bytes(), context, sealed);
+
+    // The cipher proves which key is the right one, so trying both is safe.
+    match (opened, key.other_bytes()) {
+        (Err(Error::Open), Some(other)) => decrypt(other, context, sealed),
+        (opened, _) => opened,
+    }
+}
+
+/// Tells whether the first of the two master keys opens a value, so that nothing about it
+/// needs the other one.
+pub(crate) fn opens_first(key: &config::MasterKey, context: &str, sealed: &[u8]) -> bool {
+    decrypt(key.bytes(), context, sealed).is_ok()
+}
+
+/// Opens a value with one key.
+fn decrypt(key: &[u8; 32], context: &str, sealed: &[u8]) -> Result<Opened> {
     let Some((&key_id, rest)) = sealed.split_first() else {
         return Err(Error::Malformed);
     };
@@ -468,7 +485,7 @@ pub fn open(key: &config::MasterKey, context: &str, sealed: &[u8]) -> Result<Ope
     }
 
     let nonce: [u8; NONCE_BYTES] = nonce.try_into().map_err(|_| Error::Malformed)?;
-    let cipher = chacha20poly1305::XChaCha20Poly1305::new(key.bytes().into());
+    let cipher = chacha20poly1305::XChaCha20Poly1305::new(key.into());
     let payload = chacha20poly1305::aead::Payload {
         msg: ciphertext,
         aad: context.as_bytes(),

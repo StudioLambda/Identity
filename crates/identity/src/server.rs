@@ -39,6 +39,7 @@ use crate::oauth;
 use crate::outbound;
 use crate::page;
 use crate::password;
+use crate::reseal;
 use crate::store;
 use crate::userinfo;
 
@@ -502,7 +503,9 @@ async fn prepare(state: State, started: std::time::Instant) {
     let rotation = key::keep_rotating(&state.store, settings);
     let cleanup = cleanup::keep_clean(&state.store, settings);
 
-    tokio::join!(refresh, rotation, cleanup);
+    let resealing = reseal::keep_resealing(&state);
+
+    tokio::join!(refresh, rotation, cleanup, resealing);
 }
 
 /// Applies the migrations, creates the first signing keys where none exist, loads the

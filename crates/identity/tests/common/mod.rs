@@ -661,21 +661,19 @@ pub struct Guarded {
 /// Creates a [`Guarded`] user. The app was confirmed a while ago, so the code of this moment
 /// is still good.
 pub async fn guarded(store: &store::Store) -> Guarded {
+    guarded_with(store, &settings("unused").build().unwrap()).await
+}
+
+/// Creates a [`Guarded`] user on an instance that has these settings.
+pub async fn guarded_with(store: &store::Store, settings: &config::Settings) -> Guarded {
     let person = person(store).await;
-    let settings = settings("unused").build().unwrap();
     let before = store::now() - 600;
-    let enrollment = totp::enroll(
-        store,
-        &settings,
-        &person.user.id,
-        &person.user.email,
-        before,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let enrollment = totp::enroll(store, settings, &person.user.id, &person.user.email, before)
+        .await
+        .unwrap()
+        .unwrap();
     let code = totp_code(&enrollment.secret, before);
-    let confirmed = totp::confirm(store, &settings, &person.user.id, &code, before).await;
+    let confirmed = totp::confirm(store, settings, &person.user.id, &code, before).await;
 
     let totp::Confirmation::Confirmed(codes) = confirmed.unwrap() else {
         panic!("the first code was refused");

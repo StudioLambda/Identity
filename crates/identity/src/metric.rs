@@ -29,6 +29,7 @@ use axum::response;
 use axum::routing;
 
 use crate::client;
+use crate::reseal;
 use crate::server;
 
 /// The path of the metrics.
@@ -166,6 +167,10 @@ struct Counts {
 
     /// The messages by what became of them.
     emails: BTreeMap<Email, u64>,
+
+    /// What the last walk through the sealed values found, on the instance that leads and
+    /// while the master key is changed.
+    resealing: Option<reseal::Found>,
 }
 
 /// The counts of one instance. A clone shares them.
@@ -235,6 +240,11 @@ impl Registry {
         *self.lock().tokens.entry(grant.as_str()).or_default() += 1;
     }
 
+    /// Notes what a walk through the sealed values found, or that this instance does not walk.
+    pub(crate) fn set_under_other_key(&self, found: Option<reseal::Found>) {
+        self.lock().resealing = found;
+    }
+
     /// Counts what became of a message.
     pub(crate) fn count_email(&self, outcome: Email) {
         *self.lock().emails.entry(outcome).or_default() += 1;
@@ -297,6 +307,14 @@ impl Registry {
             let labels = format!(r#"{{outcome="{}"}}"#, outcome.as_str());
 
             text.sample("identity_emails_total", &labels, count);
+        }
+
+        if let Some(found) = counts.resealing {
+            text.gauge(
+                "identity_values_under_other_key",
+                "Sealed values that the last walk found under the other master key.",
+                found.under_other_key,
+            );
         }
 
         text.0

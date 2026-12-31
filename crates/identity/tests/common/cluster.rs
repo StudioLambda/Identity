@@ -222,6 +222,11 @@ impl Node {
         );
     }
 
+    /// Changes the master key that the node has from its next start on.
+    pub fn set_master_key(&mut self, master_key: config::MasterKey) {
+        self.settings.master_key = master_key;
+    }
+
     /// Returns the settings the node runs with.
     pub fn settings(&self) -> &config::Settings {
         &self.settings

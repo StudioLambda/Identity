@@ -50,7 +50,7 @@ struct View {
     /// - Groups: `group_created`, `group_updated`, `group_deleted`, `member_added`,
     ///   `member_removed`
     /// - Clients: `client_created`, `client_updated`, `client_deleted`, `client_secret_rotated`
-    /// - Keys: `key_prepared`, `key_promoted`, `key_dropped`
+    /// - Keys: `key_prepared`, `key_promoted`, `key_dropped`, `secrets_resealed`
     /// - Brand: `brand_updated`
     /// - Email: `email_sent`, `email_failed`
     kind: String,

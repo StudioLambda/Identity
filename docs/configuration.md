@@ -31,7 +31,8 @@ Give every instance the same file. It is read at the start, so a change needs a 
 | Variable                       | Default        | What it is                                                                                   |
 | ------------------------------ | -------------- | -------------------------------------------------------------------------------------------- |
 | `IDENTITY_ISSUER`              | required       | The public address, such as `https://id.example.com`. It has no path, and only a loopback host may use `http`. Every token carries it, so it cannot change later |
-| `IDENTITY_MASTER_KEY`          | required       | 64 hexadecimal characters from `openssl rand -hex 32`. It seals the secrets in the store. It cannot change later, so keep a copy |
+| `IDENTITY_MASTER_KEY`          | required       | 64 hexadecimal characters from `openssl rand -hex 32`. It seals the secrets in the store. Keep a copy. To change it, follow [the guide](backup.md#changing-the-master-key) |
+| `IDENTITY_OTHER_MASTER_KEY`    | none           | Another master key, which only opens, [while the key is changed](backup.md#changing-the-master-key) |
 | `IDENTITY_DATA_DIR`            | `data`         | The directory of the store. The image sets `/data`                                           |
 | `IDENTITY_LISTEN`              | `0.0.0.0:8080` | The address the HTTP server listens on                                                       |
 | `IDENTITY_TRUSTED_PROXIES`     | none           | The networks of your proxy, separated by commas, such as `10.0.0.0/8`. Only their `X-Forwarded-For` is believed |

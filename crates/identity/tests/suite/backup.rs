@@ -19,6 +19,9 @@ use axum::extract;
 use axum::http;
 use axum::response::IntoResponse;
 use identity::backup;
+use identity::config;
+use identity::key;
+use identity::reseal;
 use identity::store;
 use identity::user;
 use tower::ServiceExt;
@@ -321,7 +324,12 @@ async fn node_is_restored_from_the_encrypted_copy_in_a_bucket(_app: common::App)
     store.close().await.unwrap();
 
     let second = common::TempDir::new();
+    let new = config::MasterKey::new([9; 32]);
+    let keys = new.clone().with_other(&config::MasterKey::new([7; 32]));
+
+    // The master key was changed since. The one of the copy is the other one now.
     let settings = common::settings(second.path())
+        .master_key(keys.clone())
         .backup(plan)
         .restore(backup::Source::Object(name));
     let restored = store::Store::open(&settings.build().unwrap())
@@ -330,6 +338,11 @@ async fn node_is_restored_from_the_encrypted_copy_in_a_bucket(_app: common::App)
 
     restored.migrate().await.unwrap();
     assert_restored(&app_over(&restored).await, &before).await;
+
+    let found = reseal::run_once(&restored, &keys).await.unwrap();
+
+    assert_ne!(found.under_other_key, 0);
+    assert!(key::load(&restored, &new).await.is_ok());
 }
 
 async fn store_does_not_open_with_a_schedule_out_of_range(_app: common::App) {
