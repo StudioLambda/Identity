@@ -9,8 +9,8 @@ groups, passwords, sessions, the login page, one-time links, the first administr
 authorization code flow with PKCE, refresh tokens, client credentials, consent, UserInfo, revocation,
 introspection, logout, the cleanup of expired rows, scheduled key rotation, a master key that can be changed, a second factor at login (TOTP and
 recovery codes), passkeys, limits on failed logins and on requests per address, a brand (a primary color and a logo), clients that are limited to
-some groups, tokens for your own APIs, email over SMTP for links and forgotten passwords, and open sign-up. The management API covers users, groups,
-clients, APIs, keys, the brand, who can sign up, the audit log and a user's own account, and has a Rust client. The opt-in console is a client of that API. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
+some groups, tokens for your own APIs, email over SMTP for links and forgotten passwords, open sign-up, and logins with other providers (Google, GitHub or any with OpenID Connect). The management API covers users, groups,
+clients, APIs, keys, the brand, who can sign up, the providers, the audit log and a user's own account, and has a Rust client. The opt-in console is a client of that API. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
 the GitHub milestones have the order of the work.
 
 ## Principles
@@ -52,6 +52,7 @@ say so to change one.
 | Crates            | Never on crates.io: `publish = false` in every crate      | Erik decided it. Identity ships as a container image                          |
 | Email             | Optional, over SMTP. Without it, the API returns the links | No outbound dependency for whoever does not want one                          |
 | Sign-up           | By invitation, until an administrator or a setting opens it | Each company decides. It needs email, which proves the address                |
+| Other providers   | Added by an administrator, closed until they open them    | GitHub is the only one with code of its own. Who may get in is their decision |
 | Migrations        | At start, through the Raft log, once for the cluster      | An embedded store has no database for a separate command to connect to        |
 | TLS               | Terminated by the proxy. Identity listens on plain HTTP   | Fewer dependencies and a smaller image                                        |
 | HTTP client       | reqwest with rustls and ring, in the Rust client only     | The most used, and ring is already built. aws-lc would be a second one        |
@@ -100,6 +101,9 @@ the root `Cargo.toml`.
 
 - A column that holds a sealed value has `sealed` in its name and is in `reseal::COLUMNS`, or changing the master key would
   lose it. A test compares the two.
+
+- An account at a provider is a row of `connections`, known by its subject and never by its address. `connection.rs` alone
+  decides whose user it is. `federation.rs` talks to the provider, and `login/federated.rs` has the pages.
 
 - Who may use a client is decided by `client::admits` alone, in the authorization, token and introspection endpoints. A new
   way to get tokens for a person calls it too. A field of a change that can also be removed is a `change::Field`.

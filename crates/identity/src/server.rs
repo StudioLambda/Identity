@@ -26,6 +26,7 @@ use crate::consent;
 use crate::cors;
 use crate::exchange;
 use crate::factor;
+use crate::federation;
 use crate::forgot;
 use crate::introspect;
 use crate::key;
@@ -163,6 +164,9 @@ pub struct State {
     /// The one way to call other servers.
     outbound: outbound::Client,
 
+    /// What the providers say about themselves.
+    providers: federation::Directory,
+
     /// Sends email, when the settings have a mail server.
     mailer: mail::Mailer,
 
@@ -201,6 +205,7 @@ impl State {
             keys,
             passwords,
             outbound,
+            providers: federation::Directory::default(),
             mailer,
             limiter: per_minute.map(limiter::Limiter::new),
             metrics: metric::Registry::new(),
@@ -319,6 +324,20 @@ impl State {
     /// ```
     pub fn outbound(&self) -> &outbound::Client {
         &self.outbound
+    }
+
+    /// Returns what the providers say about themselves, as this instance read it.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(state: &identity::server::State) {
+    /// let directory = state.providers();
+    /// # let _ = directory;
+    /// # }
+    /// ```
+    pub fn providers(&self) -> &federation::Directory {
+        &self.providers
     }
 
     /// Returns the limiter of requests per address, or `None` when the settings turn it

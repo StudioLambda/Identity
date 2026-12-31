@@ -72,7 +72,10 @@ pub(super) fn routes() -> OpenApiRouter<server::State> {
 /// A password alone signs in to an account that only has a passkey. Whoever stole it could
 /// otherwise add a factor of their own and manage with that one, which is what the second
 /// factor is there to stop. An account with no factor passes, or nobody could add the first.
-async fn check_factor_change(state: &server::State, person: &Person) -> Result<(), Problem> {
+pub(super) async fn check_factor_change(
+    state: &server::State,
+    person: &Person,
+) -> Result<(), Problem> {
     if !person.needs_second_factor(state).await? {
         return Ok(());
     }
@@ -548,7 +551,7 @@ async fn remove_passkey(
         }
         passkey::Removal::NotFound => Err(Problem::not_found()),
         passkey::Removal::LastWayIn => Err(Problem::conflict(
-            "the account has no password, so its last passkey has to stay",
+            "it is the only way to sign in to this account",
         )),
     }
 }

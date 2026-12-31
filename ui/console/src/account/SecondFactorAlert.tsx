@@ -27,7 +27,7 @@ export function SecondFactorAlert({ account }: SecondFactorAlertProps) {
         status="warning"
         title="Sign in with your second factor"
         actions={<Button onClick={session.signOut}>Sign out</Button>}>
-        You signed in with your password alone. To manage Identity, sign out and use your{' '}
+        This login had no second factor. To manage Identity, sign out and use your{' '}
         {account.has_totp ? 'authenticator app' : 'passkey'}.
       </Alert>
     )

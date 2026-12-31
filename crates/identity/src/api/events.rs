@@ -52,6 +52,8 @@ struct View {
     /// - Clients: `client_created`, `client_updated`, `client_deleted`, `client_secret_rotated`
     /// - APIs: `api_created`, `api_updated`, `api_deleted`
     /// - Keys: `key_prepared`, `key_promoted`, `key_dropped`, `secrets_resealed`
+    /// - Providers: `provider_created`, `provider_updated`, `provider_deleted`,
+    ///   `connection_added`, `connection_removed`
     /// - Brand: `brand_updated`
     /// - Sign-up: `sign_up_updated`
     /// - Email: `email_sent`, `email_failed`

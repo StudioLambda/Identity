@@ -138,6 +138,21 @@ pub(crate) enum Kind {
     /// A signing key was deleted.
     KeyDropped,
 
+    /// A provider to sign in with was added.
+    ProviderCreated,
+
+    /// A provider changed.
+    ProviderUpdated,
+
+    /// A provider was deleted, with every connection to it.
+    ProviderDeleted,
+
+    /// An account at a provider signs a user in from now on.
+    ConnectionAdded,
+
+    /// An account at a provider does not sign its user in any more.
+    ConnectionRemoved,
+
     /// Values were sealed again, because the master key is changed.
     SecretsResealed,
 
@@ -194,6 +209,11 @@ impl Kind {
             Self::KeyPrepared => "key_prepared",
             Self::KeyPromoted => "key_promoted",
             Self::KeyDropped => "key_dropped",
+            Self::ProviderCreated => "provider_created",
+            Self::ProviderUpdated => "provider_updated",
+            Self::ProviderDeleted => "provider_deleted",
+            Self::ConnectionAdded => "connection_added",
+            Self::ConnectionRemoved => "connection_removed",
             Self::SecretsResealed => "secrets_resealed",
             Self::BrandUpdated => "brand_updated",
             Self::SignUpUpdated => "sign_up_updated",
@@ -377,7 +397,8 @@ pub(crate) async fn list(
             COALESCE(
                 (SELECT email FROM users WHERE users.id = subject),
                 (SELECT name FROM clients WHERE clients.id = subject),
-                (SELECT name FROM groups WHERE groups.id = subject)
+                (SELECT name FROM groups WHERE groups.id = subject),
+                (SELECT name FROM providers WHERE providers.id = subject)
             ) AS subject_name
         FROM events
         WHERE (?1 IS NULL OR id < ?1)

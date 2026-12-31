@@ -6,6 +6,7 @@ import { ConsentList } from 'console:components/ConsentList'
 import { Panel } from 'console:components/Panel'
 import { SessionList } from 'console:components/SessionList'
 import { type PageProps } from 'console:pages/pages'
+import { UserConnections } from 'console:users/UserConnections'
 import { UserFactors } from 'console:users/UserFactors'
 import { UserGroups } from 'console:users/UserGroups'
 import { UserProfile } from 'console:users/UserProfile'
@@ -23,6 +24,7 @@ export function UserPage({ id }: PageProps) {
 
   get('/users/{user_id}/groups', { path, query: { limit: 200 } })
   get('/users/{user_id}/factors', { path })
+  get('/users/{user_id}/connections', { path })
   get('/instance', {})
   get('/attributes', {})
 
@@ -49,6 +51,7 @@ export function UserPage({ id }: PageProps) {
       <Panel title="Apps with access" description="What they agreed to when an app asked.">
         <ConsentList consents={consents} removeAction={removeConsent} />
       </Panel>
+      <UserConnections userId={id} />
       <Panel title="Sessions">
         <SessionList sessions={sessions} endAction={endSession} />
       </Panel>
