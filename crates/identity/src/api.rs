@@ -40,6 +40,7 @@ pub(crate) use problem::Problem;
 
 pub(crate) mod account;
 mod apis;
+mod attributes;
 mod brand;
 mod clients;
 mod consents;
@@ -98,6 +99,7 @@ fn resources() -> OpenApiRouter<server::State> {
         .merge(groups::routes())
         .merge(instance::routes())
         .merge(apis::routes())
+        .merge(attributes::routes())
         .merge(keys::routes())
         .merge(users::routes())
 }

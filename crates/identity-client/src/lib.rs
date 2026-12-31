@@ -7,6 +7,7 @@
 //! - [`Client::groups`]: groups of users.
 //! - [`Client::clients`]: the applications.
 //! - [`Client::apis`]: the APIs that accept access tokens.
+//! - [`Client::attributes`]: what the deployment keeps about its users.
 //! - [`Client::keys`]: the signing keys.
 //! - [`Client::events`]: the audit log.
 //! - [`Client::brand`]: the primary color and the logo.
@@ -41,6 +42,7 @@
 
 pub mod account;
 pub mod apis;
+pub mod attributes;
 pub mod brand;
 pub mod client;
 pub mod clients;

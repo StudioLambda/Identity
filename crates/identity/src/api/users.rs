@@ -15,6 +15,7 @@ use super::account;
 use super::contract::Conflict;
 use super::contract::Id;
 use super::groups;
+use crate::attribute;
 use crate::event;
 use crate::link;
 use crate::mail;
@@ -46,6 +47,7 @@ pub(super) fn routes() -> OpenApiRouter<server::State> {
         "has_password": true,
         "disabled": false,
         "disabled_at": null,
+        "attributes": { "department": "Research" },
         "created_at": "2026-12-30T10:00:00Z",
         "updated_at": "2026-12-30T10:00:00Z"
     }),
@@ -75,6 +77,10 @@ pub(super) struct View {
     #[schema(required, value_type = Option<String>, format = "date-time")]
     disabled_at: Option<Time>,
 
+    /// The values of the attributes that the user has one for, by name.
+    #[schema(value_type = std::collections::BTreeMap<String, String>)]
+    attributes: attribute::Values,
+
     /// When the user was created.
     created_at: Time,
 
@@ -82,9 +88,10 @@ pub(super) struct View {
     updated_at: Time,
 }
 
-/// Describes a user.
-impl From<user::User> for View {
-    fn from(user: user::User) -> Self {
+/// Provides describing users.
+impl View {
+    /// Describes a user with these attributes.
+    fn new(user: user::User, attributes: attribute::Values) -> Self {
         Self {
             disabled: user.is_disabled(),
             id: user.id,
@@ -93,9 +100,26 @@ impl From<user::User> for View {
             name: user.name,
             has_password: user.has_password,
             disabled_at: user.disabled_at.map(Time),
+            attributes,
             created_at: Time(user.created_at),
             updated_at: Time(user.updated_at),
         }
+    }
+
+    /// Describes users, and reads the attributes of all of them at once.
+    pub(super) async fn of(
+        state: &server::State,
+        users: Vec<user::User>,
+    ) -> Result<Vec<Self>, Problem> {
+        let ids: Vec<&str> = users.iter().map(|user| user.id.as_str()).collect();
+        let mut attributes = attribute::of_users(state.store(), &ids).await?;
+        let views = users.into_iter().map(|user| {
+            let values = attributes.remove(&user.id).unwrap_or_default();
+
+            Self::new(user, values)
+        });
+
+        Ok(views.collect())
     }
 }
 
@@ -134,7 +158,7 @@ async fn list(
     extract::State(state): extract::State<server::State>,
 ) -> Result<axum::Json<List<View>>, Problem> {
     let found = user::list(state.store(), &filter.search, &paging.page()).await?;
-    let views = found.into_iter().map(View::from).collect();
+    let views = View::of(&state, found).await?;
 
     Ok(axum::Json(paging.list(views, |view| &view.id)))
 }
@@ -157,6 +181,11 @@ struct Create {
     #[schema(default = false)]
     #[serde(default)]
     email_verified: bool,
+
+    /// The values of attributes, by name.
+    #[schema(value_type = std::collections::BTreeMap<String, String>)]
+    #[serde(default)]
+    attributes: attribute::Values,
 }
 
 /// Create a user
@@ -180,15 +209,25 @@ async fn create(
     let draft = user::Draft::new(body.email)
         .with_name(body.name)
         .email_verified(body.email_verified);
+    let names: Vec<String> = body.attributes.keys().cloned().collect();
+    let given = body.attributes.into_iter();
+    let values: attribute::Changes = given.map(|(name, value)| (name, Some(value))).collect();
+
+    // Before the user is there, or a wrong value would leave one behind.
+    attribute::check(state.store(), &values).await?;
+
     let created = user::create(state.store(), &draft, store::now()).await?;
+    let attributes = write_attributes(&state, &created.id, &values).await?;
 
     let entry = admin
         .event(event::Kind::UserCreated)
         .subject(created.id.as_str());
 
-    event::record(state.store(), entry).await;
+    event::record(state.store(), with_names(entry, names)).await;
 
-    Ok((http::StatusCode::CREATED, axum::Json(created.into())))
+    let view = View::new(created, attributes);
+
+    Ok((http::StatusCode::CREATED, axum::Json(view)))
 }
 
 /// Read a user
@@ -204,8 +243,34 @@ async fn show(
     extract::Path(id): extract::Path<String>,
 ) -> Result<axum::Json<View>, Problem> {
     let user = existing(&state, &id).await?;
+    let attributes = write_attributes(&state, &id, &attribute::Changes::new()).await?;
 
-    Ok(axum::Json(user.into()))
+    Ok(axum::Json(View::new(user, attributes)))
+}
+
+/// Adds the names of the attributes that changed to an event, and never their values.
+fn with_names(entry: event::Entry, names: Vec<String>) -> event::Entry {
+    if names.is_empty() {
+        return entry;
+    }
+
+    entry.detail("attributes", names)
+}
+
+/// Changes the attributes of a user, when there is something to change, and returns all of
+/// them.
+async fn write_attributes(
+    state: &server::State,
+    id: &str,
+    changes: &attribute::Changes,
+) -> Result<attribute::Values, Problem> {
+    if !changes.is_empty() {
+        return Ok(attribute::set(state.store(), id, changes).await?);
+    }
+
+    let mut values = attribute::of_users(state.store(), &[id]).await?;
+
+    Ok(values.remove(id).unwrap_or_default())
 }
 
 /// The body that changes a user. A field that is left out stays as it is.
@@ -232,6 +297,12 @@ struct Update {
     #[schema(value_type = bool)]
     #[serde(default, deserialize_with = "super::present")]
     disabled: Option<bool>,
+
+    /// New values of attributes, by name. `null` removes the one there is, and an attribute
+    /// that is not named keeps its value.
+    #[schema(value_type = std::collections::BTreeMap<String, Option<String>>)]
+    #[serde(default)]
+    attributes: attribute::Changes,
 }
 
 /// Change a user
@@ -259,7 +330,13 @@ async fn update(
         ("name", body.name.is_some()),
         ("email_verified", body.email_verified.is_some()),
         ("disabled", body.disabled.is_some()),
+        ("attributes", !body.attributes.is_empty()),
     ]);
+    let names: Vec<String> = body.attributes.keys().cloned().collect();
+
+    // Before anything is written, so a change is made whole or not at all.
+    attribute::check(state.store(), &body.attributes).await?;
+
     let changes = user::Changes {
         email: body.email,
         email_verified: body.email_verified,
@@ -268,6 +345,7 @@ async fn update(
     };
     let updated = user::update(state.store(), &id, &changes, store::now()).await?;
     let user = updated.ok_or_else(Problem::not_found)?;
+    let attributes = write_attributes(&state, &id, &body.attributes).await?;
 
     let entry = admin
         .event(event::Kind::UserUpdated)
@@ -275,9 +353,9 @@ async fn update(
         .detail("fields", fields)
         .detail("disabled", user.is_disabled());
 
-    event::record(state.store(), entry).await;
+    event::record(state.store(), with_names(entry, names)).await;
 
-    Ok(axum::Json(user.into()))
+    Ok(axum::Json(View::new(user, attributes)))
 }
 
 /// Delete a user

@@ -52,7 +52,7 @@ const ABOUT: &str = include_str!("about.md");
 const SCHEME: &str = "identity";
 
 /// The tags, with what each is about. The first segment of a path is its tag.
-const TAGS: [(&str, &str); 10] = [
+const TAGS: [(&str, &str); 11] = [
     ("Users", "The people who sign in."),
     (
         "Groups",
@@ -66,6 +66,10 @@ const TAGS: [(&str, &str); 10] = [
         "APIs",
         "The services that accept access tokens, and the scopes they define.",
     ),
+    (
+        "Attributes",
+        "What the deployment keeps about its users, such as a department.",
+    ),
     ("Keys", "The keys that sign tokens."),
     ("Events", "The record of who did what."),
     (
@@ -78,7 +82,7 @@ const TAGS: [(&str, &str); 10] = [
 ];
 
 /// What the ids in the paths are.
-const IDS: [(&str, &str); 7] = [
+const IDS: [(&str, &str); 8] = [
     ("user_id", "The id of a user."),
     (
         "session_id",
@@ -90,6 +94,7 @@ const IDS: [(&str, &str); 7] = [
         "The id of a client: 1 to 64 letters, digits, `-`, `_` or `.`.",
     ),
     ("api_id", "The id of an API."),
+    ("attribute_name", "The name of an attribute."),
     ("factor_id", "The id of a factor, of any kind."),
     ("passkey_id", "The id of a passkey."),
 ];
@@ -574,7 +579,7 @@ impl PartialSchema for Scope {
         ObjectBuilder::new()
             .schema_type(Type::String)
             .description(Some(format!(
-                "A scope that an API of the deployment defines, or one that is built in: `{built_in}`."
+                "A scope that an API of the deployment defines, the name of an attribute that does not go with `profile`, or one that is built in: `{built_in}`."
             )))
             .examples(["openid", "orders:read"])
             .into()

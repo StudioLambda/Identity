@@ -46,9 +46,16 @@ export function Profile({ account, children }: ProfileProps) {
             ))
       }
       facts={
-        <DescriptionItem term="Here since">
-          <LocalTime value={account.created_at} format={{ dateStyle: 'medium' }} />
-        </DescriptionItem>
+        <>
+          {Object.entries(account.attributes).map(([name, value]) => (
+            <DescriptionItem key={name} term={name}>
+              {value}
+            </DescriptionItem>
+          ))}
+          <DescriptionItem term="Here since">
+            <LocalTime value={account.created_at} format={{ dateStyle: 'medium' }} />
+          </DescriptionItem>
+        </>
       }
       actions={
         <Button command="show-modal" commandFor="edit-name">

@@ -96,8 +96,10 @@ export function ClientPage({ id }: PageProps) {
   get('/groups', { query: { limit: 200 } })
 
   const readingApis = get('/apis', { query: { limit: 200 } })
+  const readingAttributes = get('/attributes', {})
   const client = use(reading)
   const { data: apis } = use(readingApis)
+  const { data: attributes } = use(readingAttributes)
 
   async function save(data: FormData) {
     await send('patch', '/clients/{client_id}', { path, body: readClient(data) })
@@ -174,7 +176,7 @@ export function ClientPage({ id }: PageProps) {
           <AbilityList title="It can" abilities={client.grants.map((grant) => grants[grant])} />
           <AbilityList
             title="It may ask for"
-            abilities={client.scopes.map((scope) => describeScope(scope, apis))}
+            abilities={client.scopes.map((scope) => describeScope(scope, apis, attributes))}
           />
         </Grid>
       </Panel>

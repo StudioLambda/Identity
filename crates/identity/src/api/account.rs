@@ -17,6 +17,7 @@ use super::Person;
 use super::Problem;
 use super::Time;
 use super::contract::Id;
+use crate::attribute;
 use crate::event;
 use crate::login;
 use crate::mail;
@@ -58,6 +59,7 @@ pub(super) fn routes() -> OpenApiRouter<server::State> {
         "recovery_codes_left": 0,
         "needs_second_factor": false,
         "groups": ["admins"],
+        "attributes": { "department": "Research" },
         "can_change_email": true,
         "created_at": "2026-12-30T10:00:00Z",
         "updated_at": "2026-12-30T10:00:00Z"
@@ -98,6 +100,11 @@ struct View {
     /// The names of your groups.
     groups: Vec<String>,
 
+    /// What the deployment keeps about you besides, by name. Only an administrator can change
+    /// it.
+    #[schema(value_type = std::collections::BTreeMap<String, String>)]
+    attributes: attribute::Values,
+
     /// When the user was created.
     created_at: Time,
 
@@ -112,6 +119,8 @@ impl View {
         let needs_second_factor = person.needs_second_factor(state).await?;
         let user = person.user;
         let groups = user::groups_of(state.store(), &user.id).await?;
+        let mut values = attribute::of_users(state.store(), &[&user.id]).await?;
+        let attributes = values.remove(&user.id).unwrap_or_default();
         let factor = totp::find(state.store(), &user.id)
             .await?
             .filter(totp::Factor::is_confirmed);
@@ -127,6 +136,7 @@ impl View {
             needs_second_factor,
             can_change_email: can_change_email(state),
             groups,
+            attributes,
             created_at: Time(user.created_at),
             updated_at: Time(user.updated_at),
         })

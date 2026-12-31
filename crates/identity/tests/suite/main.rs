@@ -10,6 +10,7 @@ mod access;
 mod account;
 mod admin_factor;
 mod api;
+mod attribute;
 mod authorize;
 mod backup;
 mod bootstrap;
@@ -69,6 +70,7 @@ fn main() -> std::process::ExitCode {
         account::cases(),
         admin_factor::cases(),
         api::cases(),
+        attribute::cases(),
         authorize::cases(),
         backup::cases(),
         bootstrap::cases(),

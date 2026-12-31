@@ -17,6 +17,7 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use axum::routing;
 
+use crate::attribute;
 use crate::brand;
 use crate::client;
 use crate::config;
@@ -132,6 +133,10 @@ pub enum Error {
     /// A client could not be read.
     #[error(transparent)]
     Client(#[from] client::Error),
+
+    /// An attribute could not be read.
+    #[error(transparent)]
+    Attribute(#[from] attribute::Error),
 
     /// An API could not be read.
     #[error(transparent)]

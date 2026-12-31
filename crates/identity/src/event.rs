@@ -120,6 +120,15 @@ pub(crate) enum Kind {
     /// An API was deleted.
     ApiDeleted,
 
+    /// An attribute was defined.
+    AttributeCreated,
+
+    /// The description of an attribute changed.
+    AttributeUpdated,
+
+    /// An attribute was deleted, with every value.
+    AttributeDeleted,
+
     /// A signing key was published to take over later.
     KeyPrepared,
 
@@ -176,6 +185,9 @@ impl Kind {
             Self::ApiCreated => "api_created",
             Self::ApiUpdated => "api_updated",
             Self::ApiDeleted => "api_deleted",
+            Self::AttributeCreated => "attribute_created",
+            Self::AttributeUpdated => "attribute_updated",
+            Self::AttributeDeleted => "attribute_deleted",
             Self::KeyPrepared => "key_prepared",
             Self::KeyPromoted => "key_promoted",
             Self::KeyDropped => "key_dropped",

@@ -106,7 +106,10 @@ async fn seed(tokens: usize) -> Result<(), Error> {
         .redirect_uri("https://app.example.com/callback");
 
     for grant in client::Grant::ALL {
-        draft = draft.grant(grant);
+        // Only a trusted client may exchange tokens.
+        if grant != client::Grant::TokenExchange {
+            draft = draft.grant(grant);
+        }
     }
 
     let created = client::create(&store, &draft, now).await?;

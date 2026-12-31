@@ -6,12 +6,14 @@ import {
   Palette,
   ScrollText,
   Server,
+  Tag,
   User,
   Users,
 } from 'lucide-react'
 import { AccountPage } from 'console:pages/AccountPage'
 import { ApiPage } from 'console:pages/ApiPage'
 import { ApisPage } from 'console:pages/ApisPage'
+import { AttributesPage } from 'console:pages/AttributesPage'
 import { BrandPage } from 'console:pages/BrandPage'
 import { ClientPage } from 'console:pages/ClientPage'
 import { ClientsPage } from 'console:pages/ClientsPage'
@@ -113,6 +115,13 @@ export const pages: readonly Page[] = [
     isForAdmins: true,
     List: ApisPage,
     Details: ApiPage,
+  },
+  {
+    name: 'attributes',
+    title: 'Attributes',
+    icon: <Tag size={18} />,
+    isForAdmins: true,
+    List: AttributesPage,
   },
   {
     name: 'keys',

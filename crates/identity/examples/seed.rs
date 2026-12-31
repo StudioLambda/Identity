@@ -66,7 +66,7 @@ async fn seed_user(
     Ok(())
 }
 
-/// Registers a confidential client with every scope and grant, and returns its credentials.
+/// Registers a confidential client with every scope and grant it may have, and returns its credentials.
 ///
 /// It is not trusted, so a login passes the consent page as well.
 async fn seed_client(
@@ -80,7 +80,10 @@ async fn seed_client(
     }
 
     for grant in client::Grant::ALL {
-        draft = draft.grant(grant);
+        // Only a trusted client may exchange tokens.
+        if grant != client::Grant::TokenExchange {
+            draft = draft.grant(grant);
+        }
     }
 
     for uri in std::env::args().skip(1) {

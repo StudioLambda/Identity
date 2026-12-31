@@ -18,6 +18,7 @@ use axum::routing;
 use hiqlite::macros::params;
 use hiqlite::macros::sql;
 
+use crate::attribute;
 use crate::authorize;
 use crate::client;
 use crate::event;
@@ -292,8 +293,11 @@ pub async fn list(store: &store::Store, user_id: &str, page: &store::Page) -> Re
     let query = sql!(
         "SELECT client_id, clients.name AS client_name, consents.scopes, granted_at, (
             SELECT json_group_array(json_object('name', name, 'description', description))
-            FROM api_scopes
-            WHERE instr(' ' || consents.scopes || ' ', ' ' || api_scopes.name || ' ') > 0
+            FROM (
+                SELECT name, description FROM api_scopes
+                UNION ALL SELECT name, description FROM attributes
+            ) AS known
+            WHERE instr(' ' || consents.scopes || ' ', ' ' || known.name || ' ') > 0
         ) AS described
         FROM consents JOIN clients ON clients.id = client_id
         WHERE user_id = ?1 AND client_id > ?2 AND trusted = 0
@@ -354,7 +358,7 @@ struct ConsentPage<'a> {
     email: &'a str,
 
     /// What the client will be able to do here, one line per scope.
-    scopes: Vec<&'static str>,
+    scopes: Vec<String>,
 
     /// The name of the API the client wants to use for the person, if there is one.
     api: Option<&'a str>,
@@ -490,11 +494,15 @@ async fn show(
         None => Vec::new(),
     };
     let built_in = scopes.iter().filter(|scope| oauth::is_scope(scope));
+    let mut described: Vec<String> = built_in.map(|scope| describe(scope).to_owned()).collect();
+
+    described.extend(attribute::describe(state.store(), scopes).await?);
+
     let form = ConsentPage {
         name: &question.user.name,
         client: &question.pending.client().name,
         email: &question.user.email,
-        scopes: built_in.map(|scope| describe(scope)).collect(),
+        scopes: described,
         api: api.map(|api| api.name.as_str()),
         api_scopes,
         csrf: csrf.field(),

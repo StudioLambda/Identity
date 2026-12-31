@@ -625,6 +625,7 @@ impl Login {
             email: about.email,
             email_verified: about.email_verified,
             groups: about.groups,
+            attributes: about.attributes,
         };
 
         let id_token = token::sign_id(&keys, client.signing_algorithm, &id)

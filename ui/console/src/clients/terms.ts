@@ -1,4 +1,4 @@
-import { type Api, type ClientKind, type GrantType } from 'console:api/schema'
+import { type Api, type Attribute, type ClientKind, type GrantType } from 'console:api/schema'
 
 /**
  * What each kind of client is, in words.
@@ -35,19 +35,26 @@ export const scopes: Readonly<Record<string, string>> = {
 /**
  * Says what a scope gives a client.
  *
- * @param scope - A scope of Identity or of an API.
+ * @param scope - A scope of Identity, of an API or of an attribute.
  * @param apis - The APIs that are registered.
- * @returns What it means, or its name when no API here has it.
+ * @param attributes - What is kept about people.
+ * @returns What it means, or its name when nothing here has it.
  *
  * @example
- * describeScope('orders:read', apis) // 'See your orders (Orders)'
+ * describeScope('orders:read', apis, attributes) // 'See your orders (Orders)'
  */
-export function describeScope(scope: string, apis: readonly Api[]) {
+export function describeScope(
+  scope: string,
+  apis: readonly Api[],
+  attributes: readonly Attribute[]
+) {
   const api = apis.find((api) => api.scopes.some(({ name }) => name === scope))
   const description = api?.scopes.find(({ name }) => name === scope)?.description
 
   if (description === undefined) {
-    return scopes[scope] ?? scope
+    const attribute = attributes.find(({ name }) => name === scope)
+
+    return scopes[scope] ?? attribute?.description ?? scope
   }
 
   return `${description} (${api?.name})`

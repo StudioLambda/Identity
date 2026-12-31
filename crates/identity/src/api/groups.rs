@@ -250,7 +250,7 @@ async fn members(
 ) -> Result<axum::Json<List<users::View>>, Problem> {
     let group = existing(&state, &id).await?;
     let found = user::members(state.store(), &group.id, &paging.page()).await?;
-    let views = found.into_iter().map(users::View::from).collect();
+    let views = users::View::of(&state, found).await?;
 
     Ok(axum::Json(paging.list(views, |view| &view.id)))
 }
