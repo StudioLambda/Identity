@@ -109,4 +109,4 @@ python3 "$suite/scripts/run-test-plan.py" --verbose --export-dir "$output" \
     --expected-skips-file "$here/expected-skips.json" \
     "oidcc-config-certification-test-plan" "$work/identity.json" \
     "oidcc-basic-certification-test-plan[server_metadata=discovery][client_registration=static_client]" "$work/identity.json" \
-    "oidcc-backchannel-rp-initiated-logout-certification-test-plan[client_registration=static_client]" "$work/identity.json"
+    "oidcc-backchannel-rp-initiated-logout-certification-test-plan[response_type=code][client_registration=static_client]" "$work/identity.json"
