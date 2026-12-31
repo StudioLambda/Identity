@@ -34,6 +34,7 @@
 //! - [`passkey`]: signing in with a key that a device keeps (WebAuthn).
 //! - [`password`]: the password policy, and Argon2id hashing behind a limit.
 //! - [`quota`]: how often something may be done, counted for the whole cluster.
+//! - [`reseal`]: changing the master key.
 //! - [`resource`]: the APIs that accept our tokens, and the scopes they define.
 //! - [`secret`]: random tokens, their digests, and sealing under the master key.
 //! - [`server`]: the HTTP server, its shared [`server::State`] and its routes.
@@ -79,6 +80,7 @@ pub mod page;
 pub mod passkey;
 pub mod password;
 pub mod quota;
+pub mod reseal;
 pub mod resource;
 pub mod secret;
 pub mod server;

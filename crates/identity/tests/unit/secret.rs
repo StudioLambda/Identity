@@ -152,3 +152,22 @@ fn an_empty_value_can_be_sealed() {
         b""
     );
 }
+
+#[test]
+fn both_master_keys_open_and_the_first_one_seals() {
+    let next = config::MasterKey::new([8; 32]);
+    let before = secret::seal(&key(), "row:1", b"value").unwrap();
+    let pair = next.clone().with_other(&key());
+    let after = secret::seal(&pair, "row:1", b"value").unwrap();
+
+    assert_eq!(
+        secret::open(&pair, "row:1", &before).unwrap().expose(),
+        b"value"
+    );
+    assert_eq!(
+        secret::open(&next, "row:1", &after).unwrap().expose(),
+        b"value"
+    );
+    assert!(secret::open(&key(), "row:1", &after).is_err());
+    assert!(secret::open(&pair, "row:2", &before).is_err());
+}

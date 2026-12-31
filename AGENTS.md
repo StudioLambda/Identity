@@ -7,7 +7,7 @@ ease of use.
 the HTTP server, the container image, key storage and rotation, JWKS, discovery, token signing, users and
 groups, passwords, sessions, the login page, one-time links, the first administrator, clients, the
 authorization code flow with PKCE, refresh tokens, client credentials, consent, UserInfo, revocation,
-introspection, logout, the cleanup of expired rows, scheduled key rotation, a second factor at login (TOTP and
+introspection, logout, the cleanup of expired rows, scheduled key rotation, a master key that can be changed, a second factor at login (TOTP and
 recovery codes), passkeys, limits on failed logins and on requests per address, a brand (a primary color and a logo), clients that are limited to
 some groups, and tokens for your own APIs. The management API covers users, groups,
 clients, APIs, keys, the brand, the audit log and a user's own account, and has a Rust client. The opt-in console is a client of that API. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
@@ -96,6 +96,9 @@ the root `Cargo.toml`.
   pages as `/assets/brand.css`, which nobody caches, and the console reads them from the API. So a change is on every page
   at once. Design derives the readable colors from it: never add a second color here.
 - A new setting is a constant in `config.rs`, in its list `NAMES`, and the settings file has it with that.
+
+- A column that holds a sealed value has `sealed` in its name and is in `reseal::COLUMNS`, or changing the master key would
+  lose it. A test compares the two.
 
 - Who may use a client is decided by `client::admits` alone, in the authorization, token and introspection endpoints. A new
   way to get tokens for a person calls it too. A field of a change that can also be removed is a `change::Field`.

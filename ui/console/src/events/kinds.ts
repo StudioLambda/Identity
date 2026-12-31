@@ -35,6 +35,7 @@ export const kinds = [
   'key_prepared',
   'key_promoted',
   'key_dropped',
+  'secrets_resealed',
   'brand_updated',
   'email_sent',
   'email_failed',

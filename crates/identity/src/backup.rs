@@ -356,8 +356,9 @@ impl Plan {
     }
 }
 
-/// The name Hiqlite writes into an encrypted copy, to say which key opens it.
-const KEY_ID: &str = "master-1";
+/// The name that every key had in the copies of version 0.1. It stands for the first key, so
+/// such a copy is restored with its own key as the first.
+const OLD_KEY_ID: &str = "master-1";
 
 /// Separates the key of the backups from every other use of the master key.
 const KEY_CONTEXT: &[u8] = b"identity backup encryption v1";
@@ -365,17 +366,43 @@ const KEY_CONTEXT: &[u8] = b"identity backup encryption v1";
 /// Returns the keys that encrypt and open the copies in the bucket.
 ///
 /// The key is derived from the master key, so there is no second secret to keep, and the
-/// master key itself never goes to another cipher.
+/// master key itself never goes to another cipher. The copy names the key it was made with,
+/// so one of the other master key opens too.
 fn encryption_keys(master_key: &config::MasterKey) -> hiqlite::s3::EncKeys {
+    let first = derive(master_key.bytes());
+    let name = name_of(&first);
+    let other = master_key.other_bytes().map(derive);
+    let mut enc_keys = vec![
+        (name.clone(), first.clone()),
+        (OLD_KEY_ID.to_owned(), first),
+    ];
+
+    enc_keys.extend(other.map(|key| (name_of(&key), key)));
+
+    hiqlite::s3::EncKeys {
+        enc_key_active: name,
+        enc_keys,
+    }
+}
+
+/// Derives the key of the copies from the bytes of a master key.
+fn derive(master_key: &[u8; 32]) -> Vec<u8> {
     let mut hasher = sha2::Sha256::new();
 
     hasher.update(KEY_CONTEXT);
-    hasher.update(master_key.bytes());
+    hasher.update(master_key);
 
-    let key = hasher.finalize().to_vec();
+    hasher.finalize().to_vec()
+}
 
-    hiqlite::s3::EncKeys {
-        enc_key_active: KEY_ID.to_owned(),
-        enc_keys: vec![(KEY_ID.to_owned(), key)],
-    }
+/// Returns the name of a key: the start of its digest, which tells nothing about the key.
+/// Hiqlite takes at most 20 characters.
+fn name_of(key: &[u8]) -> String {
+    let digest = sha2::Sha256::digest(key);
+    let start = digest
+        .iter()
+        .take(8)
+        .fold(0_u64, |start, byte| start << 8 | u64::from(*byte));
+
+    format!("key-{start:016x}")
 }

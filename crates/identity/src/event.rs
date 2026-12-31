@@ -129,6 +129,9 @@ pub(crate) enum Kind {
     /// A signing key was deleted.
     KeyDropped,
 
+    /// Values were sealed again, because the master key is changed.
+    SecretsResealed,
+
     /// The primary color or the logo changed.
     BrandUpdated,
 
@@ -176,6 +179,7 @@ impl Kind {
             Self::KeyPrepared => "key_prepared",
             Self::KeyPromoted => "key_promoted",
             Self::KeyDropped => "key_dropped",
+            Self::SecretsResealed => "secrets_resealed",
             Self::BrandUpdated => "brand_updated",
             Self::EmailSent => "email_sent",
             Self::EmailFailed => "email_failed",

@@ -36,7 +36,8 @@ Use this when every volume is lost, or to go back to an earlier state. What chan
 
 1. Stop every instance. None may keep running, or the old and the new data meet.
 2. Set `IDENTITY_RESTORE` on **every** instance, to the same value. With `file:`, only node 1 reads the file, so it only
-   has to be there. The master key must be the one the backup was taken under.
+   has to be there. The master key must be the one the backup was taken under. If it was changed since,
+   set that one as `IDENTITY_OTHER_MASTER_KEY`, and finish the change again.
 3. Start all of them together. Node 1 checks the backup and applies it. The others drop what they have and copy it from
    node 1.
 4. Once `/readyz` answers 200 everywhere, remove `IDENTITY_RESTORE`. A plain restart ignores it, because an instance
@@ -68,6 +69,41 @@ never ready. Its data is newer than any backup. Turn it into one:
 4. Stop the survivor and put its settings back. **Never start it with the reset set again**, least of all with others
    running.
 5. Restore every instance from that file, as above.
+
+## Changing the master key
+
+Do it when somebody who should not have the key may have seen it, or as often as your rules ask. Nobody is signed out
+and nothing stops.
+
+`IDENTITY_MASTER_KEY` seals and opens. `IDENTITY_OTHER_MASTER_KEY` only opens. While both are set, the instance that
+leads seals everything in the store again with the first one, at every interval of the cleanup.
+
+Restart the instances one at a time in each step, and wait for `/readyz` before the next one:
+
+1. Only for a cluster: set the new key as `IDENTITY_OTHER_MASTER_KEY` on every instance, so that all of them can open what
+   the first ones seal with it. A single instance starts at step 2.
+2. Swap the two: the new key is `IDENTITY_MASTER_KEY`, and the old one is `IDENTITY_OTHER_MASTER_KEY`.
+3. After the last restart, wait until the log of the instance that leads says `no value needs the other master key`. The
+   metric `identity_values_under_other_key` is then 0. With the default interval it takes ten minutes at most. The
+   audit log has `secrets_resealed` for each time that something was sealed again.
+4. Remove `IDENTITY_OTHER_MASTER_KEY`.
+
+On a single instance, with the settings in `identity.env`:
+
+```sh
+old=$(sed -n 's/^IDENTITY_MASTER_KEY=//p' identity.env)
+new=$(openssl rand -hex 32)
+
+sed -i "s/^IDENTITY_MASTER_KEY=.*/IDENTITY_MASTER_KEY=$new/" identity.env
+echo "IDENTITY_OTHER_MASTER_KEY=$old" >> identity.env
+```
+
+Then start the instance again with those settings.
+
+**Keep the old key as long as you keep a backup from before the change**, which is 7 days by default. A backup needs the
+key of its time: to restore one, set the old key as `IDENTITY_OTHER_MASTER_KEY`, and go on from step 3. A copy in a bucket
+that was made before the bucket names had the key in them, by version 0.1, is restored with its own key as
+`IDENTITY_MASTER_KEY`, and the key is changed afterwards.
 
 ## What is tested
 

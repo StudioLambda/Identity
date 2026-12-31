@@ -71,6 +71,9 @@ pub const LISTEN: &str = "IDENTITY_LISTEN";
 /// The variable that holds the master key, as 64 hexadecimal characters.
 pub const MASTER_KEY: &str = "IDENTITY_MASTER_KEY";
 
+/// The variable that holds another master key, which only opens, while the key is changed.
+pub const OTHER_MASTER_KEY: &str = "IDENTITY_OTHER_MASTER_KEY";
+
 /// The variable that holds the lifetime of an access token, in seconds.
 pub const ACCESS_TOKEN_TTL: &str = "IDENTITY_ACCESS_TOKEN_TTL";
 
@@ -175,11 +178,12 @@ pub const RESTORE: &str = "IDENTITY_RESTORE";
 
 /// Every setting that a variable or the settings file can hold: all but [`CONFIG`], which says
 /// where that file is.
-pub const NAMES: [&str; 44] = [
+pub const NAMES: [&str; 45] = [
     DATA_DIR,
     ISSUER,
     LISTEN,
     MASTER_KEY,
+    OTHER_MASTER_KEY,
     ACCESS_TOKEN_TTL,
     AUTHORIZATION_CODE_TTL,
     SESSION_TTL,
@@ -430,6 +434,9 @@ impl InvalidError {
 
 /// The key that seals what must be read back from the store: signing keys and TOTP secrets.
 ///
+/// While the key is changed there is another one beside it, which only opens. See
+/// [`crate::reseal`].
+///
 /// It is 32 random bytes, the same on every instance of a deployment. `Debug` never prints
 /// it, so it cannot reach a log through a formatted [`Settings`].
 ///
@@ -444,7 +451,13 @@ impl InvalidError {
 /// assert_eq!(format!("{key:?}"), "MasterKey(..)");
 /// ```
 #[derive(Clone, PartialEq, Eq)]
-pub struct MasterKey([u8; 32]);
+pub struct MasterKey {
+    /// The key that seals.
+    first: [u8; 32],
+
+    /// Another key that values may still be sealed with.
+    other: Option<[u8; 32]>,
+}
 
 /// Provides construction from bytes and access to them.
 impl MasterKey {
@@ -460,10 +473,47 @@ impl MasterKey {
     /// assert_eq!(key.bytes().len(), 32);
     /// ```
     pub fn new(bytes: [u8; 32]) -> Self {
-        Self(bytes)
+        Self {
+            first: bytes,
+            other: None,
+        }
     }
 
-    /// Returns the key bytes, for the cipher that seals and opens.
+    /// Adds another key that opens values and seals none: the one before, or the next one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let key = config::MasterKey::new([2; 32]).with_other(&config::MasterKey::new([1; 32]));
+    ///
+    /// assert!(key.has_other());
+    /// ```
+    #[must_use]
+    pub fn with_other(mut self, other: &Self) -> Self {
+        self.other = Some(other.first);
+
+        self
+    }
+
+    /// Tells whether there is another key that opens values.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert!(!identity::config::MasterKey::new([1; 32]).has_other());
+    /// ```
+    pub fn has_other(&self) -> bool {
+        self.other.is_some()
+    }
+
+    /// Returns the bytes of the other key.
+    pub(crate) fn other_bytes(&self) -> Option<&[u8; 32]> {
+        self.other.as_ref()
+    }
+
+    /// Returns the bytes of the key that seals.
     ///
     /// # Examples
     ///
@@ -475,14 +525,15 @@ impl MasterKey {
     /// assert_eq!(key.bytes()[0], 1);
     /// ```
     pub fn bytes(&self) -> &[u8; 32] {
-        &self.0
+        &self.first
     }
 }
 
 /// Clears the key bytes from memory when the key is dropped.
 impl Drop for MasterKey {
     fn drop(&mut self) {
-        zeroize::Zeroize::zeroize(&mut self.0);
+        zeroize::Zeroize::zeroize(&mut self.first);
+        zeroize::Zeroize::zeroize(&mut self.other);
     }
 }
 
@@ -511,7 +562,7 @@ impl FromStr for MasterKey {
             *byte = u8::from_str_radix(pair, 16).map_err(|_| invalid())?;
         }
 
-        Ok(Self(bytes))
+        Ok(Self::new(bytes))
     }
 }
 
@@ -1129,7 +1180,7 @@ impl Settings {
             .text(DATA_DIR)
             .unwrap_or_else(|| DEFAULT_DATA_DIR.to_owned());
         let issuer = variables.required(ISSUER)?;
-        let master_key = variables.required(MASTER_KEY)?.parse()?;
+        let master_key = variables.master_key()?;
         let mut builder = Self::builder(data_dir, issuer).master_key(master_key);
 
         if let Some(listen) = variables.parsed(LISTEN, "is not an address such as 0.0.0.0:8080")? {
@@ -1320,6 +1371,27 @@ impl Variables<'_> {
             brand::Logo::new(bytes).map_err(|error| InvalidError::new(LOGO, error.to_string()))?;
 
         Ok(Some(logo))
+    }
+
+    /// Reads the master key, and the other one while there is one.
+    fn master_key(&self) -> Result<MasterKey> {
+        let first: MasterKey = self.required(MASTER_KEY)?.parse()?;
+
+        let Some(other) = self.text(OTHER_MASTER_KEY) else {
+            return Ok(first);
+        };
+
+        let other: MasterKey = other.parse().map_err(|_| {
+            InvalidError::new(OTHER_MASTER_KEY, "must be 64 hexadecimal characters")
+        })?;
+
+        if other.bytes() == first.bytes() {
+            return Err(
+                InvalidError::new(OTHER_MASTER_KEY, "must differ from the master key").into(),
+            );
+        }
+
+        Ok(first.with_other(&other))
     }
 
     /// Reads everything about email into the builder.
