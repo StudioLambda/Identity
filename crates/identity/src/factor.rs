@@ -264,7 +264,7 @@ fn go_on(return_to: &str) -> Result<axum::response::Response, page::Error> {
 }
 
 /// Sends the browser to the login page, for a new login even when it has a session.
-fn sign_in_again(return_to: &str) -> axum::response::Response {
+pub(crate) fn sign_in_again(return_to: &str) -> axum::response::Response {
     let destination = page::local_destination(return_to).unwrap_or_default();
     let query = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("reauth", "1")

@@ -1,7 +1,8 @@
 //! Requests per client address, limited in the memory of each instance.
 //!
 //! The limit sheds a flood before it reaches a password hash or the store. It covers the
-//! paths that do the most work for a stranger: `/login`, `/oauth/token` and `/api`.
+//! paths that do the most work for a stranger: `/login`, `/device`, `/oauth/device`,
+//! `/oauth/token` and `/api`.
 //! [`limit`] runs in front of every route and answers 429 with `Retry-After` when an
 //! address has used up its share.
 //!
@@ -34,6 +35,7 @@ use axum::response::IntoResponse;
 use governor::clock::Clock;
 
 use crate::config;
+use crate::device;
 use crate::forgot;
 use crate::login;
 use crate::oauth;
@@ -276,20 +278,22 @@ fn parse_address(entry: &str) -> Option<IpAddr> {
     Some(address.to_canonical())
 }
 
-/// Tells whether `path` is the login page or one of the steps below it.
-fn is_login(path: &str) -> bool {
-    path.strip_prefix(login::PATH)
+/// Tells whether `path` is `page` or one of the steps below it.
+fn is_under(path: &str, page: &str) -> bool {
+    path.strip_prefix(page)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Tells whether `path` is a page that the limit covers, which answers in words.
 fn is_page(path: &str) -> bool {
-    is_login(path) || path == forgot::PATH
+    is_under(path, login::PATH) || is_under(path, device::page::PATH) || path == forgot::PATH
 }
 
 /// Tells whether the limit covers `path`.
 fn covers(path: &str) -> bool {
-    is_page(path) || path == oauth::TOKEN_PATH || path.starts_with("/api/")
+    let protocol = [oauth::TOKEN_PATH, oauth::DEVICE_PATH];
+
+    is_page(path) || protocol.contains(&path) || path.starts_with("/api/")
 }
 
 /// Finds out who sent a request, and refuses it when the address has used up its share.

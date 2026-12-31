@@ -99,6 +99,7 @@ client of the management API to remove the app.
 | --------------------------------- | ------------------- | ---------------------------------------------------------------------- |
 | `IDENTITY_ACCESS_TOKEN_TTL`       | `300`               | How long an access token and an ID token are valid                     |
 | `IDENTITY_AUTHORIZATION_CODE_TTL` | `60`                | How long an app has to exchange an authorization code                  |
+| `IDENTITY_DEVICE_CODE_TTL`        | `600`, ten minutes  | How long somebody has to approve the login of a device                 |
 | `IDENTITY_SESSION_TTL`            | `1209600`, 14 days  | The longest a session lives                                            |
 | `IDENTITY_SESSION_IDLE_TTL`       | `86400`, one day    | How long a session may stay unused. It cannot be longer than its life  |
 | `IDENTITY_EVENT_RETENTION`        | `7776000`, 90 days  | How long an entry of the audit log is kept. `0` keeps it for good      |

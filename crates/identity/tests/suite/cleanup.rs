@@ -36,6 +36,7 @@ crate::harness![
     failed_login_count_is_removed_when_it_is_forgotten_and_not_before,
     unanswered_passkey_challenges_are_removed,
     a_quota_is_removed_once_its_window_is_over,
+    device_codes_are_removed_at_their_expiry_and_not_before,
 ];
 
 /// A store that one test has to itself.
@@ -138,7 +139,7 @@ async fn refresh_token(app: &Private, owner: &Owner, expires_at: i64) -> String 
         panic!("the code was not redeemed: {redeemed:?}");
     };
 
-    let issued = grant::issue_refresh(&app.store, &granted, expires_at, now)
+    let issued = grant::issue_refresh(&app.store, &granted.origin(), expires_at, now)
         .await
         .unwrap()
         .unwrap();
@@ -503,6 +504,25 @@ async fn unanswered_passkey_challenges_are_removed(_app: common::App) {
 
     for (ceremony, left) in [(first, 0), (second, 0), (later, 1)] {
         let rows = count(&app.store, "passkey_ceremonies", "id", &ceremony.id).await;
+
+        assert_eq!(rows, left);
+    }
+}
+
+async fn device_codes_are_removed_at_their_expiry_and_not_before(_app: common::App) {
+    let app = Private::open().await;
+    let server = identity::server::State::new(settings(1), app.store.clone());
+    let router = identity::server::router(server);
+    let client = common::device_client(&app.store).await;
+
+    common::device_codes(&router, &client.id, "openid").await;
+
+    let now = store::now();
+
+    for (at, left) in [(now + 60, 1), (now + DAY, 0)] {
+        clean(&app, &settings(1), at).await;
+
+        let rows = count(&app.store, "device_codes", "client_id", &client.id).await;
 
         assert_eq!(rows, left);
     }

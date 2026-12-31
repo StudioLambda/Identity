@@ -334,8 +334,14 @@ pub async fn revoke(store: &store::Store, user_id: &str, client_id: &str) -> Res
     let consent = sql!("DELETE FROM consents WHERE user_id = ?1 AND client_id = ?2");
     let tokens = sql!("DELETE FROM refresh_tokens WHERE user_id = ?1 AND client_id = ?2");
     let codes = sql!("DELETE FROM authorization_codes WHERE user_id = ?1 AND client_id = ?2");
+    let devices = sql!("DELETE FROM device_codes WHERE user_id = ?1 AND client_id = ?2");
     let of = || params!(user_id.to_owned(), client_id.to_owned());
-    let batch = vec![(consent, of()), (tokens, of()), (codes, of())];
+    let batch = vec![
+        (consent, of()),
+        (tokens, of()),
+        (codes, of()),
+        (devices, of()),
+    ];
     let outcomes = store.client().txn(batch).await.map_err(Error::Store)?;
     let deleted = outcomes
         .into_iter()
@@ -343,6 +349,37 @@ pub async fn revoke(store: &store::Store, user_id: &str, client_id: &str) -> Res
         .map_err(Error::Store)?;
 
     Ok(deleted.first() == Some(&1))
+}
+
+/// What a client asks for, in words for the person who decides.
+pub(crate) struct Asks {
+    /// What it will be able to do here, one line per scope.
+    pub(crate) here: Vec<String>,
+
+    /// What it will be able to do in the API it asks for.
+    pub(crate) there: Vec<String>,
+}
+
+/// Provides putting scopes into words.
+impl Asks {
+    /// Describes scopes: the built-in ones, attributes, and those of `api`.
+    pub(crate) async fn of(
+        store: &store::Store,
+        scopes: &[String],
+        api: Option<&resource::Audience>,
+    ) -> std::result::Result<Self, page::Error> {
+        let built_in = scopes.iter().filter(|scope| oauth::is_scope(scope));
+        let mut here: Vec<String> = built_in.map(|scope| describe(scope).to_owned()).collect();
+
+        here.extend(attribute::describe(store, scopes).await?);
+
+        let there = match api {
+            Some(api) => resource::describe(store, &api.id, scopes).await?,
+            None => Vec::new(),
+        };
+
+        Ok(Self { here, there })
+    }
 }
 
 /// The page that asks.
@@ -487,24 +524,16 @@ async fn show(
     };
 
     let csrf = page::Csrf::issue(state.settings(), &headers)?;
-    let scopes = question.pending.scopes();
     let api = question.pending.api();
-    let api_scopes = match api {
-        Some(api) => resource::describe(state.store(), &api.id, scopes).await?,
-        None => Vec::new(),
-    };
-    let built_in = scopes.iter().filter(|scope| oauth::is_scope(scope));
-    let mut described: Vec<String> = built_in.map(|scope| describe(scope).to_owned()).collect();
-
-    described.extend(attribute::describe(state.store(), scopes).await?);
+    let asks = Asks::of(state.store(), question.pending.scopes(), api).await?;
 
     let form = ConsentPage {
         name: &question.user.name,
         client: &question.pending.client().name,
         email: &question.user.email,
-        scopes: described,
+        scopes: asks.here,
         api: api.map(|api| api.name.as_str()),
-        api_scopes,
+        api_scopes: asks.there,
         csrf: csrf.field(),
         return_to: &query.return_to,
     };

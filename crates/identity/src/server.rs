@@ -24,6 +24,7 @@ use crate::cleanup;
 use crate::config;
 use crate::consent;
 use crate::cors;
+use crate::device;
 use crate::exchange;
 use crate::factor;
 use crate::forgot;
@@ -168,6 +169,9 @@ pub struct State {
     /// The requests of each client address, or `None` when they are not limited.
     limiter: Option<limiter::Limiter>,
 
+    /// When each device that waits for a login last asked.
+    polls: device::Polls,
+
     /// What this instance counts, shared by every clone.
     metrics: metric::Registry,
 }
@@ -202,6 +206,7 @@ impl State {
             outbound,
             mailer,
             limiter: per_minute.map(limiter::Limiter::new),
+            polls: device::Polls::default(),
             metrics: metric::Registry::new(),
         }
     }
@@ -336,6 +341,19 @@ impl State {
         self.limiter.as_ref()
     }
 
+    /// Returns when each device that waits for a login last asked this instance.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(state: &identity::server::State) {
+    /// println!("{} devices wait", state.polls().tracked());
+    /// # }
+    /// ```
+    pub fn polls(&self) -> &device::Polls {
+        &self.polls
+    }
+
     /// Returns the counts of this instance.
     ///
     /// # Examples
@@ -384,6 +402,7 @@ pub fn router(state: State) -> axum::Router {
         .merge(exchange::routes())
         .merge(factor::routes())
         .merge(consent::routes())
+        .merge(device::page::routes())
         .merge(userinfo::routes())
         .merge(introspect::routes())
         .merge(logout::routes())

@@ -192,6 +192,26 @@ impl Grant {
             .ct_eq(self.code_challenge.as_bytes())
             .into()
     }
+
+    /// Returns what the refresh tokens of this grant stand for.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(granted: &identity::grant::Grant) {
+    /// assert_eq!(granted.origin().family_id, granted.id);
+    /// # }
+    /// ```
+    pub fn origin(&self) -> Origin {
+        Origin {
+            family_id: self.id.clone(),
+            client_id: self.client_id.clone(),
+            user_id: self.user_id.clone(),
+            session_id: self.session_id.clone(),
+            scope: self.scope.clone(),
+            api_id: self.api_id.clone(),
+        }
+    }
 }
 
 /// Reads a grant from a row with every column of `authorization_codes` but the digest.
@@ -484,8 +504,29 @@ impl From<&mut hiqlite::Row<'_>> for Refresh {
     }
 }
 
-/// Makes the first refresh token of a family, for the grant of a code that was just
-/// redeemed. It works until `expires_at`.
+/// What a family of refresh tokens stands for: the grant of a code, or the login of a device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// The id of the code that was traded, which every token of the family carries.
+    pub family_id: String,
+
+    /// The client that may use the tokens.
+    pub client_id: String,
+
+    /// The person who signed in.
+    pub user_id: String,
+
+    /// The session the tokens end with.
+    pub session_id: String,
+
+    /// The scopes, separated by a space.
+    pub scope: String,
+
+    /// The id of the API the tokens are for, or `None` for Identity itself.
+    pub api_id: Option<String>,
+}
+
+/// Makes the first refresh token of a family, for a code that was just redeemed. It works until `expires_at`.
 ///
 /// Returns `None` when [`revoke_family`] ended the login in the meantime, because the code
 /// was presented a second time.
@@ -501,7 +542,7 @@ impl From<&mut hiqlite::Row<'_>> for Refresh {
 /// # async fn run(store: &identity::store::Store, granted: &identity::grant::Grant)
 /// # -> Result<(), identity::grant::Error> {
 /// let now = identity::store::now();
-/// let token = identity::grant::issue_refresh(store, granted, now + 86_400, now).await?;
+/// let token = identity::grant::issue_refresh(store, &granted.origin(), now + 86_400, now).await?;
 ///
 /// println!("{}", token.is_some());
 /// # Ok(())
@@ -509,7 +550,7 @@ impl From<&mut hiqlite::Row<'_>> for Refresh {
 /// ```
 pub async fn issue_refresh(
     store: &store::Store,
-    granted: &Grant,
+    origin: &Origin,
     expires_at: i64,
     now: i64,
 ) -> Result<Option<secret::Token>> {
@@ -520,19 +561,20 @@ pub async fn issue_refresh(
             (token_digest, family_id, client_id, user_id, session_id, scope, created_at, expires_at,
             api_id)
         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
-        WHERE EXISTS (SELECT 1 FROM authorization_codes WHERE grant_id = ?2)"
+        WHERE EXISTS (SELECT 1 FROM authorization_codes WHERE grant_id = ?2)
+            OR EXISTS (SELECT 1 FROM device_codes WHERE id = ?2)"
     );
 
     let parameters = params!(
         token.digest().to_hex(),
-        granted.id.clone(),
-        granted.client_id.clone(),
-        granted.user_id.clone(),
-        granted.session_id.clone(),
-        granted.scope.clone(),
+        origin.family_id.clone(),
+        origin.client_id.clone(),
+        origin.user_id.clone(),
+        origin.session_id.clone(),
+        origin.scope.clone(),
         now,
         expires_at,
-        granted.api_id.clone()
+        origin.api_id.clone()
     );
 
     let inserted = store
@@ -702,9 +744,11 @@ pub async fn rotate_refresh(
 pub async fn revoke_family(store: &store::Store, family_id: &str) -> Result<usize> {
     let tokens = sql!("DELETE FROM refresh_tokens WHERE family_id = ?1");
     let code = sql!("DELETE FROM authorization_codes WHERE grant_id = ?1");
+    let device = sql!("DELETE FROM device_codes WHERE id = ?1");
     let batch = vec![
         (tokens, params!(family_id.to_owned())),
         (code, params!(family_id.to_owned())),
+        (device, params!(family_id.to_owned())),
     ];
     let outcomes = store.client().txn(batch).await.map_err(Error::Store)?;
     let deleted = outcomes

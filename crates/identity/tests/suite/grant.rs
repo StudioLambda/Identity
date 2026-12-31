@@ -169,7 +169,7 @@ async fn replayed_code_stops_the_trade_that_is_on_its_way(app: common::App) {
     // The second use of the code ends the family before its first refresh token is made.
     grant::revoke_family(&app.store, &granted.id).await.unwrap();
 
-    let issued = grant::issue_refresh(&app.store, &granted, now + 3600, now)
+    let issued = grant::issue_refresh(&app.store, &granted.origin(), now + 3600, now)
         .await
         .unwrap();
 

@@ -5,6 +5,7 @@ mod common;
 
 mod binary;
 mod config;
+mod device;
 mod layout;
 mod outbound;
 mod password;

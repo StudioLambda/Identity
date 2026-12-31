@@ -2,6 +2,9 @@ import { type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ConfirmEmailPage } from 'login:pages/ConfirmEmailPage'
 import { ConsentPage } from 'login:pages/ConsentPage'
+import { DeviceConfirmPage } from 'login:pages/DeviceConfirmPage'
+import { DeviceDecidedPage } from 'login:pages/DeviceDecidedPage'
+import { DevicePage } from 'login:pages/DevicePage'
 import { FactorAppPage } from 'login:pages/FactorAppPage'
 import { FactorPage } from 'login:pages/FactorPage'
 import { ForgotPasswordPage } from 'login:pages/ForgotPasswordPage'
@@ -22,6 +25,9 @@ import '@studiolambda/design/styles.css'
 const pages = {
   'confirm-email': ConfirmEmailPage,
   'consent': ConsentPage,
+  'device': DevicePage,
+  'device-confirm': DeviceConfirmPage,
+  'device-decided': DeviceDecidedPage,
   'factor': FactorPage,
   'factor-app': FactorAppPage,
   'forgot-password': ForgotPasswordPage,

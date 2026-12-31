@@ -41,6 +41,10 @@ pub enum Grant {
     /// A service trades the token it was called with for one for another API.
     #[serde(rename = "urn:ietf:params:oauth:grant-type:token-exchange")]
     TokenExchange,
+
+    /// A device shows a code, and a person approves it on another one.
+    #[serde(rename = "urn:ietf:params:oauth:grant-type:device_code")]
+    DeviceCode,
 }
 
 /// The algorithm the tokens of an application are signed with.

@@ -80,6 +80,9 @@ pub const ACCESS_TOKEN_TTL: &str = "IDENTITY_ACCESS_TOKEN_TTL";
 /// The variable that holds the lifetime of an authorization code, in seconds.
 pub const AUTHORIZATION_CODE_TTL: &str = "IDENTITY_AUTHORIZATION_CODE_TTL";
 
+/// The variable that holds how long a person has to approve the login of a device, in seconds.
+pub const DEVICE_CODE_TTL: &str = "IDENTITY_DEVICE_CODE_TTL";
+
 /// The variable that holds the longest life of a session, in seconds.
 pub const SESSION_TTL: &str = "IDENTITY_SESSION_TTL";
 
@@ -178,7 +181,7 @@ pub const RESTORE: &str = "IDENTITY_RESTORE";
 
 /// Every setting that a variable or the settings file can hold: all but [`CONFIG`], which says
 /// where that file is.
-pub const NAMES: [&str; 45] = [
+pub const NAMES: [&str; 46] = [
     DATA_DIR,
     ISSUER,
     LISTEN,
@@ -186,6 +189,7 @@ pub const NAMES: [&str; 45] = [
     OTHER_MASTER_KEY,
     ACCESS_TOKEN_TTL,
     AUTHORIZATION_CODE_TTL,
+    DEVICE_CODE_TTL,
     SESSION_TTL,
     SESSION_IDLE_TTL,
     TRUSTED_PROXIES,
@@ -244,6 +248,9 @@ pub const DEFAULT_ACCESS_TOKEN_TTL: Duration = Duration::from_mins(5);
 
 /// The lifetime of an authorization code when [`AUTHORIZATION_CODE_TTL`] is not set.
 pub const DEFAULT_AUTHORIZATION_CODE_TTL: Duration = Duration::from_secs(60);
+
+/// How long a person has to approve the login of a device when [`DEVICE_CODE_TTL`] is not set.
+pub const DEFAULT_DEVICE_CODE_TTL: Duration = Duration::from_mins(10);
 
 /// The longest life of a session when [`SESSION_TTL`] is not set: fourteen days.
 pub const DEFAULT_SESSION_TTL: Duration = Duration::from_hours(14 * 24);
@@ -951,6 +958,9 @@ pub struct Settings {
     /// How long an authorization code can be exchanged after it is issued.
     pub authorization_code_ttl: Duration,
 
+    /// How long a person has to approve the login of a device.
+    pub device_code_ttl: Duration,
+
     /// The longest a session lives, however much it is used.
     pub session_ttl: Duration,
 
@@ -1083,6 +1093,7 @@ impl Settings {
             master_key: None,
             access_token_ttl: DEFAULT_ACCESS_TOKEN_TTL,
             authorization_code_ttl: DEFAULT_AUTHORIZATION_CODE_TTL,
+            device_code_ttl: DEFAULT_DEVICE_CODE_TTL,
             session_ttl: DEFAULT_SESSION_TTL,
             session_idle_ttl: DEFAULT_SESSION_IDLE_TTL,
             trusted_proxies: Vec::new(),
@@ -1193,6 +1204,10 @@ impl Settings {
 
         if let Some(ttl) = variables.seconds(AUTHORIZATION_CODE_TTL)? {
             builder = builder.authorization_code_ttl(ttl);
+        }
+
+        if let Some(ttl) = variables.seconds(DEVICE_CODE_TTL)? {
+            builder = builder.device_code_ttl(ttl);
         }
 
         if let Some(ttl) = variables.seconds(SESSION_TTL)? {
@@ -1558,6 +1573,9 @@ pub struct Builder {
     /// See [`Settings::authorization_code_ttl`].
     authorization_code_ttl: Duration,
 
+    /// See [`Settings::device_code_ttl`].
+    device_code_ttl: Duration,
+
     /// See [`Settings::session_ttl`].
     session_ttl: Duration,
 
@@ -1723,6 +1741,27 @@ impl Builder {
     #[must_use]
     pub fn authorization_code_ttl(mut self, ttl: Duration) -> Self {
         self.authorization_code_ttl = ttl;
+
+        self
+    }
+
+    /// Sets how long a person has to approve the login of a device. The default is
+    /// [`DEFAULT_DEVICE_CODE_TTL`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use identity::config;
+    ///
+    /// let builder = config::Settings::builder("data", "https://id.example.com")
+    ///     .device_code_ttl(Duration::from_mins(5));
+    /// # let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn device_code_ttl(mut self, ttl: Duration) -> Self {
+        self.device_code_ttl = ttl;
 
         self
     }
@@ -2428,6 +2467,7 @@ impl Builder {
             master_key,
             access_token_ttl: self.access_token_ttl,
             authorization_code_ttl: self.authorization_code_ttl,
+            device_code_ttl: self.device_code_ttl,
             session_ttl: self.session_ttl,
             session_idle_ttl: self.session_idle_ttl,
             trusted_proxies: self.trusted_proxies,

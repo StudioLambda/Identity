@@ -51,6 +51,7 @@ pub fn trials() -> Vec<libtest_mimic::Trial> {
             code_redeemed_on_every_node_at_once_has_one_winner,
             refresh_token_rotated_on_every_node_at_once_has_one_successor,
             node_that_knows_a_client_knows_its_api,
+            device_asks_approves_and_waits_on_three_nodes,
             passkey_ceremonies_started_on_one_node_finish_on_another,
             link_used_on_two_nodes_at_once_sets_one_password,
             failed_logins_counted_on_every_node_are_one_count,
@@ -695,7 +696,8 @@ fn refresh_token_rotated_on_every_node_at_once_has_one_successor(
         panic!("the code was not redeemed");
     };
 
-    let first = identity::grant::issue_refresh(setup.store(), &granted, now + 3600, now);
+    let origin = granted.origin();
+    let first = identity::grant::issue_refresh(setup.store(), &origin, now + 3600, now);
     let mut current = setup.block_on(first).unwrap().unwrap();
 
     // A chain of rotations, each one raced by all three nodes.
@@ -740,7 +742,41 @@ fn refresh_token_rotated_on_every_node_at_once_has_one_successor(
     assert_eq!(found.rotated_at, None);
 }
 
-/// Counts the authorization codes of a client in the copy of a node.
+fn device_asks_approves_and_waits_on_three_nodes(cluster: &mut common::cluster::Cluster) {
+    let [first, second, third] = &cluster.nodes[..] else {
+        panic!("a cluster has three nodes");
+    };
+    let client = first.block_on(common::device_client(first.store()));
+    let person = first.block_on(common::person(first.store()));
+    let started = first.block_on(common::session_of(first.store(), &person.user.id));
+    let asked = first.router();
+    let codes = first.block_on(common::device_codes(&asked, &client.id, "openid"));
+    let router = second.router();
+    let mut browser = common::Browser::new(router.clone());
+
+    // The address of each browser has to be the issuer, which is the same on every node.
+    browser.set_cookie("identity", started.token.expose());
+
+    let code = codes["user_code"].as_str().unwrap();
+    let answer = second.block_on(common::decide_device(&mut browser, code, "approve"));
+
+    assert!(answer.status().is_success());
+
+    // The third node hears of the approval a moment later.
+    let keys = third.block_on(common::load_keys(third.store()));
+    let state = identity::server::State::new(third.settings().clone(), third.store().clone());
+    let router = identity::server::router(state.with_keys(keys));
+    let device_code = codes["device_code"].as_str().unwrap();
+    let tokens = common::poll("the tokens", REPLICATION_DEADLINE, || {
+        let asked = common::poll_device(&router, &client.id, device_code);
+        let answer = third.block_on(asked);
+
+        answer["access_token"].is_string().then_some(answer)
+    });
+
+    assert!(tokens["refresh_token"].is_string());
+}
+
 fn node_that_knows_a_client_knows_its_api(cluster: &mut common::cluster::Cluster) {
     let now = identity::store::now();
 
@@ -794,6 +830,7 @@ fn node_that_knows_a_client_knows_its_api(cluster: &mut common::cluster::Cluster
     }
 }
 
+/// Counts the authorization codes of a client in the copy of a node.
 fn codes_of(node: &common::cluster::Node, client_id: &str) -> i64 {
     let query = "SELECT COUNT(*) AS count FROM authorization_codes WHERE client_id = $1";
     let parameters = hiqlite::params!(client_id.to_owned());
