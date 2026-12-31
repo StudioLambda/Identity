@@ -34,6 +34,7 @@ use crate::grant;
 use crate::limiter;
 use crate::oauth;
 use crate::oauth::Failure;
+use crate::resource;
 use crate::server;
 use crate::session;
 use crate::store;
@@ -242,6 +243,10 @@ async fn respond(
     parameters: &oauth::Parameters,
     address: &str,
 ) -> Result<Tokens, Failure> {
+    if parameters.count("resource") > 1 {
+        return Err(Failure::invalid_target("a token is for one resource"));
+    }
+
     if parameters.has_repeats() {
         return Err(Failure::invalid_request("a parameter is repeated"));
     }
@@ -332,10 +337,17 @@ async fn authorization_code(
         ));
     }
 
+    let audience = granted.audience.as_deref();
+
+    check_resource(state, parameters, audience)?;
+
     let login = Login::load(state, sender, &granted.session_id, now).await?;
-    let mut tokens = login
-        .tokens(state, client, &granted.scope, granted.nonce.clone(), now)
-        .await?;
+    let asked = Asked {
+        scope: &granted.scope,
+        audience,
+        nonce: granted.nonce.clone(),
+    };
+    let mut tokens = login.tokens(state, client, asked, now).await?;
 
     if client.allows_grant(client::Grant::RefreshToken) {
         let expires_at = login.refresh_expiry(state, now);
@@ -356,6 +368,23 @@ async fn authorization_code(
     event::record(state.store(), entry).await;
 
     Ok(tokens)
+}
+
+/// Checks that a request which names a resource names the one of its login, because a login
+/// cannot move from one API to another.
+fn check_resource(
+    state: &server::State,
+    parameters: &oauth::Parameters,
+    audience: Option<&str>,
+) -> Result<(), Failure> {
+    let expected = audience.unwrap_or(&state.settings().issuer);
+
+    match parameters.get("resource") {
+        Some(resource) if resource != expected => Err(Failure::invalid_target(
+            "resource is not the one of the login",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Ends every refresh token of a login after a sign of theft, and logs why.
@@ -430,6 +459,10 @@ async fn refresh_token(
         return Err(refused());
     }
 
+    let audience = held.audience.as_deref();
+
+    check_resource(state, parameters, audience)?;
+
     let scope = narrowed_scope(parameters, &held.scope)?;
     let login = Login::load(state, sender, &held.session_id, now).await?;
     let expires_at = login.refresh_expiry(state, now);
@@ -442,11 +475,28 @@ async fn refresh_token(
         return Err(refused());
     };
 
-    let mut tokens = login.tokens(state, client, &scope, None, now).await?;
+    let asked = Asked {
+        scope: &scope,
+        audience,
+        nonce: None,
+    };
+    let mut tokens = login.tokens(state, client, asked, now).await?;
 
     tokens.refresh_token = Some(successor.expose().to_owned());
 
     Ok(tokens)
+}
+
+/// What a token request of a login asks for.
+struct Asked<'a> {
+    /// The scopes of the login, or the fewer ones of the request, separated by a space.
+    scope: &'a str,
+
+    /// The identifier of the API the login is for, or `None` for Identity itself.
+    audience: Option<&'a str>,
+
+    /// The `nonce` of the login, for the first ID token.
+    nonce: Option<String>,
 }
 
 /// A person who is signed in: the session and its user, both still good.
@@ -510,30 +560,39 @@ impl Login {
     /// client is registered for. The scopes are held against the client and the user once
     /// more, so a scope that was taken from the client, or a person who is no administrator
     /// any more, is gone at the next refresh. The ID token says about the user what the
-    /// scopes release, as `UserInfo` does.
+    /// scopes release, as `UserInfo` does. A login for an API without `openid` has none.
     async fn tokens(
         &self,
         state: &server::State,
         client: &client::Client,
-        scope: &str,
-        nonce: Option<String>,
+        asked: Asked<'_>,
         now: i64,
     ) -> Result<Tokens, Failure> {
         let settings = state.settings();
         let keys = state.keys().snapshot();
-        let registered = scope.split(' ').filter(|scope| client.allows_scope(scope));
+        let registered = asked
+            .scope
+            .split(' ')
+            .filter(|scope| client.allows_scope(scope));
         let granted = registered.map(str::to_owned).collect();
         let allowed = user::allowed_scopes(state.store(), &self.user.id, granted).await;
         let scope = allowed.map_err(|error| Failure::fault(&error))?.join(" ");
         let scope = scope.as_str();
+        let released = userinfo::Claims::of(state.store(), &self.user, scope).await;
+        let about = released.map_err(|error| Failure::fault(&error))?;
         let subject = Subject {
             id: &self.user.id,
             session_id: Some(&self.session.id),
+            audience: asked.audience,
+            groups: about.groups.clone(),
         };
-        let mut tokens = access_token(state, client, &subject, scope, now)?;
+        let mut tokens = access_token(state, client, subject, scope, now)?;
+
+        if !scope.split(' ').any(|scope| scope == "openid") {
+            return Ok(tokens);
+        }
+
         let lifetime = i64::try_from(tokens.expires_in).unwrap_or(i64::MAX);
-        let released = userinfo::Claims::of(state.store(), &self.user, scope).await;
-        let about = released.map_err(|error| Failure::fault(&error))?;
 
         let id = token::IdClaims {
             iss: settings.issuer.clone(),
@@ -542,7 +601,7 @@ impl Login {
             iat: now,
             exp: now.saturating_add(lifetime),
             auth_time: self.session.created_at,
-            nonce,
+            nonce: asked.nonce,
             amr: self.session.amr.clone(),
             sid: Some(self.session.id.clone()),
             at_hash: Some(token::access_token_hash(&tokens.access_token)),
@@ -562,21 +621,42 @@ impl Login {
     }
 }
 
-/// Whom an access token is about.
+/// Whom an access token is about, and which API it is for.
 struct Subject<'a> {
     /// The `sub` claim: the id of a user, or of a client that acts for itself.
     id: &'a str,
 
     /// The session the token belongs to, when a person signed in.
     session_id: Option<&'a str>,
+
+    /// The identifier of the API, or `None` for Identity itself: `UserInfo` and the
+    /// management API.
+    audience: Option<&'a str>,
+
+    /// The names of the groups of the user, when the scopes release them.
+    groups: Option<Vec<String>>,
+}
+
+/// Returns the scopes that an access token carries: for an API only its own ones, because
+/// the built-in ones mean nothing there. A request has scopes of one API at most.
+fn carried_scope(scope: &str, audience: Option<&str>) -> String {
+    let is_carried = |scope: &&str| audience.is_none() || !oauth::is_scope(scope);
+    let carried: Vec<&str> = scope
+        .split(' ')
+        .filter(|scope| !scope.is_empty())
+        .filter(is_carried)
+        .collect();
+
+    carried.join(" ")
 }
 
 /// Signs an access token (RFC 9068) with the algorithm the client is registered for, and
-/// returns the answer that carries it and nothing else.
+/// returns the answer that carries it and nothing else. The answer names every scope that was
+/// granted, and the token only the ones of its API.
 fn access_token(
     state: &server::State,
     client: &client::Client,
-    subject: &Subject<'_>,
+    subject: Subject<'_>,
     scope: &str,
     now: i64,
 ) -> Result<Tokens, Failure> {
@@ -586,14 +666,15 @@ fn access_token(
     let claims = token::AccessClaims {
         iss: settings.issuer.clone(),
         sub: subject.id.to_owned(),
-        // No resource is named, so the token is for Identity itself: UserInfo and the API.
-        aud: settings.issuer.clone(),
+        aud: subject.audience.unwrap_or(&settings.issuer).to_owned(),
         client_id: client.id.clone(),
-        scope: scope.to_owned(),
+        scope: carried_scope(scope, subject.audience),
         iat: now,
         exp: now.saturating_add(i64::try_from(lifetime).unwrap_or(i64::MAX)),
         jti: uuid::Uuid::now_v7().to_string(),
         sid: subject.session_id.map(str::to_owned),
+        // Identity knows the groups itself, so only another API is told.
+        groups: subject.groups.filter(|_| subject.audience.is_some()),
     };
 
     let keys = state.keys().snapshot();
@@ -613,7 +694,8 @@ fn access_token(
 ///
 /// The token is about the client: `sub` is its id, and there is no session. Its scopes
 /// are the ones the request asks for, which must all be registered for the client, or
-/// every registered scope when the request names none.
+/// every registered scope when the request names none, or only those of the `resource` it
+/// names. No group limits them: nobody but the registration decides what a machine may do.
 async fn client_credentials(
     state: &server::State,
     sender: &Sender<'_>,
@@ -628,8 +710,10 @@ async fn client_credentials(
         ));
     }
 
+    let issuer = state.settings().issuer.as_str();
+    let resource = parameters.get("resource");
     let asked = parameters.get("scope").unwrap_or_default();
-    let mut scopes: Vec<&str> = Vec::new();
+    let mut scopes: Vec<String> = Vec::new();
 
     for scope in asked.split(' ').filter(|scope| !scope.is_empty()) {
         if !client.allows_scope(scope) {
@@ -638,21 +722,31 @@ async fn client_credentials(
             ));
         }
 
-        if !scopes.contains(&scope) {
-            scopes.push(scope);
+        if !scopes.iter().any(|kept| kept == scope) {
+            scopes.push(scope.to_owned());
         }
     }
 
     if scopes.is_empty() {
-        scopes = client.scopes.iter().map(String::as_str).collect();
+        let implied = resource::implied(state.store(), issuer, resource, &client.scopes).await;
+
+        scopes = implied.map_err(|error| Failure::fault(&error))?;
     }
+
+    let resolved =
+        resource::resolve(state.store(), issuer, resource, &scopes, &client.scopes).await;
+    let api = resolved
+        .map_err(|error| Failure::fault(&error))?
+        .map_err(Failure::invalid_target)?;
 
     let subject = Subject {
         id: &client.id,
         session_id: None,
+        audience: api.as_ref().map(|api| api.identifier.as_str()),
+        groups: None,
     };
 
-    let tokens = access_token(state, client, &subject, &scopes.join(" "), store::now())?;
+    let tokens = access_token(state, client, subject, &scopes.join(" "), store::now())?;
     let entry = sender
         .event(event::Kind::TokensGranted)
         .subject(client.id.as_str())

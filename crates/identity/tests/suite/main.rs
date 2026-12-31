@@ -37,6 +37,7 @@ mod oauth;
 mod passkey;
 mod passkey_login;
 mod refresh;
+mod resource;
 mod rotation;
 mod rust_client;
 mod second_factor;
@@ -88,6 +89,7 @@ fn main() -> std::process::ExitCode {
         passkey::cases(),
         passkey_login::cases(),
         refresh::cases(),
+        resource::cases(),
         rotation::cases(),
         rust_client::cases(),
         second_factor::cases(),

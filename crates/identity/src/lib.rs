@@ -9,6 +9,7 @@
 //! - [`bootstrap`]: the first administrator, made at the first start.
 //! - [`brand`]: the primary color and the logo of the public pages and the console.
 //! - [`cleanup`]: removing the rows that have expired.
+//! - [`change`]: what a change does to a value that can also be absent.
 //! - [`client`]: the registered applications, their secrets and their redirect rules.
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
 //! - `console`: the management console, only with the Cargo feature `console`.
@@ -29,6 +30,7 @@
 //! - [`page`]: what the HTML pages share: their policy, CSRF protection and stylesheet.
 //! - [`passkey`]: signing in with a key that a device keeps (WebAuthn).
 //! - [`password`]: the password policy, and Argon2id hashing behind a limit.
+//! - [`resource`]: the APIs that accept our tokens, and the scopes they define.
 //! - [`secret`]: random tokens, their digests, and sealing under the master key.
 //! - [`server`]: the HTTP server, its shared [`server::State`] and its routes.
 //! - [`session`]: browser sessions, their cookie and their expiry.
@@ -67,6 +69,7 @@ pub mod outbound;
 pub mod page;
 pub mod passkey;
 pub mod password;
+pub mod resource;
 pub mod secret;
 pub mod server;
 pub mod session;

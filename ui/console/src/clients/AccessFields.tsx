@@ -3,7 +3,6 @@
 import { use, useState } from 'react'
 import { Field, Radio, RadioGroup, Text } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
-import { type Client } from 'console:api/schema'
 import { Choices } from 'console:clients/Choices'
 
 /**
@@ -11,26 +10,53 @@ import { Choices } from 'console:clients/Choices'
  */
 interface AccessFieldsProps {
   /**
-   * The ids of the groups whose members may use the client now, or `null`
-   * for everyone.
+   * The ids of the groups whose members are allowed now, or `null` for
+   * everyone.
    */
-  readonly groups?: Client['groups']
+  readonly groups?: readonly string[] | null
+
+  /**
+   * What the groups are called in the form, and in an error of the API.
+   * Defaults to `groups`.
+   */
+  readonly name?: string
+
+  /**
+   * The question. Defaults to that of a client, as do the next two.
+   */
+  readonly label?: string
+
+  /**
+   * What it means to let everyone.
+   */
+  readonly everyone?: string
+
+  /**
+   * What happens when no group is chosen.
+   */
+  readonly hint?: string
 }
 
 /**
- * Renders the choice of who can use a client. Read it with `readAccess`.
+ * Renders the choice between everyone and the members of some groups. Read it with `readAccess`.
  */
-export function AccessFields({ groups = null }: AccessFieldsProps) {
+export function AccessFields({
+  groups = null,
+  name = 'groups',
+  label = 'Who can use it',
+  everyone = 'Everyone who can sign in here',
+  hint = 'Without a group nobody can use it.',
+}: AccessFieldsProps) {
   const { get } = useApi()
   const { data: all } = use(get('/groups', { query: { limit: 200 } }))
   const [isLimited, setIsLimited] = useState(groups !== null)
-  const names = Object.fromEntries(all.map(({ id, name }) => [id, name]))
-  // A group past the end of the list is still one of the client.
+  const names = Object.fromEntries(all.map((group) => [group.id, group.name]))
+  // A group past the end of the list is still one of them.
   const choices = { ...Object.fromEntries((groups ?? []).map((id) => [id, id])), ...names }
 
   return (
     <>
-      <Field label="Who can use it" name="access">
+      <Field label={label} name="access">
         <RadioGroup>
           <Radio
             name="access"
@@ -38,7 +64,7 @@ export function AccessFields({ groups = null }: AccessFieldsProps) {
             size="small"
             defaultChecked={groups === null}
             onChange={() => setIsLimited(false)}>
-            Everyone who can sign in here
+            {everyone}
           </Radio>
           <Radio
             name="access"
@@ -52,9 +78,9 @@ export function AccessFields({ groups = null }: AccessFieldsProps) {
       </Field>
       {isLimited && (
         <>
-          <Choices label="Groups" name="groups" choices={choices} defaultValue={groups ?? []} />
+          <Choices label="Groups" name={name} choices={choices} defaultValue={groups ?? []} />
           <Text size="small" tone="soft">
-            Without a group nobody can use it.
+            {hint}
           </Text>
         </>
       )}

@@ -19,6 +19,7 @@ import { openDialog } from 'console:components/openDialog'
 import { Panel } from 'console:components/Panel'
 import { ProfileLayout } from 'console:components/ProfileLayout'
 import { GroupClients } from 'console:groups/GroupClients'
+import { GroupScopes } from 'console:groups/GroupScopes'
 import { Members } from 'console:groups/Members'
 import { type PageProps } from 'console:pages/pages'
 
@@ -36,9 +37,14 @@ export function GroupPage({ id }: PageProps) {
   // Started together, so that they do not wait for each other.
   const reading = get('/groups/{group_id}', { path })
   const readingClients = get('/groups/{group_id}/clients', { path, query: { limit: 200 } })
+  const readingApis = get('/apis', { query: { limit: 200 } })
   const group = use(reading)
   const { data: clients } = use(readingClients)
+  const { data: apis } = use(readingApis)
   const names = clients.map((client) => client.name)
+  const scopes = apis.flatMap((api) =>
+    api.scopes.filter(({ groups }) => groups?.includes(id)).map((scope) => ({ ...scope, api }))
+  )
   const isFixed = group.name === admins
 
   async function rename(data: FormData) {
@@ -89,6 +95,7 @@ export function GroupPage({ id }: PageProps) {
         <Members groupId={id} groupName={group.name} />
       </Panel>
       <GroupClients clients={clients} />
+      <GroupScopes scopes={scopes} />
       <FormDialog id="rename-group" title="Rename the group" submitLabel="Rename" action={rename}>
         <Field
           label="Name"
@@ -105,6 +112,8 @@ export function GroupPage({ id }: PageProps) {
         action={remove}>
         Its members stay as users.{' '}
         {names.length > 0 && `They can no longer use ${names.join(', ')} through it. `}
+        {scopes.length > 0 &&
+          `They lose ${scopes.map((scope) => scope.name).join(', ')} unless another group has it. `}
         This cannot be undone.
       </ConfirmDialog>
     </ProfileLayout>

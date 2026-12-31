@@ -141,7 +141,7 @@ async fn access_token_follows_rfc_9068(app: common::App) {
     let now = store::now();
     let expected = token::Expected {
         issuer: "http://localhost:8080",
-        audience: "http://localhost:8080",
+        audience: Some("http://localhost:8080"),
         now,
     };
     let claims = token::verify_access(&app.keys.snapshot(), &expected, access_token).unwrap();
@@ -262,7 +262,7 @@ async fn client_that_asks_for_rs256_gets_rs256(app: common::App) {
     let jwk = published_key(&app, id_token).await;
     let expected = token::Expected {
         issuer: "http://localhost:8080",
-        audience: "http://localhost:8080",
+        audience: Some("http://localhost:8080"),
         now: store::now(),
     };
 
@@ -758,7 +758,7 @@ async fn machine_token_verifies_and_has_no_session(app: common::App) {
     let now = store::now();
     let expected = token::Expected {
         issuer: "http://localhost:8080",
-        audience: "http://localhost:8080",
+        audience: Some("http://localhost:8080"),
         now,
     };
     let claims = token::verify_access(&app.keys.snapshot(), &expected, access_token).unwrap();

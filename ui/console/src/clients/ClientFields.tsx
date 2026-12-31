@@ -1,4 +1,8 @@
+'use client'
+
+import { use } from 'react'
 import { Field, Input, Select, Switch, Textarea } from '@studiolambda/design'
+import { useApi } from 'console:api/ApiContext'
 import { type Client } from 'console:api/schema'
 import { Choices } from 'console:clients/Choices'
 import { grants, scopes } from 'console:clients/terms'
@@ -18,6 +22,10 @@ interface ClientFieldsProps {
  * them with `readClient`.
  */
 export function ClientFields({ client }: ClientFieldsProps) {
+  const { get } = useApi()
+  const { data: apis } = use(get('/apis', { query: { limit: 200 } }))
+  const asked = client?.scopes ?? ['openid', 'profile', 'email']
+
   return (
     <>
       <Field label="Name" name="name" hint="People see it when they sign in." required>
@@ -41,12 +49,18 @@ export function ClientFields({ client }: ClientFieldsProps) {
         choices={grants}
         defaultValue={client?.grants ?? ['authorization_code', 'refresh_token']}
       />
-      <Choices
-        label="What it may ask for"
-        name="scopes"
-        choices={scopes}
-        defaultValue={client?.scopes ?? ['openid', 'profile', 'email']}
-      />
+      <Choices label="What it may ask for" name="scopes" choices={scopes} defaultValue={asked} />
+      {apis
+        .filter((api) => api.scopes.length > 0)
+        .map(({ id, name, scopes }) => (
+          <Choices
+            key={id}
+            label={`What it may ask for in ${name}`}
+            name="scopes"
+            choices={Object.fromEntries(scopes.map((scope) => [scope.name, scope.description]))}
+            defaultValue={asked}
+          />
+        ))}
       <Field
         label="Signature of its tokens"
         name="signing_algorithm"

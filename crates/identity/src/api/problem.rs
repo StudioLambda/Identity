@@ -15,6 +15,7 @@ use crate::link;
 use crate::page;
 use crate::passkey;
 use crate::password;
+use crate::resource;
 use crate::session;
 use crate::throttle;
 use crate::totp;
@@ -449,6 +450,13 @@ impl From<link::Error> for Problem {
 /// Hides a failure to read a client.
 impl From<client::Error> for Problem {
     fn from(error: client::Error) -> Self {
+        Self::fault(&error)
+    }
+}
+
+/// Hides a failure to read an API.
+impl From<resource::Error> for Problem {
+    fn from(error: resource::Error) -> Self {
         Self::fault(&error)
     }
 }

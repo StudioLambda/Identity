@@ -52,7 +52,7 @@ const ABOUT: &str = include_str!("about.md");
 const SCHEME: &str = "identity";
 
 /// The tags, with what each is about. The first segment of a path is its tag.
-const TAGS: [(&str, &str); 8] = [
+const TAGS: [(&str, &str); 9] = [
     ("Users", "The people who sign in."),
     (
         "Groups",
@@ -61,6 +61,10 @@ const TAGS: [(&str, &str); 8] = [
     (
         "Clients",
         "The applications that sign people in or act for themselves.",
+    ),
+    (
+        "APIs",
+        "The services that accept access tokens, and the scopes they define.",
     ),
     ("Keys", "The keys that sign tokens."),
     ("Events", "The record of who did what."),
@@ -73,7 +77,7 @@ const TAGS: [(&str, &str); 8] = [
 ];
 
 /// What the ids in the paths are.
-const IDS: [(&str, &str); 6] = [
+const IDS: [(&str, &str); 7] = [
     ("user_id", "The id of a user."),
     (
         "session_id",
@@ -84,6 +88,7 @@ const IDS: [(&str, &str); 6] = [
         "client_id",
         "The id of a client: 1 to 64 letters, digits, `-`, `_` or `.`.",
     ),
+    ("api_id", "The id of an API."),
     ("factor_id", "The id of a factor, of any kind."),
     ("passkey_id", "The id of a passkey."),
 ];
@@ -533,13 +538,18 @@ pub(super) enum Scope {}
 /// Describes a scope.
 impl PartialSchema for Scope {
     fn schema() -> RefOr<Schema> {
-        let scopes = oauth::SCOPES
+        let built_in = oauth::SCOPES
             .into_iter()
-            .chain([oauth::MANAGE_SCOPE, oauth::ACCOUNT_SCOPE]);
+            .chain([oauth::MANAGE_SCOPE, oauth::ACCOUNT_SCOPE])
+            .collect::<Vec<_>>()
+            .join("`, `");
 
         ObjectBuilder::new()
             .schema_type(Type::String)
-            .enum_values(Some(scopes))
+            .description(Some(format!(
+                "A scope that an API of the deployment defines, or one that is built in: `{built_in}`."
+            )))
+            .examples(["openid", "orders:read"])
             .into()
     }
 }

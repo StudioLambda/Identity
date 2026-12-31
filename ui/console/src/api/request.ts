@@ -89,7 +89,8 @@ export class ApiError extends ReadableError {
 
   /**
    * What is wrong with each field of the body, by its name. An error in a
-   * list is under the name of the list.
+   * list is under the name of the list, and one of a part of an entry is
+   * under all of it, such as `scopes/0/name`.
    */
   readonly fields: Readonly<Record<string, string>>
 
@@ -98,7 +99,9 @@ export class ApiError extends ReadableError {
     this.status = status
     this.fields = Object.fromEntries(
       // The first error of a list is the one that stays.
-      errors.toReversed().map((error) => [error.field.split('/')[0], toSentence(error.detail)])
+      errors
+        .toReversed()
+        .map((error) => [error.field.replace(/\/\d+$/, ''), toSentence(error.detail)])
     )
   }
 }

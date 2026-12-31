@@ -34,6 +34,7 @@ use crate::limiter;
 use crate::login;
 use crate::oauth;
 use crate::page;
+use crate::resource;
 use crate::server;
 use crate::session;
 use crate::store;
@@ -131,6 +132,14 @@ impl Refusal {
         }
     }
 
+    /// The request is for no API there is, or for more than one (RFC 8707).
+    fn invalid_target(description: &'static str) -> Self {
+        Self {
+            error: "invalid_target",
+            description,
+        }
+    }
+
     /// The person said no, or may not use the client.
     fn access_denied(description: &'static str) -> Self {
         Self {
@@ -163,8 +172,12 @@ struct Prompt {
 
 /// A request that passed every check that needs no session.
 struct Request {
-    /// The scopes asked for, each one once, `openid` among them.
+    /// The scopes asked for, each one once. `openid` is among them unless the request is for
+    /// an API.
     scopes: Vec<String>,
+
+    /// The API the tokens are for, or `None` for Identity itself.
+    api: Option<resource::Audience>,
 
     /// The `nonce`, which the ID token repeats.
     nonce: Option<String>,
@@ -183,6 +196,10 @@ struct Request {
 impl Request {
     /// Holds the parameters against the profile and against what the client registered.
     fn read(parameters: &oauth::Parameters, client: &client::Client) -> Result<Self, Refusal> {
+        if parameters.count("resource") > 1 {
+            return Err(Refusal::invalid_target("a login is for one resource"));
+        }
+
         if parameters.has_repeats() {
             return Err(Refusal::invalid_request("a parameter is repeated"));
         }
@@ -191,6 +208,7 @@ impl Request {
 
         Ok(Self {
             scopes: read_scopes(parameters, client)?,
+            api: None,
             nonce: read_nonce(parameters)?,
             code_challenge: read_challenge(parameters)?,
             prompt: read_prompt(parameters)?,
@@ -252,7 +270,7 @@ fn check_shape(parameters: &oauth::Parameters, client: &client::Client) -> Resul
     Ok(())
 }
 
-/// Reads `scope`: `openid` is required, and every scope must be registered for the client.
+/// Reads `scope`: every one must be registered for the client.
 fn read_scopes(
     parameters: &oauth::Parameters,
     client: &client::Client,
@@ -270,10 +288,6 @@ fn read_scopes(
         if !scopes.iter().any(|kept| kept == scope) {
             scopes.push(scope.to_owned());
         }
-    }
-
-    if !scopes.iter().any(|scope| scope == "openid") {
-        return Err(Refusal::invalid_scope("scope must include openid"));
     }
 
     Ok(scopes)
@@ -457,6 +471,11 @@ impl Pending {
         &self.request.scopes
     }
 
+    /// Returns the API the tokens will be for, or `None` for Identity itself.
+    pub(crate) fn api(&self) -> Option<&resource::Audience> {
+        self.request.api.as_ref()
+    }
+
     /// Builds the address that tells the client that the person said no.
     pub(crate) fn denied(&self, issuer: &str) -> Option<String> {
         let refusal = Refusal::access_denied("the person did not approve the request");
@@ -500,14 +519,34 @@ pub(crate) async fn check(
         return Ok(Checked::Invalid);
     };
 
-    let request = match Request::read(parameters, &client) {
-        Ok(request) => request,
-        Err(refusal) => {
-            let issuer = state.settings().issuer.as_str();
+    let issuer = state.settings().issuer.as_str();
+    let refused = |refusal| Ok(Checked::Refused(target.refuse(issuer, &refusal)));
 
-            return Ok(Checked::Refused(target.refuse(issuer, &refusal)));
-        }
+    let mut request = match Request::read(parameters, &client) {
+        Ok(request) => request,
+        Err(refusal) => return refused(refusal),
     };
+
+    let resource = parameters.get("resource");
+    let api = resource::resolve(
+        state.store(),
+        issuer,
+        resource,
+        &request.scopes,
+        &client.scopes,
+    )
+    .await?;
+
+    request.api = match api {
+        Ok(api) => api,
+        Err(description) => return refused(Refusal::invalid_target(description)),
+    };
+
+    if request.api.is_none() && !request.scopes.iter().any(|scope| scope == "openid") {
+        return refused(Refusal::invalid_scope(
+            "scope must include openid, or a scope of an API",
+        ));
+    }
 
     Ok(Checked::Valid(Box::new(Pending {
         client,
@@ -572,6 +611,7 @@ async fn authorize(
         scope: request.scopes.join(" "),
         nonce: request.nonce,
         code_challenge: request.code_challenge,
+        api_id: request.api.map(|api| api.id),
     };
 
     let code = grant::issue_code(state.store(), state.settings(), &approval, now).await?;

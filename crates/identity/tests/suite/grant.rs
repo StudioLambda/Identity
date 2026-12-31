@@ -54,6 +54,7 @@ async fn scene(app: &common::App) -> Scene {
         scope: "openid email".to_owned(),
         nonce: Some("n-0S6_WzA2Mj".to_owned()),
         code_challenge: pkce.challenge.clone(),
+        api_id: None,
     };
 
     Scene {

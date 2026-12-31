@@ -61,8 +61,8 @@ pub const MANAGE_SCOPE: &str = "identity:manage";
 /// The scope that lets a token manage the account of its own user through the API.
 pub const ACCOUNT_SCOPE: &str = "identity:account";
 
-/// Tells whether `scope` is one Identity knows: one of [`SCOPES`], or one of the two of
-/// its own API.
+/// Tells whether `scope` is built in: one of [`SCOPES`], or one of the two of
+/// its own API. The APIs of the deployment define others, see [`crate::resource`].
 ///
 /// # Examples
 ///
@@ -75,6 +75,19 @@ pub const ACCOUNT_SCOPE: &str = "identity:account";
 /// ```
 pub fn is_scope(scope: &str) -> bool {
     SCOPES.contains(&scope) || scope == MANAGE_SCOPE || scope == ACCOUNT_SCOPE
+}
+
+/// Tells whether `scope` belongs to the API of Identity itself.
+pub(crate) fn is_own_api(scope: &str) -> bool {
+    scope == MANAGE_SCOPE || scope == ACCOUNT_SCOPE
+}
+
+/// Tells whether no API may define `scope`: it means something in `OpenID` Connect, or it is
+/// ours.
+pub(crate) fn is_reserved(scope: &str) -> bool {
+    let standard = ["address", "phone"];
+
+    is_scope(scope) || standard.contains(&scope) || scope.starts_with("identity:")
 }
 
 /// The parameters of a protocol request, decoded from a query string or a form body, in
@@ -167,6 +180,12 @@ impl Failure {
     /// A scope is unknown, not registered for the client, or more than was granted.
     pub(crate) fn invalid_scope(description: &'static str) -> Self {
         Self::bad_request("invalid_scope", description)
+    }
+
+    /// The API is unknown, is not the one of the login, or there is more than one
+    /// (RFC 8707).
+    pub(crate) fn invalid_target(description: &'static str) -> Self {
+        Self::bad_request("invalid_target", description)
     }
 
     /// The client is not registered for the grant.
