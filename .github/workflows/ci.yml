@@ -33,9 +33,7 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
-      # The feature puts the built files of the console in the binary, so they come first.
+      # The binary holds the built pages, and the console with its feature, so they come first.
       - uses: actions/setup-node@v4
         with:
           node-version-file: ui/.nvmrc
@@ -43,6 +41,8 @@ jobs:
           cache-dependency-path: ui/package-lock.json
       - run: npm ci && npm run build
         working-directory: ui
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
       - run: cargo clippy --package identity --all-targets --features console --locked -- -D warnings
       - run: "cargo test --package identity --features console --locked --test suite console::"
 
@@ -57,9 +57,11 @@ jobs:
           command: check
 
   ui:
-    name: Console and login pages
+    name: Console, login pages and API contract
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      REDOCLY_TELEMETRY: "off"
     defaults:
       run:
         working-directory: ui
@@ -76,28 +78,3 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      # The login pages are committed so that `cargo build` never needs Node. A
-      # difference here means a page or Design changed and the build was not committed.
-      - run: git diff --exit-code -- ../crates/identity/assets
-
-  contract:
-    name: The API contract is valid and built
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: api
-    env:
-      REDOCLY_TELEMETRY: "off"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: api/package-lock.json
-      - run: npm ci
-      - run: npm run build
-      # The server serves the JSON and the console uses the types. Both are committed for
-      # the same reason as the pages.
-      - run: git diff --exit-code -- ../crates/identity/assets/openapi.json ../ui/console/src/api/schema.ts

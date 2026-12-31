@@ -42,11 +42,11 @@ pub const SCRIPT_PATH: &str = "/assets/login.js";
 /// The path of the stylesheet of the pages.
 pub const STYLESHEET_PATH: &str = "/assets/login.css";
 
-/// The script, built by `ui/login`.
-const SCRIPT: &str = include_str!("../assets/login.js");
+/// The script, which `npm run build` in `ui` wrote.
+const SCRIPT: &str = include_str!("../../../ui/login/dist/login.js");
 
-/// The stylesheet, built by `ui/login`.
-const STYLESHEET: &str = include_str!("../assets/login.css");
+/// The stylesheet, which `npm run build` in `ui` wrote.
+const STYLESHEET: &str = include_str!("../../../ui/login/dist/login.css");
 
 /// The document of every page up to its data. The addresses carry a digest of the content,
 /// so a browser can keep both files.

@@ -46,6 +46,14 @@ openssl req -x509 -nodes -days 2 -newkey rsa:2048 -subj /CN=localhost \
     -addext subjectAltName=DNS:localhost \
     -keyout "$work/tls/key.pem" -out "$work/tls/cert.pem" 2>/dev/null
 
+# The browser of the suite needs JavaScript, so the types are taken out.
+node --disable-warning=ExperimentalWarning --input-type=module - "$here/login.ts" >"$work/login.js" <<'SCRIPT'
+import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+
+process.stdout.write(stripTypeScriptTypes(readFileSync(process.argv[2], 'utf8')))
+SCRIPT
+
 export IDENTITY_ISSUER=https://localhost:9443
 export IDENTITY_LISTEN=127.0.0.1:8080
 export IDENTITY_DATA_DIR=$work/data
@@ -67,7 +75,7 @@ docker run --detach --name conformance-mongo --network host mongo:6.0.13 \
     --bind_ip 127.0.0.1 >/dev/null
 docker run --detach --name conformance-nginx --network host \
     --volume "$here/nginx.conf:/etc/nginx/nginx.conf:ro" \
-    --volume "$here/login.js:/etc/nginx/login.js:ro" \
+    --volume "$work/login.js:/etc/nginx/login.js:ro" \
     --volume "$work/tls:/etc/nginx/tls:ro" nginx:1.31.9 >/dev/null
 
 java -Dserver.port=8081 \

@@ -5,9 +5,8 @@ import { defineConfig } from 'vite'
 const source = fileURLToPath(new URL('./src', import.meta.url))
 
 /**
- * Writes one script and one stylesheet into the server. They are committed, so
- * that `cargo build` never needs Node, and CI fails when they differ from
- * their source.
+ * Writes one script and one stylesheet into `dist`, under fixed names. The
+ * server puts both in its binary, so this build comes before `cargo build`.
  */
 export default defineConfig({
   resolve: {
@@ -15,8 +14,6 @@ export default defineConfig({
   },
   plugins: [react({ compiler: { reportDiagnostics: true } })],
   build: {
-    outDir: fileURLToPath(new URL('../../crates/identity/assets', import.meta.url)),
-    emptyOutDir: false,
     cssTarget: 'esnext',
     cssCodeSplit: false,
     rollupOptions: {

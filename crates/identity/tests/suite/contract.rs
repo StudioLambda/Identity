@@ -303,7 +303,6 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
         ("get", "/keys", vec![], nothing.clone()),
         ("post", "/keys/rotate", vec![], nothing.clone()),
         ("get", "/events", vec![], nothing.clone()),
-        ("get", "/openapi.json", vec![], nothing.clone()),
         (
             "delete",
             "/groups/{}/members/{}",
@@ -322,7 +321,10 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
         ("delete", "/users/{}", vec![user], nothing.clone()),
     ];
 
-    let covered = |path: &str| !path.starts_with("/account") && !is_about_factors(path);
+    // The contract is not JSON, so it has a test of its own.
+    let covered = |path: &str| {
+        !path.starts_with("/account") && !is_about_factors(path) && path != "/openapi.yaml"
+    };
 
     follow_all(&api, steps, covered).await;
 }

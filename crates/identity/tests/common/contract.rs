@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 /// The contract the server carries.
-pub const CONTRACT: &str = include_str!("../../assets/openapi.json");
+pub const CONTRACT: &str = include_str!("../../../../api/openapi.yaml");
 
 /// The methods an operation can have.
 pub const METHODS: [&str; 5] = ["get", "put", "post", "patch", "delete"];
@@ -35,7 +35,7 @@ pub fn anonymous(path: &str) -> String {
 
 /// Reads the contract.
 pub fn contract() -> Value {
-    serde_json::from_str(CONTRACT).unwrap()
+    yaml_serde::from_str(CONTRACT).unwrap()
 }
 
 /// Returns every operation of the contract.

@@ -536,6 +536,17 @@ fn environment_turns_the_console_on() {
 }
 
 #[test]
+fn environment_serves_the_contract() {
+    let mut variables = variables();
+
+    assert!(!read(&variables).unwrap().openapi);
+
+    variables.insert(config::OPENAPI, "true".to_owned());
+
+    assert!(read(&variables).unwrap().openapi);
+}
+
+#[test]
 fn environment_with_an_unclear_console_names_it() {
     let mut variables = variables();
 

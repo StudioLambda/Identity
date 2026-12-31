@@ -1,7 +1,8 @@
 //! The management API under `/api/v1`, and the contract that describes it.
 //!
 //! The contract is written by hand in `api/openapi.yaml`, before any handler. The server
-//! carries it as JSON, so a deployment always serves the contract of its own version.
+//! carries that file, and serves it when [`crate::config::OPENAPI`] is `true`, so a
+//! deployment can only show the contract of its own version.
 //!
 //! This file holds what every handler shares, and each child holds the routes of one
 //! resource:
@@ -20,6 +21,7 @@ use axum::response::IntoResponse;
 use axum::routing;
 
 use crate::client;
+use crate::config;
 use crate::event;
 use crate::limiter;
 use crate::oauth;
@@ -44,8 +46,8 @@ mod users;
 /// The path every route of the management API starts with.
 pub const PREFIX: &str = "/api/v1";
 
-/// The contract as JSON, written by `npm run build` in `api/`.
-const CONTRACT: &str = include_str!("../assets/openapi.json");
+/// The contract, as it is written.
+const CONTRACT: &str = include_str!("../../../api/openapi.yaml");
 
 /// How many entries a page has when the request does not say.
 const DEFAULT_LIMIT: u32 = 50;
@@ -53,17 +55,24 @@ const DEFAULT_LIMIT: u32 = 50;
 /// How many entries a page has at most.
 const MAX_LIMIT: u32 = 200;
 
-/// Returns the routes of the management API.
+/// Returns the routes of the management API, with the contract when the settings ask for it.
 ///
 /// # Examples
 ///
 /// ```
-/// let routes = identity::api::routes();
+/// use identity::api;
+/// use identity::config;
+///
+/// let settings = config::Settings::builder("data", "https://id.example.com")
+///     .master_key(config::MasterKey::new([7; 32]))
+///     .build()?;
+/// let routes = api::routes(&settings);
 /// # let _ = routes;
+/// # Ok::<(), config::Error>(())
 /// ```
-pub fn routes() -> axum::Router<server::State> {
+pub fn routes(settings: &config::Settings) -> axum::Router<server::State> {
     let routes = axum::Router::new()
-        .route("/openapi.json", routing::get(contract))
+        .merge(contract_routes(settings))
         .merge(account::routes())
         .merge(clients::routes())
         .merge(events::routes())
@@ -75,10 +84,19 @@ pub fn routes() -> axum::Router<server::State> {
     axum::Router::new().nest(PREFIX, routes)
 }
 
-/// Answers `GET /api/v1/openapi.json`. It needs no token: the contract is the same for
+/// Returns the route of the contract, or none when the settings leave it off.
+fn contract_routes(settings: &config::Settings) -> axum::Router<server::State> {
+    if !settings.openapi {
+        return axum::Router::new();
+    }
+
+    axum::Router::new().route("/openapi.yaml", routing::get(contract))
+}
+
+/// Answers `GET /api/v1/openapi.yaml`. It needs no token: the contract is the same for
 /// every deployment of a version, and says nothing about this one.
 async fn contract() -> impl IntoResponse {
-    let headers = [(header::CONTENT_TYPE, "application/json")];
+    let headers = [(header::CONTENT_TYPE, "application/yaml")];
 
     (headers, CONTRACT)
 }

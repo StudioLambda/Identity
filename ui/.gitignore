@@ -1,2 +1,4 @@
 node_modules/
 dist/
+# The types of the API, which `npm run contract` writes.
+console/src/api/schema.ts

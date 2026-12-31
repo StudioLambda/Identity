@@ -53,6 +53,7 @@ libtest-mimic = "0.8"
 studiolambda-identity-client = { path = "../identity-client" }
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
+yaml_serde = "0.10.7"
 
 # The tests are three programs, because every program links the whole server and runs after
 # the one before it. `suite` brings its own `main`, which opens one store for all its tests.
