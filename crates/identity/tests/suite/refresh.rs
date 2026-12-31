@@ -140,7 +140,7 @@ async fn refreshed_tokens_belong_to_the_same_login(app: common::App) {
     let access_token = second["access_token"].as_str().unwrap();
     let expected = token::Expected {
         issuer: "http://localhost:8080",
-        audience: "http://localhost:8080",
+        audience: Some("http://localhost:8080"),
         now: store::now(),
     };
     let access = token::verify_access(&app.keys.snapshot(), &expected, access_token).unwrap();

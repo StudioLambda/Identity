@@ -14,6 +14,8 @@
   complete within five minutes, when the last access token has expired. Members of `admins` always get into the console.
 - **Stolen codes and tokens.** Every client must use PKCE, confidential ones too. A code works once, and presenting it or a
   refresh token twice ends every refresh token of that login. Access tokens live for five minutes.
+- **A token used at another service.** A token for a registered API names it and has only the scopes of that API, and it opens
+  nothing in Identity. The API has to check both, see [Tokens for your own APIs](apis.md).
 - **Forged requests and embedded pages.** Forms carry a token bound to the browser and check where they were sent from.
   Pages cannot be framed, and they run under a content security policy.
 - **Open redirects.** The browser is only sent to addresses that a client registered, compared exactly.

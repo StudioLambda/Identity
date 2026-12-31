@@ -127,6 +127,7 @@ impl fmt::Display for Rejection {
 ///     exp: 1_800_000_300,
 ///     jti: "a-unique-id".to_owned(),
 ///     sid: None,
+///     groups: None,
 /// };
 ///
 /// assert!(claims.has_scope("profile"));
@@ -164,6 +165,11 @@ pub struct AccessClaims {
     /// itself has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sid: Option<String>,
+
+    /// The names of the groups of the user, in a token for an API of the deployment, with the
+    /// `groups` scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<Vec<String>>,
 }
 
 /// Provides the question a route asks of an access token.
@@ -176,6 +182,7 @@ impl AccessClaims {
     /// # let claims = identity::token::AccessClaims {
     /// #     iss: String::new(), sub: String::new(), aud: String::new(), client_id: String::new(),
     /// #     scope: "openid identity:manage".to_owned(), iat: 0, exp: 0, jti: String::new(), sid: None,
+    /// #     groups: None,
     /// # };
     /// assert!(claims.has_scope("identity:manage"));
     /// assert!(!claims.has_scope("identity:account"));
@@ -376,7 +383,7 @@ fn jose(algorithm: key::Algorithm) -> jsonwebtoken::Algorithm {
 ///
 /// let expected = token::Expected {
 ///     issuer: "https://id.example.com",
-///     audience: "https://id.example.com",
+///     audience: Some("https://id.example.com"),
 ///     now: 1_800_000_000,
 /// };
 /// # let _ = expected;
@@ -386,8 +393,8 @@ pub struct Expected<'a> {
     /// The issuer the token must name: the issuer of this deployment.
     pub issuer: &'a str,
 
-    /// The audience the token must name.
-    pub audience: &'a str,
+    /// The audience the token must name, or `None` for any API of the deployment.
+    pub audience: Option<&'a str>,
 
     /// The current time in Unix seconds. A token whose `exp` is not after it has expired.
     pub now: i64,
@@ -403,7 +410,7 @@ pub struct Expected<'a> {
 /// 3. The header names a key that `keys` holds, in any state, and the algorithm of the
 ///    header is the algorithm of that key.
 /// 4. The signature matches.
-/// 5. The issuer and the audience are the expected ones, and the token has not expired.
+/// 5. The issuer is the expected one, and so is the audience when one is, and the token has not expired.
 ///
 /// # Errors
 ///
@@ -418,7 +425,7 @@ pub struct Expected<'a> {
 ///
 /// let expected = token::Expected {
 ///     issuer: "https://id.example.com",
-///     audience: "https://id.example.com",
+///     audience: Some("https://id.example.com"),
 ///     now: store::now(),
 /// };
 ///
@@ -440,7 +447,11 @@ pub fn verify_access(
     validation.validate_exp = false;
     validation.set_required_spec_claims(&["iss", "aud", "exp", "sub"]);
     validation.set_issuer(&[expected.issuer]);
-    validation.set_audience(&[expected.audience]);
+
+    match expected.audience {
+        Some(audience) => validation.set_audience(&[audience]),
+        None => validation.validate_aud = false,
+    }
 
     let decoded = jsonwebtoken::decode::<AccessClaims>(token, &signing.decoding, &validation);
     let claims = decoded

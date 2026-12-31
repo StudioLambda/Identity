@@ -41,6 +41,7 @@ mod passkey;
 mod passkey_login;
 mod refresh;
 mod reseal;
+mod resource;
 mod rotation;
 mod rust_client;
 mod second_factor;
@@ -96,6 +97,7 @@ fn main() -> std::process::ExitCode {
         passkey_login::cases(),
         refresh::cases(),
         reseal::cases(),
+        resource::cases(),
         rotation::cases(),
         rust_client::cases(),
         second_factor::cases(),

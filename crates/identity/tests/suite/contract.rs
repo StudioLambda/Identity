@@ -27,6 +27,7 @@ crate::harness![
     examples_follow_their_own_schemas,
     answers_to_an_administrator_follow_their_schemas,
     answers_about_clients_follow_their_schemas,
+    answers_about_apis_follow_their_schemas,
     answers_about_the_brand_follow_their_schemas,
     answers_to_a_user_follow_their_schemas,
     answers_about_second_factors_follow_their_schemas,
@@ -290,6 +291,7 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
             && !is_public(path)
             && !is_about_factors(path)
             && !is_about_clients(path)
+            && !path.starts_with("/apis")
     };
 
     follow_all(&api, steps, covered).await;
@@ -337,6 +339,39 @@ async fn answers_about_clients_follow_their_schemas(app: common::App) {
     ];
 
     follow_all(&api, steps, is_about_clients).await;
+}
+
+async fn answers_about_apis_follow_their_schemas(app: common::App) {
+    let api = common::manager(&app).await;
+    let new = json!({ "name": common::unique() });
+    let group = post(&api, "/groups", new).await;
+    let group = id_of(&group);
+    let new = || {
+        json!({
+            "identifier": format!("https://{}.example.com", common::unique()),
+            "name": "Orders",
+            "scopes": [
+                { "name": format!("{}:read", common::unique()), "description": "See your orders" },
+            ],
+        })
+    };
+    let created = post(&api, "/apis", new()).await;
+    let id = id_of(&created);
+    let scopes = json!([{
+        "name": format!("{}:write", common::unique()),
+        "description": "Change your orders",
+        "groups": [group],
+    }]);
+
+    let steps: Vec<(&str, &str, Vec<&str>, Value)> = vec![
+        ("post", "/apis", vec![], new()),
+        ("get", "/apis", vec![], Value::Null),
+        ("get", "/apis/{}", vec![id], Value::Null),
+        ("patch", "/apis/{}", vec![id], json!({ "scopes": scopes })),
+        ("delete", "/apis/{}", vec![id], Value::Null),
+    ];
+
+    follow_all(&api, steps, |path| path.starts_with("/apis")).await;
 }
 
 async fn answers_about_the_brand_follow_their_schemas(app: common::App) {

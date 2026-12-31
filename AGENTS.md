@@ -8,9 +8,9 @@ the HTTP server, the container image, key storage and rotation, JWKS, discovery,
 groups, passwords, sessions, the login page, one-time links, the first administrator, clients, the
 authorization code flow with PKCE, refresh tokens, client credentials, consent, UserInfo, revocation,
 introspection, logout, the cleanup of expired rows, scheduled key rotation, a master key that can be changed, a second factor at login (TOTP and
-recovery codes), passkeys, limits on failed logins and on requests per address, a brand (a primary color and a logo), and clients that are limited to
-some groups. The management API covers users, groups,
-clients, keys, the brand, the audit log and a user's own account, and has a Rust client. The opt-in console is a client of that API. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
+recovery codes), passkeys, limits on failed logins and on requests per address, a brand (a primary color and a logo), clients that are limited to
+some groups, and tokens for your own APIs. The management API covers users, groups,
+clients, APIs, keys, the brand, the audit log and a user's own account, and has a Rust client. The opt-in console is a client of that API. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
 the GitHub milestones have the order of the work.
 
 ## Principles
@@ -102,6 +102,10 @@ the root `Cargo.toml`.
 
 - Who may use a client is decided by `client::admits` alone, in the authorization, token and introspection endpoints. A new
   way to get tokens for a person calls it too. A field of a change that can also be removed is a `change::Field`.
+
+- An API of the deployment and its scopes are in `resource.rs`, and `docs/apis.md` says how they behave. An access token is for
+  one audience: an API, or Identity itself. `resource::resolve` alone picks it, in every grant, and
+  `user::allowed_scopes` alone says which scopes a person gets.
 
 - `crates/identity/src/api.rs`: what every API handler shares. A handler takes `Administrator` or `Person` as
   an argument to be allowed in, reads its body with `Body` and answers errors with `Problem`. One file in `api/`

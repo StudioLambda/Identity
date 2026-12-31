@@ -50,6 +50,7 @@ pub fn trials() -> Vec<libtest_mimic::Trial> {
             row_written_through_one_node_is_read_through_the_others,
             code_redeemed_on_every_node_at_once_has_one_winner,
             refresh_token_rotated_on_every_node_at_once_has_one_successor,
+            node_that_knows_a_client_knows_its_api,
             passkey_ceremonies_started_on_one_node_finish_on_another,
             link_used_on_two_nodes_at_once_sets_one_password,
             failed_logins_counted_on_every_node_are_one_count,
@@ -615,6 +616,7 @@ fn code_redeemed_on_every_node_at_once_has_one_winner(cluster: &mut common::clus
             scope: "openid".to_owned(),
             nonce: None,
             code_challenge: common::pkce().challenge,
+            api_id: None,
         };
 
         let issue = identity::grant::issue_code(writer.store(), writer.settings(), &approval, now);
@@ -682,6 +684,7 @@ fn refresh_token_rotated_on_every_node_at_once_has_one_successor(
         scope: "openid".to_owned(),
         nonce: None,
         code_challenge: common::pkce().challenge,
+        api_id: None,
     };
 
     let issue = identity::grant::issue_code(setup.store(), setup.settings(), &approval, now);
@@ -738,6 +741,58 @@ fn refresh_token_rotated_on_every_node_at_once_has_one_successor(
 }
 
 /// Counts the authorization codes of a client in the copy of a node.
+fn node_that_knows_a_client_knows_its_api(cluster: &mut common::cluster::Cluster) {
+    let now = identity::store::now();
+
+    // Many rounds, because one race proves little.
+    for round in 0..20 {
+        let writer = round % 3 + 1;
+        let node = cluster.node(writer);
+        let name = common::unique();
+        let draft = identity::resource::Draft {
+            identifier: format!("https://{name}.example.com"),
+            name: "Orders".to_owned(),
+            scopes: vec![identity::resource::Scope {
+                name: format!("{name}:read"),
+                description: "See your orders".to_owned(),
+                groups: None,
+            }],
+        };
+        let created = identity::resource::create(node.store(), "https://id.test", &draft, now);
+        let api = node.block_on(created).unwrap();
+        let app = identity::client::Draft::new("Shop", identity::client::Kind::Public)
+            .redirect_uri(common::REDIRECT_URI)
+            .scope(api.scopes[0].name.as_str())
+            .grant(identity::client::Grant::AuthorizationCode);
+        let created = identity::client::create(node.store(), &app, now);
+        let app = node.block_on(created).unwrap().client;
+        let more = [
+            ("scope", api.scopes[0].name.as_str()),
+            ("resource", api.identifier.as_str()),
+        ];
+        let url = common::authorize_url(&app.id, &common::pkce().challenge, &more);
+
+        for reader in (1..=3).filter(|&id| id != writer) {
+            let node = cluster.node(reader);
+            let router = node.router();
+
+            // The log is applied in order, so a node that has heard of the client knows its API
+            // too. The only other answer is the page that says it has not heard of the client.
+            let location = common::poll("the client", REPLICATION_DEADLINE, || {
+                let ask = common::get(&router, &url);
+                let answer = node.block_on(ask);
+
+                answer.headers().get("location").cloned()
+            });
+
+            assert!(
+                location.to_str().unwrap().starts_with("/login"),
+                "node {reader}, round {round}: {location:?}"
+            );
+        }
+    }
+}
+
 fn codes_of(node: &common::cluster::Node, client_id: &str) -> i64 {
     let query = "SELECT COUNT(*) AS count FROM authorization_codes WHERE client_id = $1";
     let parameters = hiqlite::params!(client_id.to_owned());
@@ -805,6 +860,7 @@ fn expired_rows_are_removed_also_when_the_leader_stops_halfway(
         scope: "openid".to_owned(),
         nonce: None,
         code_challenge: common::pkce().challenge,
+        api_id: None,
     };
 
     // Sixty codes that expired long ago, and one that is good for a minute.

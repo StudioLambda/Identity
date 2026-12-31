@@ -117,6 +117,7 @@ async fn code(app: &Private, owner: &Owner, now: i64) -> String {
         scope: "openid".to_owned(),
         nonce: None,
         code_challenge: common::pkce().challenge,
+        api_id: None,
     };
     let issued = grant::issue_code(&app.store, &settings(500), &approval, now)
         .await

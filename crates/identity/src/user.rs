@@ -779,8 +779,9 @@ pub(crate) async fn change_password(
         .map_err(Error::Store)
 }
 
-/// Returns the scopes of `asked` that the user may hold: all of them, but
-/// [`oauth::MANAGE_SCOPE`] only as a member of [`ADMINS`].
+/// Returns the scopes of `asked` that the user may hold: [`oauth::MANAGE_SCOPE`] only as a
+/// member of [`ADMINS`], the scope of an API that is limited to groups only as a member of
+/// one of them, and all the others.
 ///
 /// A login that asks for more goes on with less, as OAuth allows: one client, such as the
 /// console, serves administrators and everyone else, and the token answer says what was
@@ -792,16 +793,41 @@ pub(crate) async fn allowed_scopes(
     asked: Vec<String>,
 ) -> Result<Vec<String>> {
     let wants_to_manage = asked.iter().any(|scope| scope == oauth::MANAGE_SCOPE);
+    let may_manage = wants_to_manage && is_member(store, ADMINS, user_id).await?;
+    let held = held_scopes(store, user_id, &asked).await?;
+    let is_allowed = |scope: &String| match scope.as_str() {
+        oauth::MANAGE_SCOPE => may_manage,
+        scope if oauth::is_scope(scope) => true,
+        _ => held.contains(scope),
+    };
 
-    if !wants_to_manage || is_member(store, ADMINS, user_id).await? {
-        return Ok(asked);
+    Ok(asked.into_iter().filter(is_allowed).collect())
+}
+
+/// Returns the scopes of APIs among `asked` that the user may hold.
+async fn held_scopes(store: &store::Store, user_id: &str, asked: &[String]) -> Result<Vec<String>> {
+    if asked.iter().all(|scope| oauth::is_scope(scope)) {
+        return Ok(Vec::new());
     }
 
-    let allowed = asked
-        .into_iter()
-        .filter(|scope| scope != oauth::MANAGE_SCOPE);
+    let query = sql!(
+        "SELECT name FROM api_scopes
+        WHERE name IN (SELECT value FROM json_each(?1)) AND (
+            restricted = 0 OR EXISTS (
+                SELECT 1 FROM api_scope_groups
+                JOIN group_members ON group_members.group_id = api_scope_groups.group_id
+                WHERE scope = api_scopes.name AND user_id = ?2
+            )
+        )"
+    );
+    let list = serde_json::json!(asked).to_string();
+    let rows: Vec<NameRow> = store
+        .client()
+        .query_as(query, params!(list, user_id.to_owned()))
+        .await
+        .map_err(Error::Store)?;
 
-    Ok(allowed.collect())
+    Ok(rows.into_iter().map(|row| row.name).collect())
 }
 
 /// Deletes a user and everything that belongs to it. Returns whether a user had this id.

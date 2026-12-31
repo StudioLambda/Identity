@@ -153,6 +153,7 @@ async fn refresh_token(
         scope: "openid".to_owned(),
         nonce: None,
         code_challenge: grant::challenge_of(verifier),
+        api_id: None,
     };
     let code = grant::issue_code(store, settings, &approval, now).await?;
     let redeemed = grant::redeem_code(store, code.expose(), client_id, now).await?;

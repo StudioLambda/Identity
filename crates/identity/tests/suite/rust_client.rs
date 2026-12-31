@@ -23,6 +23,7 @@ use identity_client::Client;
 use identity_client::Error;
 use identity_client::Page;
 use identity_client::account;
+use identity_client::apis;
 use identity_client::brand;
 use identity_client::clients;
 use identity_client::events;
@@ -297,6 +298,23 @@ async fn call_people(identity: &Client) -> Vec<Value> {
     ]
 }
 
+/// Makes every call to the APIs, with everything each one can send.
+async fn call_apis(identity: &Client) -> Vec<Value> {
+    let page = Page::first().after("before").limit(10);
+    let apis = identity.apis();
+    let scope = apis::Scope::new("orders:read", "See your orders").groups(vec!["1".to_owned()]);
+    let new = apis::Create::new("https://orders.example.com", "Orders").scope(scope.clone());
+    let changes = apis::Update::new().name("Orders").scopes(vec![scope]);
+
+    vec![
+        wire(apis.list(&page).await),
+        wire(apis.create(&new).await),
+        wire(apis.get("1").await),
+        wire(apis.update("1", &changes).await),
+        wire(apis.delete("1").await),
+    ]
+}
+
 /// Makes every call to the clients, the keys and the audit log.
 async fn call_applications(identity: &Client) -> Vec<Value> {
     let page = Page::first().after("before").limit(10);
@@ -416,6 +434,7 @@ async fn every_call_follows_the_contract(_app: common::App) {
         let mut results = call_people(&identity).await;
 
         results.extend(call_applications(&identity).await);
+        results.extend(call_apis(&identity).await);
         results.extend(call_account(&identity).await);
 
         let state = stub.state.lock().unwrap();
@@ -507,6 +526,7 @@ async fn a_program_manages_everything(app: common::App) {
 
     manage_people(&app, &identity).await;
     manage_applications(&identity).await;
+    manage_apis(&identity).await;
 
     let page = Page::first();
     let keys = identity.keys().list().await.unwrap();
@@ -647,6 +667,24 @@ async fn manage_applications(identity: &Client) {
 
     assert_eq!(problem.status, 422);
     assert_eq!(problem.errors[0].field, "redirect_uris/1");
+}
+
+/// Makes every call to the APIs against the server.
+async fn manage_apis(identity: &Client) {
+    let apis = identity.apis();
+    let name = common::unique();
+    let scope = apis::Scope::new(format!("{name}:read"), "See your orders");
+    let new = apis::Create::new(format!("https://{name}.example.com"), "Orders").scope(scope);
+    let created = apis.create(&new).await.unwrap();
+    let id = created.id.as_str();
+    let changes = apis::Update::new().scopes(Vec::new());
+
+    assert_eq!(apis.get(id).await.unwrap(), created);
+    assert_eq!(created.scopes[0].groups, None);
+    assert_ne!(apis.list(&Page::first()).await.unwrap().data.len(), 0);
+    assert_eq!(apis.update(id, &changes).await.unwrap().scopes, []);
+
+    apis.delete(id).await.unwrap();
 }
 
 async fn a_user_manages_the_account(app: common::App) {

@@ -27,6 +27,7 @@ use crate::mailbox;
 use crate::passkey;
 use crate::password;
 use crate::quota;
+use crate::resource;
 use crate::secret;
 use crate::server;
 use crate::session;
@@ -131,6 +132,10 @@ pub enum Error {
     /// A client could not be read.
     #[error(transparent)]
     Client(#[from] client::Error),
+
+    /// An API could not be read.
+    #[error(transparent)]
+    Resource(#[from] resource::Error),
 
     /// An authorization code could not be issued.
     #[error(transparent)]
