@@ -63,7 +63,8 @@ pub fn trials() -> Vec<libtest_mimic::Trial> {
         group![
             token_signed_at_any_point_of_a_rotation_verifies_on_every_node,
             promotions_started_on_two_nodes_leave_one_active_key,
-            expired_rows_are_removed_also_when_the_leader_stops_halfway
+            expired_rows_are_removed_also_when_the_leader_stops_halfway,
+            calls_to_other_servers_are_made_also_when_the_leader_stops_halfway
         ],
         // The rotation goes on after its test, so no other test here looks at a key.
         group![
@@ -1210,4 +1211,126 @@ fn passkey_ceremonies_started_on_one_node_finish_on_another(
 
     assert_eq!(signed_in.len(), 1);
     assert_eq!(signed_in[0].user_id, user.id);
+}
+
+/// Makes the calls to other servers on a node, as `server::run` does.
+fn start_calls(node: &common::cluster::Node) {
+    let mut settings = node.settings().clone();
+
+    settings.outbound_networks = vec!["127.0.0.0/8".parse().unwrap()];
+
+    let store = node.store().clone();
+
+    node.block_on(async {
+        let keys = common::load_keys(&store).await;
+        let state = identity::server::State::new(settings, store).with_keys(keys);
+
+        tokio::spawn(async move { identity::deliver::keep_delivering(&state).await });
+    });
+}
+
+fn calls_to_other_servers_are_made_also_when_the_leader_stops_halfway(
+    cluster: &mut common::cluster::Cluster,
+) {
+    let now = identity::store::now();
+    let setup = cluster.node(1);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel::<String>();
+    // Slow enough that the leader is stopped with most of the calls still to be made.
+    let router = axum::Router::new().route(
+        "/ended",
+        axum::routing::post(async move |body: String| {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            sender.send(body).unwrap();
+        }),
+    );
+    let address = format!("{}/ended", runtime.block_on(common::listen(router)));
+    let client = setup.block_on(common::web_client(setup.store())).client;
+    let person = setup.block_on(common::person(setup.store()));
+    let changes = identity::client::Changes {
+        backchannel_logout_uri: identity::change::Field::Set(address),
+        ..identity::client::Changes::default()
+    };
+
+    setup
+        .block_on(identity::client::update(
+            setup.store(),
+            &client.id,
+            &changes,
+            now,
+        ))
+        .unwrap();
+
+    let mut ended: Vec<String> = Vec::new();
+
+    for _ in 0..30 {
+        let started = setup.block_on(common::session_of(setup.store(), &person.user.id));
+        let approval = identity::grant::Approval {
+            client_id: client.id.clone(),
+            user_id: person.user.id.clone(),
+            session_id: started.session.id.clone(),
+            redirect_uri: common::REDIRECT_URI.to_owned(),
+            scope: "openid".to_owned(),
+            nonce: None,
+            code_challenge: common::pkce().challenge,
+            api_id: None,
+        };
+
+        issue_codes(setup, &approval, 1, now);
+        ended.push(started.session.id);
+    }
+
+    let revoke = identity::session::revoke_all(setup.store(), &person.user.id);
+
+    assert_eq!(setup.block_on(revoke).unwrap(), ended.len());
+
+    cluster.nodes.iter().for_each(start_calls);
+
+    let leader = leader_of(cluster);
+    let mut told = std::collections::HashSet::new();
+    let mut note = |body: String| {
+        let token = body.strip_prefix("logout_token=").unwrap();
+
+        told.insert(
+            common::jwt_part(token, 1)["sid"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        );
+    };
+
+    note(receiver.recv_timeout(REPLICATION_DEADLINE).unwrap());
+    cluster.nodes[leader].stop();
+
+    // The ones that the leader had in hand come back when its lease ends, in a minute. No test
+    // waits that long, so the clock of those rows is moved.
+    let survivor = &cluster.nodes[(leader + 1) % cluster.nodes.len()];
+    let hurry = "UPDATE deliveries SET next_try_at = 0 WHERE receiver = ?1 AND next_try_at > 0";
+
+    common::poll("a new leader", REPLICATION_DEADLINE, || {
+        let update = survivor
+            .store()
+            .client()
+            .execute(hurry, params!(client.id.clone()));
+
+        survivor.block_on(update).ok()
+    });
+    common::poll("every call to be made", REPLICATION_DEADLINE, || {
+        receiver.try_iter().for_each(&mut note);
+
+        let query = "SELECT id FROM deliveries WHERE receiver = ?1";
+        let waiting = survivor
+            .store()
+            .client()
+            .query_raw(query, params!(client.id.clone()));
+
+        (survivor.block_on(waiting).ok()?.is_empty()).then_some(())
+    });
+    receiver.try_iter().for_each(&mut note);
+
+    assert_eq!(told, ended.into_iter().collect());
+
+    // The node that led comes back for the tests after this one.
+    cluster.nodes[leader].start();
+    cluster.nodes[leader].wait_until_ready();
 }

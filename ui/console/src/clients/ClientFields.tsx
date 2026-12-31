@@ -48,6 +48,12 @@ export function ClientFields({ client }: ClientFieldsProps) {
         hint="One on each line, with https.">
         <Textarea defaultValue={client?.post_logout_redirect_uris.join('\n')} />
       </Field>
+      <Field
+        label="Logout notices"
+        name="backchannel_logout_uri"
+        hint="Where Identity tells the app that somebody is signed out. The app has to support back-channel logout.">
+        <Input type="url" autoComplete="off" defaultValue={client?.backchannel_logout_uri ?? ''} />
+      </Field>
       <Choices
         label="What it can do"
         name="grants"

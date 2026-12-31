@@ -82,6 +82,9 @@ pub struct Registration {
     /// Where a logout may send the browser.
     pub post_logout_redirect_uris: Vec<String>,
 
+    /// Where Identity tells it that a session it had a login in has ended, or `None`.
+    pub backchannel_logout_uri: Option<String>,
+
     /// The scopes it may ask for.
     pub scopes: Vec<String>,
 
@@ -150,6 +153,10 @@ pub struct Create {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     post_logout_redirect_uris: Vec<String>,
 
+    /// Where to tell it that a session has ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backchannel_logout_uri: Option<String>,
+
     /// The scopes it may ask for.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     scopes: Vec<String>,
@@ -185,6 +192,7 @@ impl Create {
             kind,
             redirect_uris: Vec::new(),
             post_logout_redirect_uris: Vec::new(),
+            backchannel_logout_uri: None,
             scopes: Vec::new(),
             grants: Vec::new(),
             signing_algorithm: None,
@@ -214,6 +222,14 @@ impl Create {
     #[must_use]
     pub fn post_logout_redirect_uri(mut self, uri: impl Into<String>) -> Self {
         self.post_logout_redirect_uris.push(uri.into());
+
+        self
+    }
+
+    /// Sets where Identity tells it that a session it had a login in has ended.
+    #[must_use]
+    pub fn backchannel_logout_uri(mut self, uri: impl Into<String>) -> Self {
+        self.backchannel_logout_uri = Some(uri.into());
 
         self
     }
@@ -284,6 +300,10 @@ pub struct Update {
     #[serde(skip_serializing_if = "Option::is_none")]
     post_logout_redirect_uris: Option<Vec<String>>,
 
+    /// Where to tell it that a session has ended. `Value::Null` stops that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backchannel_logout_uri: Option<Value>,
+
     /// The new scopes.
     #[serde(skip_serializing_if = "Option::is_none")]
     scopes: Option<Vec<String>>,
@@ -336,6 +356,22 @@ impl Update {
     #[must_use]
     pub fn post_logout_redirect_uris(mut self, uris: Vec<String>) -> Self {
         self.post_logout_redirect_uris = Some(uris);
+
+        self
+    }
+
+    /// Sets where Identity tells it that a session it had a login in has ended.
+    #[must_use]
+    pub fn backchannel_logout_uri(mut self, uri: impl Into<String>) -> Self {
+        self.backchannel_logout_uri = Some(Value::from(uri.into()));
+
+        self
+    }
+
+    /// Stops telling it that a session has ended.
+    #[must_use]
+    pub fn without_backchannel_logout(mut self) -> Self {
+        self.backchannel_logout_uri = Some(Value::Null);
 
         self
     }

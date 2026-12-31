@@ -24,6 +24,7 @@ use crate::cleanup;
 use crate::config;
 use crate::consent;
 use crate::cors;
+use crate::deliver;
 use crate::device;
 use crate::document;
 use crate::exchange;
@@ -530,7 +531,7 @@ pub async fn run(settings: config::Settings) -> Result<()> {
 
 /// Brings the store to what this binary needs, trying again until it succeeds: the
 /// migrations, the first signing keys, then the first administrator and the client of the
-/// console when the settings ask for them. After that it keeps the key cache fresh, rotates the keys and removes expired rows, so it
+/// console when the settings ask for them. After that it keeps the key cache fresh, rotates the keys, removes expired rows and makes the calls to other servers, so it
 /// only ends when [`run`] aborts it.
 ///
 /// A failure here is usually a leader change in the middle, which the next try survives.
@@ -556,8 +557,9 @@ async fn prepare(state: State, started: std::time::Instant) {
     let cleanup = cleanup::keep_clean(&state.store, settings);
 
     let resealing = reseal::keep_resealing(&state);
+    let calls = deliver::keep_delivering(&state);
 
-    tokio::join!(refresh, rotation, cleanup, resealing);
+    tokio::join!(refresh, rotation, cleanup, resealing, calls);
 }
 
 /// Applies the migrations, creates the first signing keys where none exist, loads the

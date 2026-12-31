@@ -17,6 +17,10 @@
 //! that is an address the client registered for it. The client is the one the hint was
 //! issued to, or the one `client_id` names. In every other case the person sees a page
 //! that says they are signed out.
+//!
+//! The other clients of the session hear of it from us, however it ended (`OpenID` Connect
+//! Back-Channel Logout 1.0). A trigger in the store puts a call for each of them in the queue
+//! of [`deliver`], and [`notice`] makes its request.
 
 use axum::extract;
 use axum::http;
@@ -25,9 +29,11 @@ use axum::response::IntoResponse;
 use axum::routing;
 
 use crate::client;
+use crate::deliver;
 use crate::event;
 use crate::limiter;
 use crate::oauth;
+use crate::outbound;
 use crate::page;
 use crate::server;
 use crate::session;
@@ -275,4 +281,43 @@ async fn ask(
     };
 
     Ok(csrf.attach(page::show(http::StatusCode::OK, "sign-out", &question)?))
+}
+
+/// Why the notice of a logout could not be made.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum NoticeError {
+    /// The client could not be read.
+    #[error("reading the client to tell about a logout")]
+    Client(#[from] client::Error),
+
+    /// The token could not be signed.
+    #[error("signing the token about a logout")]
+    Token(#[from] token::Error),
+}
+
+/// Makes the request that tells a client that a session has ended, or returns `None` when the
+/// client is gone or does not want to know any more.
+///
+/// The token is signed for this try, so it is always fresh and the key is always the active one.
+pub(crate) async fn notice(
+    state: &server::State,
+    delivery: &deliver::Delivery,
+) -> Result<Option<outbound::Request>, NoticeError> {
+    let Some(client) = client::find(state.store(), &delivery.receiver).await? else {
+        return Ok(None);
+    };
+
+    let Some(address) = client.backchannel_logout_uri else {
+        return Ok(None);
+    };
+
+    let issuer = state.settings().issuer.as_str();
+    let user_id = delivery.user_id.as_deref().unwrap_or_default();
+    let claims = token::LogoutClaims::new(issuer, client.id, store::now())
+        .about(user_id, delivery.subject.as_str());
+    let keys = state.keys().snapshot();
+    let signed = token::sign_logout(&keys, client.signing_algorithm, &claims)?;
+    let fields = [("logout_token", signed.as_str())];
+
+    Ok(Some(outbound::Request::post_form(address, &fields)))
 }

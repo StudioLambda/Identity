@@ -29,8 +29,10 @@ use axum::response;
 use axum::routing;
 
 use crate::client;
+use crate::deliver;
 use crate::reseal;
 use crate::server;
+use crate::store;
 
 /// The path of the metrics.
 pub const PATH: &str = "/metrics";
@@ -84,6 +86,34 @@ impl Email {
         match self {
             Self::Sent => "sent",
             Self::Failed => "failed",
+        }
+    }
+}
+
+/// What became of one try of a call to another server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Call {
+    /// The receiver took it.
+    Done,
+
+    /// It is tried again later.
+    Failed,
+
+    /// It is not tried again.
+    GivenUp,
+}
+
+/// Provides the label of each outcome.
+impl Call {
+    /// Every outcome, so that one that never happened shows as zero.
+    const ALL: [Self; 3] = [Self::Done, Self::Failed, Self::GivenUp];
+
+    /// Returns the value of the label.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::GivenUp => "given_up",
         }
     }
 }
@@ -168,6 +198,12 @@ struct Counts {
     /// The messages by what became of them.
     emails: BTreeMap<Email, u64>,
 
+    /// The tries of calls to other servers, by kind and by what became of them.
+    calls: BTreeMap<(deliver::Kind, Call), u64>,
+
+    /// The calls that wait, on the instance that leads.
+    waiting: Option<deliver::Waiting>,
+
     /// What the last walk through the sealed values found, on the instance that leads and
     /// while the master key is changed.
     resealing: Option<reseal::Found>,
@@ -250,6 +286,16 @@ impl Registry {
         *self.lock().emails.entry(outcome).or_default() += 1;
     }
 
+    /// Counts one try of a call to another server.
+    pub(crate) fn count_call(&self, kind: deliver::Kind, outcome: Call) {
+        *self.lock().calls.entry((kind, outcome)).or_default() += 1;
+    }
+
+    /// Notes how many calls wait, or that this instance makes none.
+    pub(crate) fn set_waiting(&self, waiting: Option<deliver::Waiting>) {
+        self.lock().waiting = waiting;
+    }
+
     /// Counts one finished request and how long it took.
     fn count_request(&self, request: Request, elapsed: Duration) {
         let mut counts = self.lock();
@@ -309,6 +355,8 @@ impl Registry {
             text.sample("identity_emails_total", &labels, count);
         }
 
+        text.calls(&counts);
+
         if let Some(found) = counts.resealing {
             text.gauge(
                 "identity_values_under_other_key",
@@ -366,6 +414,42 @@ impl Text {
 
             self.sample(name, &labels, count);
         }
+    }
+
+    /// Writes the tries of calls to other servers, and what waits on the instance that leads.
+    fn calls(&mut self, counts: &Counts) {
+        let name = "identity_calls_total";
+
+        self.family(name, "counter", "Tries of calls to other servers.");
+
+        for kind in deliver::Kind::ALL {
+            for outcome in Call::ALL {
+                let count = counts.calls.get(&(kind, outcome)).copied();
+                let (kind, outcome) = (kind.as_str(), outcome.as_str());
+                let labels = format!(r#"{{kind="{kind}",outcome="{outcome}"}}"#);
+
+                self.sample(name, &labels, count.unwrap_or_default());
+            }
+        }
+
+        let Some(waiting) = counts.waiting else {
+            return;
+        };
+
+        let oldest = waiting
+            .oldest_try_at
+            .map_or(0, |first| (store::now() - first).max(0));
+
+        self.gauge(
+            "identity_calls_waiting",
+            "Calls to other servers that are still to be made.",
+            waiting.count,
+        );
+        self.gauge(
+            "identity_calls_oldest_seconds",
+            "How long the oldest of them has been tried for.",
+            oldest,
+        );
     }
 
     /// Writes the durations of requests as a histogram, whose buckets each include the

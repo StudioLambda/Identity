@@ -22,6 +22,15 @@ pub const ACCESS_TOKEN_TYPE: &str = "at+jwt";
 /// The header type of an ID token.
 pub const ID_TOKEN_TYPE: &str = "JWT";
 
+/// The `typ` of a token that tells a client about a logout.
+pub const LOGOUT_TOKEN_TYPE: &str = "logout+jwt";
+
+/// The name of the event in such a token.
+const LOGOUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
+
+/// How long such a token is good for, in seconds: what the specification recommends at most.
+const LOGOUT_TOKEN_LIFE: i64 = 120;
+
 /// The result of signing or verifying a token.
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -306,6 +315,92 @@ pub struct IdClaims {
     pub attributes: attribute::Values,
 }
 
+/// The claims of a token that tells a client that a session has ended (`OpenID` Connect
+/// Back-Channel Logout 1.0, section 2.4). It has no `nonce`, so nobody can take it for an ID
+/// token.
+///
+/// # Examples
+///
+/// ```
+/// use identity::token;
+///
+/// let claims = token::LogoutClaims::new("https://id.example.com", "wiki", 1_800_000_000)
+///     .about("a-user-id", "a-session-id");
+/// let json = serde_json::to_value(&claims).unwrap();
+///
+/// assert_eq!(json["sid"], "a-session-id");
+/// assert_eq!(json["exp"], 1_800_000_120);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LogoutClaims {
+    /// Who tells it.
+    iss: String,
+
+    /// The client that is told.
+    aud: String,
+
+    /// When it was signed.
+    iat: i64,
+
+    /// Its end, two minutes later.
+    exp: i64,
+
+    /// Its id. Each try has another one.
+    jti: String,
+
+    /// The one event that the specification defines, with an empty object.
+    events: serde_json::Value,
+
+    /// The user whose session ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sub: Option<String>,
+
+    /// The session that ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sid: Option<String>,
+}
+
+/// Provides building the claims.
+impl LogoutClaims {
+    /// Starts the claims of a token for `client_id` that is signed at `now`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let claims = identity::token::LogoutClaims::new("https://id.example.com", "wiki", 0);
+    /// # let _ = claims;
+    /// ```
+    pub fn new(issuer: impl Into<String>, client_id: impl Into<String>, now: i64) -> Self {
+        Self {
+            iss: issuer.into(),
+            aud: client_id.into(),
+            iat: now,
+            exp: now.saturating_add(LOGOUT_TOKEN_LIFE),
+            jti: uuid::Uuid::now_v7().to_string(),
+            events: serde_json::json!({ LOGOUT_EVENT: {} }),
+            sub: None,
+            sid: None,
+        }
+    }
+
+    /// Says whose session ended, and which one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let claims = identity::token::LogoutClaims::new("https://id.example.com", "wiki", 0)
+    ///     .about("a-user-id", "a-session-id");
+    /// # let _ = claims;
+    /// ```
+    #[must_use]
+    pub fn about(mut self, user_id: impl Into<String>, session_id: impl Into<String>) -> Self {
+        self.sub = Some(user_id.into());
+        self.sid = Some(session_id.into());
+
+        self
+    }
+}
+
 /// Returns the `at_hash` of an access token: the left half of its SHA-256, in URL-safe
 /// base64. Both signing algorithms hash with SHA-256, so the value is the same for both.
 ///
@@ -376,6 +471,34 @@ pub fn sign_id(
     claims: &IdClaims,
 ) -> Result<String> {
     sign(keys, algorithm, ID_TOKEN_TYPE, claims)
+}
+
+/// Signs the token that tells a client about a logout, with the active key of its algorithm.
+///
+/// # Errors
+///
+/// Returns [`Error::NoActiveKey`] when there is no key for the algorithm, and [`Error::Sign`]
+/// when signing fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # fn run(keys: &identity::key::Snapshot) -> Result<(), identity::token::Error> {
+/// use identity::key;
+/// use identity::token;
+///
+/// let claims = token::LogoutClaims::new("https://id.example.com", "wiki", 1_800_000_000);
+/// let signed = token::sign_logout(keys, key::Algorithm::Es256, &claims)?;
+/// # let _ = signed;
+/// # Ok(())
+/// # }
+/// ```
+pub fn sign_logout(
+    keys: &key::Snapshot,
+    algorithm: key::Algorithm,
+    claims: &LogoutClaims,
+) -> Result<String> {
+    sign(keys, algorithm, LOGOUT_TOKEN_TYPE, claims)
 }
 
 /// Signs `claims` with the active key of `algorithm`, naming the key and the type in the

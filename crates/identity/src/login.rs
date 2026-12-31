@@ -674,18 +674,21 @@ async fn finish(
     let headers = browser.headers;
     let now = store::now();
 
-    // A login always starts a new session. The one the browser had, if any, ends here, so
-    // an id that was planted before the login is worth nothing after it.
-    if let Some(previous) = session::from_headers(state.store(), settings, headers, now).await? {
-        session::revoke(state.store(), &previous.id).await?;
-    }
-
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok());
-    let login = login
+    let mut login = login
         .user_agent(user_agent.unwrap_or_default())
         .address(browser.address);
+
+    // The other apps of the same person stay signed in. Those of somebody else do not.
+    if let Some(previous) = session::from_headers(state.store(), settings, headers, now).await? {
+        if previous.user_id == login.user_id() {
+            login = login.continues(previous.id);
+        } else {
+            session::revoke(state.store(), &previous.id).await?;
+        }
+    }
 
     let started = match session::start(state.store(), settings, &login, now).await {
         Ok(started) => started,

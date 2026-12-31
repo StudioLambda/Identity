@@ -28,6 +28,9 @@ def callback: {
 def flow($image): [{
   match: "https://localhost:9443/oauth/authorize*",
   tasks: [login($image), consent, callback]
+}, {
+  match: "https://localhost:9443/oauth/logout*",
+  tasks: [{ task: "Return to the client", match: "*/test/*/post_logout_redirect*" }]
 }];
 
 # The suite wants a picture of the page for a person to look at. This stores the page.

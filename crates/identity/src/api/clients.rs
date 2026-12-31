@@ -19,6 +19,7 @@ use crate::change;
 use crate::client;
 use crate::event;
 use crate::key;
+use crate::outbound;
 use crate::server;
 use crate::store;
 
@@ -42,6 +43,7 @@ pub(super) fn routes() -> OpenApiRouter<server::State> {
         "kind": "confidential",
         "redirect_uris": ["https://wiki.example.com/callback"],
         "post_logout_redirect_uris": ["https://wiki.example.com/"],
+        "backchannel_logout_uri": "https://wiki.example.com/logged-out",
         "scopes": ["openid", "profile", "email"],
         "grants": ["authorization_code", "refresh_token"],
         "signing_algorithm": "ES256",
@@ -80,6 +82,11 @@ pub(super) struct View {
     /// Where a logout may send the browser, under the rules of `redirect_uris`.
     #[schema(value_type = Vec<Uri>)]
     post_logout_redirect_uris: Vec<String>,
+
+    /// Where Identity tells it that a session it had a login in has ended (`OpenID` Connect
+    /// Back-Channel Logout), or `null`.
+    #[schema(value_type = Option<Uri>, required)]
+    backchannel_logout_uri: Option<String>,
 
     /// The scopes the client may ask for.
     #[schema(value_type = Vec<Scope>)]
@@ -126,6 +133,7 @@ impl From<client::Client> for View {
             kind: client.kind.as_str(),
             redirect_uris: client.redirect_uris,
             post_logout_redirect_uris: client.post_logout_redirect_uris,
+            backchannel_logout_uri: client.backchannel_logout_uri,
             scopes: client.scopes,
             grants: client.grants.iter().map(|grant| grant.as_str()).collect(),
             signing_algorithm: client.signing_algorithm.as_str(),
@@ -182,6 +190,7 @@ impl Lists {
             client::Error::InvalidName => Problem::invalid("name", words),
             client::Error::IdTaken | client::Error::Unregistered => Problem::conflict(words),
             client::Error::InvalidUri(cause) => Problem::invalid(self.uri(&cause.uri), words),
+            client::Error::InvalidLogoutUri(_) => Problem::invalid("backchannel_logout_uri", words),
             client::Error::UnknownScope(scope) => {
                 Problem::invalid(entry("scopes", &self.scopes, scope), words)
             }
@@ -205,6 +214,17 @@ impl Lists {
             uri,
         )
     }
+}
+
+/// Checks that this deployment can call the address for the end of a session.
+fn check_logout_uri(state: &server::State, uri: Option<&str>) -> Result<(), Problem> {
+    let Some(uri) = uri else {
+        return Ok(());
+    };
+
+    outbound::check(uri, state.outbound().allows_http())
+        .map(|_| ())
+        .map_err(|error| Problem::invalid("backchannel_logout_uri", error.to_string()))
 }
 
 /// Names an entry of a list as `field/index`.
@@ -292,6 +312,13 @@ struct Create {
     #[serde(default)]
     post_logout_redirect_uris: Vec<String>,
 
+    /// Where Identity tells it that a session it had a login in has ended (`OpenID` Connect
+    /// Back-Channel Logout). `https`, or `http` for a confidential client in a network that the
+    /// deployment allows.
+    #[schema(value_type = Option<Uri>)]
+    #[serde(default)]
+    backchannel_logout_uri: Option<String>,
+
     /// The scopes the client may ask for.
     #[schema(value_type = Vec<Scope>)]
     #[serde(default)]
@@ -337,6 +364,7 @@ struct Create {
             "kind": "confidential",
             "redirect_uris": ["https://wiki.example.com/callback"],
             "post_logout_redirect_uris": [],
+            "backchannel_logout_uri": null,
             "scopes": ["openid", "profile", "email"],
             "grants": ["authorization_code", "refresh_token"],
             "signing_algorithm": "ES256",
@@ -381,6 +409,10 @@ fn draft_of(body: Create) -> Result<(client::Draft, Lists), Problem> {
         draft = draft.id(id);
     }
 
+    if let Some(uri) = body.backchannel_logout_uri {
+        draft = draft.backchannel_logout_uri(uri);
+    }
+
     if let Some(groups) = body.groups {
         draft = draft.groups(groups);
     }
@@ -420,6 +452,8 @@ async fn create(
     extract::State(state): extract::State<server::State>,
     Body(body): Body<Create>,
 ) -> Result<(http::StatusCode, axum::Json<CreatedView>), Problem> {
+    check_logout_uri(&state, body.backchannel_logout_uri.as_deref())?;
+
     let (draft, lists) = draft_of(body)?;
     let created = client::create(state.store(), &draft, store::now())
         .await
@@ -486,6 +520,12 @@ struct Update {
     #[serde(default, deserialize_with = "super::present")]
     post_logout_redirect_uris: Option<Vec<String>>,
 
+    /// Where Identity tells it that a session it had a login in has ended, or `null` to stop
+    /// that.
+    #[schema(value_type = Option<Uri>)]
+    #[serde(default)]
+    backchannel_logout_uri: change::Field<String>,
+
     /// The scopes the client may ask for.
     #[schema(value_type = Vec<Scope>)]
     #[serde(default, deserialize_with = "super::present")]
@@ -536,6 +576,10 @@ async fn update(
     extract::Path(id): extract::Path<String>,
     Body(body): Body<Update>,
 ) -> Result<axum::Json<View>, Problem> {
+    if let change::Field::Set(uri) = &body.backchannel_logout_uri {
+        check_logout_uri(&state, Some(uri))?;
+    }
+
     let lists = Lists {
         redirect_uris: body.redirect_uris.clone().unwrap_or_default(),
         post_logout_redirect_uris: body.post_logout_redirect_uris.clone().unwrap_or_default(),
@@ -548,6 +592,10 @@ async fn update(
         (
             "post_logout_redirect_uris",
             body.post_logout_redirect_uris.is_some(),
+        ),
+        (
+            "backchannel_logout_uri",
+            body.backchannel_logout_uri.is_change(),
         ),
         ("scopes", body.scopes.is_some()),
         ("grants", body.grants.is_some()),
@@ -564,6 +612,7 @@ async fn update(
         name: body.name,
         redirect_uris: body.redirect_uris,
         post_logout_redirect_uris: body.post_logout_redirect_uris,
+        backchannel_logout_uri: body.backchannel_logout_uri,
         scopes: body.scopes,
         grants: body.grants.as_deref().map(read_grants).transpose()?,
         signing_algorithm: algorithm.transpose()?,

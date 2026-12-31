@@ -5,7 +5,8 @@
 //! Every instance reads the same table, so any of them recognizes the session, and
 //! deleting the row ends it everywhere.
 //!
-//! - [`start`] creates a session at a login. Every login gets a new one.
+//! - [`start`] creates a session at a login. When the same person signs in again in the same
+//!   browser, their session goes on with a new cookie value: see [`Login::continues`].
 //! - [`find`] turns the cookie of a request back into a [`Session`], and refuses one that
 //!   has expired or has been idle too long.
 //! - [`revoke`] and [`revoke_all`] end sessions before their time.
@@ -184,6 +185,9 @@ pub struct Login {
 
     /// The hash the password of this login matched, or `None` when it had none to match.
     password_hash: Option<String>,
+
+    /// The id of the session that the browser has already, or `None`.
+    previous: Option<String>,
 }
 
 /// Cuts what a browser says it is to the length that is kept.
@@ -218,7 +222,29 @@ impl Login {
             user_agent: String::new(),
             address: String::new(),
             password_hash: None,
+            previous: None,
         }
+    }
+
+    /// Goes on with a session that the browser already has, so that the other apps that were
+    /// opened in it stay signed in. It only does when that session is of the same user.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let login = identity::session::Login::new("a-user-id", ["pwd"]).continues("a-session-id");
+    /// # let _ = login;
+    /// ```
+    #[must_use]
+    pub fn continues(mut self, session_id: impl Into<String>) -> Self {
+        self.previous = Some(session_id.into());
+
+        self
+    }
+
+    /// Returns who signed in.
+    pub(crate) fn user_id(&self) -> &str {
+        &self.user_id
     }
 
     /// Sets the hash that the password of this login matched. The session starts only while
@@ -294,8 +320,9 @@ fn seconds(duration: Duration) -> i64 {
 
 /// Creates a session for a login and returns it with its cookie value.
 ///
-/// A login always gets a new session with a new id, even when the browser already had
-/// one, so an id planted before the login is worth nothing after it.
+/// The cookie value is always a new one, so a value that was planted before the login is worth
+/// nothing after it. With [`Login::continues`] the session keeps its id, and everything else
+/// is that of the new login: its time, its end and its methods, also when they are fewer.
 ///
 /// # Errors
 ///
@@ -326,9 +353,10 @@ pub async fn start(
     now: i64,
 ) -> Result<Started> {
     let token = secret::Token::generate()?;
+    let new_id = uuid::Uuid::now_v7().to_string();
 
-    let session = Session {
-        id: uuid::Uuid::now_v7().to_string(),
+    let mut session = Session {
+        id: login.previous.clone().unwrap_or_else(|| new_id.clone()),
         user_id: login.user_id.clone(),
         created_at: now,
         amr: login.amr.clone(),
@@ -338,6 +366,23 @@ pub async fn start(
         address: login.address.clone(),
         app: None,
     };
+
+    let renewal = sql!(
+        "UPDATE sessions
+        SET token_digest = ?2, created_at = ?4, amr = ?5, expires_at = ?6, last_seen_at = ?4,
+            user_agent = ?7, address = ?8
+        WHERE id = ?1 AND user_id = ?3 AND EXISTS (
+            SELECT 1 FROM users WHERE id = ?3 AND disabled_at IS NULL
+                AND (?9 IS NULL OR password_hash = ?9)
+        )"
+    );
+
+    if login.previous.is_some() && write(store, renewal, &session, &token, login).await? {
+        return Ok(Started { session, token });
+    }
+
+    // There was none, or it ended in the meantime.
+    session.id = new_id;
 
     let insert = sql!(
         "INSERT INTO sessions
@@ -349,11 +394,27 @@ pub async fn start(
         )"
     );
 
+    if !write(store, insert, &session, &token, login).await? {
+        return Err(Error::Outdated);
+    }
+
+    Ok(Started { session, token })
+}
+
+/// Runs one of the two statements of [`start`], which take the same values, and tells whether
+/// it wrote the session.
+async fn write(
+    store: &store::Store,
+    statement: &'static str,
+    session: &Session,
+    token: &secret::Token,
+    login: &Login,
+) -> Result<bool> {
     let parameters = params!(
         session.id.clone(),
         token.digest().to_hex(),
         session.user_id.clone(),
-        now,
+        session.created_at,
         session.amr.join(" "),
         session.expires_at,
         session.user_agent.clone(),
@@ -361,17 +422,9 @@ pub async fn start(
         login.password_hash.clone()
     );
 
-    let inserted = store
-        .client()
-        .execute(insert, parameters)
-        .await
-        .map_err(Error::Store)?;
+    let written = store.client().execute(statement, parameters).await;
 
-    if inserted == 0 {
-        return Err(Error::Outdated);
-    }
-
-    Ok(Started { session, token })
+    Ok(written.map_err(Error::Store)? > 0)
 }
 
 /// Returns the session a cookie value belongs to, if it is still good at `now`.

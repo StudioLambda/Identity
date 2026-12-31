@@ -51,8 +51,10 @@ Foundation runs in CI.
 
 - **Whoever holds the master key and the data** can sign tokens as this deployment. Keep the two apart. See
   [when the master key leaks](#when-the-master-key-leaks).
-- **A stolen access token works until it expires.** Apps that verify tokens on their own do not learn that a session ended.
-  Introspection does.
+- **A stolen access token works until it expires.** An app that verifies tokens on its own accepts one for the five minutes
+  it lives, also after the session ended. Introspection does not.
+- **An app that keeps people signed in on its own.** It learns that a session ended here only when it has [an address to
+  be told at](deployment.md#telling-apps-about-a-logout), and it has to act on it. A session that expires tells nobody.
 - **A flood of requests.** The limit by address sheds a careless client. It is counted by each instance and is no
   protection from a distributed attack, which belongs in front of the proxy.
 - **Someone who controls the network between instances.** An instance does not check the certificate of the others, so whoever
@@ -94,6 +96,6 @@ Passwords, client secrets, sessions and links are only in the data as digests, w
 
 ## Certification
 
-Identity passes the Basic OP and Config OP plans of the OpenID Foundation with PKCE added to their requests. The official
+Identity passes the Basic OP, Config OP and Back-Channel OP plans of the OpenID Foundation with PKCE added to their requests. The official
 plan signs in without PKCE, which Identity refuses, so it cannot be officially certified as it stands.
 [conformance/README.md](../conformance/README.md) has the details.

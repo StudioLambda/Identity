@@ -14,7 +14,8 @@ suite=$(cd "$1" && pwd)
 mkdir -p "$2"
 output=$(cd "$2" && pwd)
 
-callback=https://localhost:8443/test/a/identity/callback
+suite_client=https://localhost:8443/test/a/identity
+callback=$suite_client/callback
 work=$(mktemp -d)
 pids=()
 
@@ -42,8 +43,14 @@ wait_for() {
 }
 
 mkdir "$work/tls"
+
+# Identity calls the suite when somebody signs out, and checks its certificate. It refuses one that
+# signed itself, so there is an authority for this run alone.
+openssl req -x509 -nodes -days 2 -newkey rsa:2048 -subj "/CN=Conformance run" \
+    -keyout "$work/tls/authority-key.pem" -out "$work/tls/authority.pem" 2>/dev/null
 openssl req -x509 -nodes -days 2 -newkey rsa:2048 -subj /CN=localhost \
-    -addext subjectAltName=DNS:localhost \
+    -CA "$work/tls/authority.pem" -CAkey "$work/tls/authority-key.pem" \
+    -addext subjectAltName=DNS:localhost -addext basicConstraints=critical,CA:FALSE \
     -keyout "$work/tls/key.pem" -out "$work/tls/cert.pem" 2>/dev/null
 
 # The browser of the suite needs JavaScript, so the types are taken out.
@@ -61,14 +68,18 @@ export IDENTITY_MASTER_KEY
 IDENTITY_MASTER_KEY=$(openssl rand -hex 32)
 # The suite sends every request of every test from one address.
 export IDENTITY_ADDRESS_REQUEST_LIMIT=0
+# The suite is on this machine, which Identity calls only when it is told to.
+export IDENTITY_OUTBOUND_NETWORKS=127.0.0.0/8,::1/128
 
 cargo build --release --locked --manifest-path "$here/../Cargo.toml" --bin identity --example seed
 target=${CARGO_TARGET_DIR:-$here/../target}/release
 
-"$target/examples/seed" "$callback" "$callback?dummy1=lorem&dummy2=ipsum" >"$work/seeded.json"
+"$target/examples/seed" "$callback" "$callback?dummy1=lorem&dummy2=ipsum" \
+    "signed-out=$suite_client/post_logout_redirect" \
+    "notice=$suite_client/backchannel_logout" >"$work/seeded.json"
 jq --from-file "$here/config.jq" "$work/seeded.json" >"$work/identity.json"
 
-"$target/identity" serve >"$output/identity.log" 2>&1 &
+SSL_CERT_FILE=$work/tls/authority.pem "$target/identity" serve >"$output/identity.log" 2>&1 &
 pids+=($!)
 
 docker run --detach --name conformance-mongo --network host mongo:6.0.13 \
@@ -97,4 +108,5 @@ python3 "$suite/scripts/run-test-plan.py" --verbose --export-dir "$output" \
     --expected-failures-file "$here/expected-warnings.json" \
     --expected-skips-file "$here/expected-skips.json" \
     "oidcc-config-certification-test-plan" "$work/identity.json" \
-    "oidcc-basic-certification-test-plan[server_metadata=discovery][client_registration=static_client]" "$work/identity.json"
+    "oidcc-basic-certification-test-plan[server_metadata=discovery][client_registration=static_client]" "$work/identity.json" \
+    "oidcc-backchannel-rp-initiated-logout-certification-test-plan[client_registration=static_client]" "$work/identity.json"

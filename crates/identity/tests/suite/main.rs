@@ -37,6 +37,7 @@ mod limiter;
 mod link;
 mod login;
 mod logout;
+mod logout_notice;
 mod mail;
 mod mailbox;
 mod management;
@@ -100,6 +101,7 @@ fn main() -> std::process::ExitCode {
         link::cases(),
         login::cases(),
         logout::cases(),
+        logout_notice::cases(),
         mail::cases(),
         mailbox::cases(),
         management::cases(),

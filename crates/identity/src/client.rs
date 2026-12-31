@@ -24,6 +24,7 @@ use crate::change;
 use crate::document;
 use crate::key;
 use crate::oauth;
+use crate::outbound;
 use crate::secret;
 use crate::store;
 use crate::user;
@@ -64,6 +65,10 @@ pub enum Error {
     /// A redirect address breaks a rule.
     #[error(transparent)]
     InvalidUri(#[from] UriError),
+
+    /// The address for the end of a session cannot be called.
+    #[error("{0}")]
+    InvalidLogoutUri(#[from] outbound::Error),
 
     /// A scope is neither built in nor defined by an API.
     #[error("`{0}` is not a scope")]
@@ -323,6 +328,9 @@ pub struct Client {
     /// The addresses a logout may send the browser on to.
     pub post_logout_redirect_uris: Vec<String>,
 
+    /// Where it hears that a session it had a login in has ended, or `None` when it does not.
+    pub backchannel_logout_uri: Option<String>,
+
     /// The scopes the client may ask for.
     pub scopes: Vec<String>,
 
@@ -518,6 +526,7 @@ impl From<&mut hiqlite::Row<'_>> for Client {
             kind: Kind::parse(&kind).unwrap_or(Kind::Public),
             redirect_uris: split(&row.get::<String>("redirect_uris"), '\n'),
             post_logout_redirect_uris: split(&row.get::<String>("post_logout_redirect_uris"), '\n'),
+            backchannel_logout_uri: row.get("backchannel_logout_uri"),
             scopes: split(&row.get::<String>("held_scopes"), ' '),
             grants: grants.split(' ').filter_map(Grant::parse).collect(),
             signing_algorithm: key::Algorithm::parse(&algorithm).unwrap_or(key::Algorithm::Es256),
@@ -584,6 +593,9 @@ struct Settings {
 
     /// See [`Client::post_logout_redirect_uris`].
     post_logout_redirect_uris: Vec<String>,
+
+    /// Where it hears that a session it had a login in has ended, or `None` when it does not.
+    backchannel_logout_uri: Option<String>,
 
     /// See [`Client::scopes`].
     scopes: Vec<String>,
@@ -697,6 +709,24 @@ impl Draft {
     #[must_use]
     pub fn post_logout_redirect_uri(mut self, uri: impl Into<String>) -> Self {
         self.settings.post_logout_redirect_uris.push(uri.into());
+
+        self
+    }
+
+    /// Sets where it hears that a session it had a login in has ended.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::client;
+    ///
+    /// let draft = client::Draft::new("Wiki", client::Kind::Confidential)
+    ///     .backchannel_logout_uri("https://wiki.example.com/logged-out");
+    /// # let _ = draft;
+    /// ```
+    #[must_use]
+    pub fn backchannel_logout_uri(mut self, uri: impl Into<String>) -> Self {
+        self.settings.backchannel_logout_uri = Some(uri.into());
 
         self
     }
@@ -832,6 +862,9 @@ pub struct Changes {
 
     /// The new list of addresses after a logout.
     pub post_logout_redirect_uris: Option<Vec<String>>,
+
+    /// Where it hears that a session it had a login in has ended.
+    pub backchannel_logout_uri: change::Field<String>,
 
     /// The new list of scopes.
     pub scopes: Option<Vec<String>>,
@@ -1041,6 +1074,11 @@ fn check(kind: Kind, settings: &Settings) -> Result<()> {
         check_redirect_uri(uri)?;
     }
 
+    if let Some(uri) = &settings.backchannel_logout_uri {
+        // Section 2.2 of the specification: `http` is only for a client that can keep a secret.
+        outbound::check(uri, kind == Kind::Confidential)?;
+    }
+
     if settings.grants.is_empty() {
         return Err(Error::InvalidGrants(
             "a client needs at least one grant type",
@@ -1178,6 +1216,7 @@ fn tidy(settings: &Settings) -> Settings {
     Settings {
         redirect_uris: unique(&settings.redirect_uris),
         post_logout_redirect_uris: unique(&settings.post_logout_redirect_uris),
+        backchannel_logout_uri: settings.backchannel_logout_uri.clone(),
         scopes: unique(&settings.scopes),
         grants: unique(&settings.grants),
         signing_algorithm: settings.signing_algorithm,
@@ -1253,8 +1292,8 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Cre
         "INSERT INTO clients
             (id, name, kind, secret_digest, redirect_uris, post_logout_redirect_uris, scopes,
             grant_types, signing_algorithm, trusted, restricted, requires_second_factor,
-            created_at, updated_at)
-        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13
+            created_at, updated_at, backchannel_logout_uri)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14
         WHERE NOT EXISTS (SELECT 1 FROM clients WHERE id = ?1)"
     );
 
@@ -1271,7 +1310,8 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Cre
         i64::from(settings.trusted),
         i64::from(settings.groups.is_some()),
         i64::from(settings.requires_second_factor),
-        now
+        now,
+        settings.backchannel_logout_uri.clone()
     );
 
     // Without a new client nothing is added, so the groups of the one that has the id stay.
@@ -1299,6 +1339,7 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Cre
         kind: draft.kind,
         redirect_uris: settings.redirect_uris,
         post_logout_redirect_uris: settings.post_logout_redirect_uris,
+        backchannel_logout_uri: settings.backchannel_logout_uri,
         scopes: settings.scopes,
         grants: settings.grants,
         signing_algorithm: settings.signing_algorithm,
@@ -1591,6 +1632,9 @@ pub async fn update(
         post_logout_redirect_uris: lists
             .post_logout_redirect_uris
             .unwrap_or(client.post_logout_redirect_uris),
+        backchannel_logout_uri: lists
+            .backchannel_logout_uri
+            .over(client.backchannel_logout_uri),
         scopes: lists.scopes.unwrap_or(client.scopes),
         grants: lists.grants.unwrap_or(client.grants),
         signing_algorithm: lists.signing_algorithm.unwrap_or(client.signing_algorithm),
@@ -1617,7 +1661,7 @@ pub async fn update(
         SET name = ?2, redirect_uris = ?3, post_logout_redirect_uris = ?4,
             scopes = coalesce(?5, scopes),
             grant_types = ?6, signing_algorithm = ?7, trusted = ?8, restricted = ?9,
-            requires_second_factor = ?10, updated_at = ?11
+            requires_second_factor = ?10, updated_at = ?11, backchannel_logout_uri = ?12
         WHERE id = ?1"
     );
 
@@ -1635,7 +1679,8 @@ pub async fn update(
         i64::from(settings.trusted),
         i64::from(settings.groups.is_some()),
         i64::from(settings.requires_second_factor),
-        now
+        now,
+        settings.backchannel_logout_uri.clone()
     );
 
     let open = sql!("DELETE FROM client_groups WHERE client_id = ?1");
@@ -1661,6 +1706,7 @@ pub async fn update(
 
     client.redirect_uris = settings.redirect_uris;
     client.post_logout_redirect_uris = settings.post_logout_redirect_uris;
+    client.backchannel_logout_uri = settings.backchannel_logout_uri;
     client.scopes = settings.scopes;
     client.grants = settings.grants;
     client.signing_algorithm = settings.signing_algorithm;
