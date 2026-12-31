@@ -16,6 +16,8 @@
 - **Open redirects.** The browser is only sent to addresses that a client registered, compared exactly.
 - **A copy of the database.** Sessions, codes, tokens and client secrets are stored as digests, and signing keys and
   the secrets of authenticator apps are sealed with the master key. Names, email addresses and the audit log can be read in it.
+- **Calls to the machines next to it.** Identity calls other servers only at public addresses, checked after the name is
+  resolved, and at the networks in `IDENTITY_OUTBOUND_NETWORKS`. It follows no redirect.
 - **A listener between instances.** Their traffic is encrypted with TLS, and no instance joins without two shared secrets.
 
 `crates/identity/tests/suite/security.rs` attacks the server the way RFC 9700 describes, and the conformance suite of the OpenID

@@ -25,6 +25,7 @@
 //! - [`logout`]: signing out, started by a client.
 //! - [`metric`]: the counts of an instance, as Prometheus text.
 //! - [`oauth`]: the protocol routes: JWKS and the discovery documents.
+//! - [`outbound`]: the one way to call other servers, and which addresses it may reach.
 //! - [`page`]: what the HTML pages share: their policy, CSRF protection and stylesheet.
 //! - [`passkey`]: signing in with a key that a device keeps (WebAuthn).
 //! - [`password`]: the password policy, and Argon2id hashing behind a limit.
@@ -61,6 +62,7 @@ pub mod login;
 pub mod logout;
 pub mod metric;
 pub mod oauth;
+pub mod outbound;
 pub mod page;
 pub mod passkey;
 pub mod password;

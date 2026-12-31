@@ -33,6 +33,7 @@ use crate::login;
 use crate::logout;
 use crate::metric;
 use crate::oauth;
+use crate::outbound;
 use crate::page;
 use crate::password;
 use crate::store;
@@ -153,6 +154,9 @@ pub struct State {
     /// The password hasher, whose limit every clone shares.
     passwords: password::Hasher,
 
+    /// The one way to call other servers.
+    outbound: outbound::Client,
+
     /// The requests of each client address, or `None` when they are not limited.
     limiter: Option<limiter::Limiter>,
 
@@ -179,12 +183,14 @@ impl State {
         let keys = key::Cache::new();
         let passwords = password::Hasher::new(settings.password_cost.clone());
         let per_minute = NonZeroU32::new(settings.address_request_limit);
+        let outbound = outbound::Client::new(&settings.outbound_networks);
 
         Self {
             settings,
             store,
             keys,
             passwords,
+            outbound,
             limiter: per_minute.map(limiter::Limiter::new),
             metrics: metric::Registry::new(),
         }
@@ -274,6 +280,19 @@ impl State {
     /// ```
     pub fn passwords(&self) -> &password::Hasher {
         &self.passwords
+    }
+
+    /// Returns the client that every call to another server goes through.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(state: identity::server::State) {
+    /// assert!(!state.outbound().allows_http());
+    /// # }
+    /// ```
+    pub fn outbound(&self) -> &outbound::Client {
+        &self.outbound
     }
 
     /// Returns the limiter of requests per address, or `None` when the settings turn it
