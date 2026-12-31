@@ -67,7 +67,8 @@ pub fn trials() -> Vec<libtest_mimic::Trial> {
             promotions_started_on_two_nodes_leave_one_active_key,
             expired_rows_are_removed_also_when_the_leader_stops_halfway,
             calls_to_other_servers_are_made_also_when_the_leader_stops_halfway,
-            every_event_is_told_after_a_receiver_was_down_and_the_leader_stopped
+            every_event_is_told_after_a_receiver_was_down_and_the_leader_stopped,
+            no_token_goes_unrecorded_while_the_leader_changes
         ],
         // The rotation goes on after its test, so no other test here looks at a key.
         group![
@@ -1427,6 +1428,78 @@ fn every_event_is_told_after_a_receiver_was_down_and_the_leader_stopped(
         let _ = survivor.block_on(update);
 
         (told == events).then_some(())
+    });
+
+    cluster.nodes[leader].start();
+    cluster.nodes[leader].wait_until_ready();
+}
+
+fn no_token_goes_unrecorded_while_the_leader_changes(cluster: &mut common::cluster::Cluster) {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    let leader = leader_of(cluster);
+    let survivor = (leader + 1) % cluster.nodes.len();
+    let is_over = std::sync::Arc::new(AtomicBool::new(false));
+    let ends = is_over.clone();
+    let node = &cluster.nodes[survivor];
+    let store = node.store().clone();
+
+    // A machine asks for one token after the other. None of them needs a write but the event.
+    let (client_id, asking) = node.block_on(async {
+        let app = common::App {
+            keys: common::load_keys(&store).await,
+            store,
+        };
+        let created = common::machine(&app.store).await;
+        let id = created.client.id.clone();
+        let secret = created.secret.unwrap().expose().to_owned();
+        let router = app.router();
+
+        let asking = tokio::spawn(async move {
+            let fields = [("grant_type", "client_credentials")];
+            let auth = common::ClientAuth::Basic(&created.client.id, &secret);
+            let mut issued = 0_usize;
+
+            while !ends.load(Ordering::SeqCst) {
+                let answer = common::post_form(&router, "/oauth/token", &auth, &fields).await;
+
+                issued += usize::from(answer.status() == http::StatusCode::OK);
+            }
+
+            issued
+        });
+
+        (id, asking)
+    });
+
+    cluster.nodes[leader].stop();
+
+    common::poll("a new leader", REPLICATION_DEADLINE, || {
+        let mut others = cluster.nodes.iter().enumerate();
+
+        others
+            .any(|(index, node)| index != leader && node.block_on(node.store().is_leader()))
+            .then_some(())
+    });
+
+    let survivor = &cluster.nodes[survivor];
+
+    is_over.store(true, Ordering::SeqCst);
+
+    let issued = survivor.block_on(asking).unwrap();
+    let count = "SELECT id FROM events WHERE subject = ?1 AND kind = 'tokens_granted'";
+
+    assert!(issued > 0);
+
+    common::poll("every token to be recorded", REPLICATION_DEADLINE, || {
+        let query = survivor
+            .store()
+            .client()
+            .query_raw(count, params!(client_id.clone()));
+        let events = survivor.block_on(query).unwrap().len();
+
+        (events == issued).then_some(())
     });
 
     cluster.nodes[leader].start();

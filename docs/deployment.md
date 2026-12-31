@@ -94,8 +94,8 @@ id.example.com {
 
 Update one instance at a time, and wait until `/readyz` answers 200 before the next. A stopping leader hands over first, so
 the cluster keeps working. Until the next one leads, requests that write can fail, and work when they are sent again. That
-took under half a second in our tests, with three instances on one machine. An event of that moment can be missing from the
-audit log. Give each 30 seconds to stop. Kubernetes does all of this for you.
+took under half a second in our tests, with three instances on one machine. An event of that moment is written once
+the next one leads. Give each 30 seconds to stop. Kubernetes does all of this for you.
 
 The first instance of a new release migrates the store for all of them, and the ones still on the previous release keep
 working until they stop. If one restarts on the previous release, it stays not ready and harms nothing: start it on the new

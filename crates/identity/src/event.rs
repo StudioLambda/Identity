@@ -13,11 +13,19 @@
 //!
 //! The cleanup removes events after [`crate::config::Settings::event_retention`].
 
+use std::time::Duration;
+
 use hiqlite::macros::params;
 use hiqlite::macros::sql;
 
 use crate::store;
 use crate::webhook;
+
+/// How often writing an event is tried again.
+const RETRIES: usize = 10;
+
+/// How long to wait before each of them. A new leader takes under half a second.
+const RETRY_PAUSE: Duration = Duration::from_millis(200);
 
 /// Why the events could not be read or written.
 #[derive(Debug, thiserror::Error)]
@@ -379,41 +387,66 @@ impl Entry {
 }
 
 /// Writes an event and a call to every webhook that asked for it, in one transaction. So an event
-/// that is in the log is told, and one that the log missed is not. A failure is logged and changes
-/// nothing for the caller.
+/// that is in the log is told, and one that the log missed is not.
+///
+/// Writes fail while the cluster elects a leader, so a failure is tried again for a moment. The
+/// last one is logged and changes nothing for the caller.
 pub(crate) async fn record(store: &store::Store, entry: Entry) {
-    let kind = entry.kind.as_str();
     let id = uuid::Uuid::now_v7().to_string();
+    let now = store::now();
+    let mut outcome = write(store, &id, &entry, now).await;
 
+    for _ in 0..RETRIES {
+        if outcome.is_ok() {
+            break;
+        }
+
+        tokio::time::sleep(RETRY_PAUSE).await;
+        outcome = write(store, &id, &entry, now).await;
+    }
+
+    if let Err(error) = outcome {
+        let kind = entry.kind.as_str();
+
+        tracing::error!(error = %error, kind, "writing an event failed");
+    }
+}
+
+/// Tries to write an event once. An id that is written already stays as it is, because the answer
+/// to a write can get lost.
+async fn write(
+    store: &store::Store,
+    id: &str,
+    entry: &Entry,
+    now: i64,
+) -> std::result::Result<(), hiqlite::Error> {
+    let kind = entry.kind.as_str();
     let insert = sql!(
-        "INSERT INTO events (id, kind, actor, subject, address, details, created_at)
+        "INSERT OR IGNORE INTO events (id, kind, actor, subject, address, details, created_at)
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
     );
 
     let parameters = params!(
-        id.clone(),
+        id.to_owned(),
         kind,
-        entry.actor,
-        entry.subject,
-        entry.address,
-        serde_json::Value::Object(entry.details).to_string(),
-        store::now()
+        entry.actor.clone(),
+        entry.subject.clone(),
+        entry.address.clone(),
+        serde_json::Value::Object(entry.details.clone()).to_string(),
+        now
     );
 
     let statements = [
         (insert, parameters),
-        (webhook::QUEUE_EVENT, params!(id, kind)),
+        (webhook::QUEUE_EVENT, params!(id.to_owned(), kind)),
     ];
-    let written = store.client().txn(statements).await;
-    let failure = written.and_then(|results| {
-        results
-            .into_iter()
-            .collect::<std::result::Result<Vec<_>, _>>()
-    });
+    let written = store.client().txn(statements).await?;
 
-    if let Err(error) = failure {
-        tracing::error!(error = %error, kind, "writing an event failed");
+    for result in written {
+        result?;
     }
+
+    Ok(())
 }
 
 /// An event that was written.
