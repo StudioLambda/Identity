@@ -147,8 +147,8 @@ async fn start_with_a_client_secret_registers_the_first_client_once(app: common:
     let found = client::find(&app.store, bootstrap::CLIENT_ID).await;
     let found = found.unwrap().unwrap();
 
-    assert!(found.verify_secret(first));
-    assert!(!found.verify_secret(second));
+    assert!(found.verify_secret(first, store::now()));
+    assert!(!found.verify_secret(second, store::now()));
     assert_eq!(found.scopes, ["identity:manage"]);
     assert_eq!(found.grants, [client::Grant::ClientCredentials]);
 }

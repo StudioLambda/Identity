@@ -47,7 +47,7 @@ type Parameter<Path extends keyof paths, Verb extends Method, Name extends 'path
     : never
 
 type Body<Path extends keyof paths, Verb extends Method> =
-  Operation<Path, Verb> extends { requestBody: infer Content } ? Json<Content> : never
+  Operation<Path, Verb> extends { requestBody?: infer Content } ? Json<NonNullable<Content>> : never
 
 /**
  * What a route needs: the ids in its path, its query and its body.

@@ -20,6 +20,8 @@
 //!
 //! A failure is the JSON of RFC 6749, section 5.2. Nothing here is ever cached.
 
+mod delegate;
+
 use axum::extract;
 use axum::http;
 use axum::http::header;
@@ -64,6 +66,10 @@ struct Tokens {
     /// The refresh token, when the client may refresh.
     #[serde(skip_serializing_if = "Option::is_none")]
     refresh_token: Option<String>,
+
+    /// What kind of token `access_token` is, in the answer to a token exchange.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issued_token_type: Option<&'static str>,
 }
 
 /// What a client presented to say who it is.
@@ -185,7 +191,7 @@ pub(crate) async fn authenticate(
     };
 
     let proven = match (client.kind, presented.secret.as_deref()) {
-        (client::Kind::Confidential, Some(secret)) => client.verify_secret(secret),
+        (client::Kind::Confidential, Some(secret)) => client.verify_secret(secret, store::now()),
         (client::Kind::Confidential, None) => false,
         (client::Kind::Public, None) => true,
         (client::Kind::Public, Some(_)) => {
@@ -278,6 +284,7 @@ async fn respond(
         client::Grant::AuthorizationCode => authorization_code(state, &sender, parameters).await,
         client::Grant::RefreshToken => refresh_token(state, &sender, parameters).await,
         client::Grant::ClientCredentials => client_credentials(state, &sender, parameters).await,
+        client::Grant::TokenExchange => delegate::token_exchange(state, &sender, parameters).await,
     };
 
     let tokens = issued?;
@@ -544,6 +551,12 @@ impl Login {
             ));
         }
 
+        if sender.client.requires_second_factor && !session.has_second_factor() {
+            return Err(Failure::invalid_grant(
+                "the application needs a login with a second factor",
+            ));
+        }
+
         Ok(Self { session, user })
     }
 
@@ -585,6 +598,8 @@ impl Login {
             session_id: Some(&self.session.id),
             audience: asked.audience,
             groups: about.groups.clone(),
+            actor: None,
+            expires_at: None,
         };
         let mut tokens = access_token(state, client, subject, scope, now)?;
 
@@ -635,6 +650,12 @@ struct Subject<'a> {
 
     /// The names of the groups of the user, when the scopes release them.
     groups: Option<Vec<String>>,
+
+    /// The service that acts for the user, when the token comes from an exchange.
+    actor: Option<token::Actor>,
+
+    /// When the token has to have expired, in Unix seconds, or `None` for its usual life.
+    expires_at: Option<i64>,
 }
 
 /// Returns the scopes that an access token carries: for an API only its own ones, because
@@ -661,7 +682,9 @@ fn access_token(
     now: i64,
 ) -> Result<Tokens, Failure> {
     let settings = state.settings();
-    let lifetime = settings.access_token_ttl.as_secs();
+    let usual = i64::try_from(settings.access_token_ttl.as_secs()).unwrap_or(i64::MAX);
+    let latest = now.saturating_add(usual);
+    let expires_at = subject.expires_at.map_or(latest, |end| end.min(latest));
 
     let claims = token::AccessClaims {
         iss: settings.issuer.clone(),
@@ -670,11 +693,12 @@ fn access_token(
         client_id: client.id.clone(),
         scope: carried_scope(scope, subject.audience),
         iat: now,
-        exp: now.saturating_add(i64::try_from(lifetime).unwrap_or(i64::MAX)),
+        exp: expires_at,
         jti: uuid::Uuid::now_v7().to_string(),
         sid: subject.session_id.map(str::to_owned),
         // Identity knows the groups itself, so only another API is told.
         groups: subject.groups.filter(|_| subject.audience.is_some()),
+        act: subject.actor,
     };
 
     let keys = state.keys().snapshot();
@@ -683,33 +707,24 @@ fn access_token(
     Ok(Tokens {
         access_token: signed.map_err(|error| Failure::fault(&error))?,
         token_type: "Bearer",
-        expires_in: lifetime,
+        expires_in: u64::try_from(expires_at.saturating_sub(now)).unwrap_or_default(),
         scope: scope.to_owned(),
         id_token: None,
         refresh_token: None,
+        issued_token_type: None,
     })
 }
 
-/// Gives a machine an access token for itself.
+/// Returns the scopes that a client asks for in its own name, and the API they are for, or
+/// `None` for Identity itself.
 ///
-/// The token is about the client: `sub` is its id, and there is no session. Its scopes
-/// are the ones the request asks for, which must all be registered for the client, or
-/// every registered scope when the request names none, or only those of the `resource` it
-/// names. No group limits them: nobody but the registration decides what a machine may do.
-async fn client_credentials(
+/// They are the ones the request names, which must all be registered for the client. A request
+/// that names none asks for every registered scope, or for those of the `resource` it names.
+async fn requested(
     state: &server::State,
-    sender: &Sender<'_>,
+    client: &client::Client,
     parameters: &oauth::Parameters,
-) -> Result<Tokens, Failure> {
-    let client = sender.client;
-    // Registration refuses this grant for a public client. This holds even if a row says
-    // otherwise.
-    if client.kind != client::Kind::Confidential {
-        return Err(Failure::unauthorized_client(
-            "only a confidential client may use client_credentials",
-        ));
-    }
-
+) -> Result<(Vec<String>, Option<resource::Audience>), Failure> {
     let issuer = state.settings().issuer.as_str();
     let resource = parameters.get("resource");
     let asked = parameters.get("scope").unwrap_or_default();
@@ -739,11 +754,35 @@ async fn client_credentials(
         .map_err(|error| Failure::fault(&error))?
         .map_err(Failure::invalid_target)?;
 
+    Ok((scopes, api))
+}
+
+/// Gives a machine an access token for itself.
+///
+/// The token is about the client: `sub` is its id, and there is no session. Its scopes are
+/// the ones of [`requested`]. No group limits them: nobody but the registration decides what a machine may do.
+async fn client_credentials(
+    state: &server::State,
+    sender: &Sender<'_>,
+    parameters: &oauth::Parameters,
+) -> Result<Tokens, Failure> {
+    let client = sender.client;
+    // Registration refuses this grant for a public client. This holds even if a row says
+    // otherwise.
+    if client.kind != client::Kind::Confidential {
+        return Err(Failure::unauthorized_client(
+            "only a confidential client may use client_credentials",
+        ));
+    }
+
+    let (scopes, api) = requested(state, client, parameters).await?;
     let subject = Subject {
         id: &client.id,
         session_id: None,
         audience: api.as_ref().map(|api| api.identifier.as_str()),
         groups: None,
+        actor: None,
+        expires_at: None,
     };
 
     let tokens = access_token(state, client, subject, &scopes.join(" "), store::now())?;

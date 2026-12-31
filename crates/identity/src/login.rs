@@ -338,7 +338,7 @@ fn append_cookie(response: &mut axum::response::Response, cookie: &str) {
 }
 
 /// Returns the address of `path` that keeps the destination of the login, when it has one.
-fn with_destination(path: &str, return_to: &str) -> String {
+pub(crate) fn with_destination(path: &str, return_to: &str) -> String {
     let Some(destination) = page::local_destination(return_to) else {
         return path.to_owned();
     };

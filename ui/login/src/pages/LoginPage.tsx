@@ -1,6 +1,6 @@
 import { Button, Field, Input, Link, Stack } from '@studiolambda/design'
 import { Page } from 'login:Page'
-import { PasskeyForm } from 'login:PasskeyForm'
+import { getPasskey, PasskeyForm } from 'login:PasskeyForm'
 import { Person } from 'login:Person'
 import { PostForm } from 'login:PostForm'
 
@@ -55,7 +55,11 @@ export function LoginPage(props: LoginPageProps) {
             Sign in
           </Button>
         </PostForm>
-        {has_passkeys && <PasskeyForm csrf={csrf} return_to={return_to} />}
+        {has_passkeys && (
+          <PasskeyForm action="/login/passkey" csrf={csrf} return_to={return_to} ask={getPasskey}>
+            Sign in with a passkey
+          </PasskeyForm>
+        )}
         {can_recover && (
           <Stack align="center">
             <Link href="/forgot-password">Forgot your password?</Link>

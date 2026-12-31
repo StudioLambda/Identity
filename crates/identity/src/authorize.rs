@@ -14,7 +14,9 @@
 //!    the login page and comes back to the same request.
 //! 4. A person whom the client does not let in gets a page that says so, with a way back
 //!    to the client.
-//! 5. A client that is not trusted gets only what the person approved. When the request
+//! 5. A session that a password alone opened goes to the page that gets a second factor,
+//!    when the client needs one: see [`factor`].
+//! 6. A client that is not trusted gets only what the person approved. When the request
 //!    asks for more than that, the browser goes to the consent page and comes back.
 //!
 //! Only the code flow exists: `response_type=code`, with PKCE and the `S256` method for
@@ -29,6 +31,7 @@ use axum::routing;
 use crate::client;
 use crate::consent;
 use crate::event;
+use crate::factor;
 use crate::grant;
 use crate::limiter;
 use crate::login;
@@ -586,6 +589,15 @@ async fn authorize(
         return turn_away(&state, &parameters, &pending, &current.user_id).await;
     }
 
+    if pending.client.requires_second_factor && !current.has_second_factor() {
+        return Ok(ask_for_factor(
+            &parameters,
+            &pending.target,
+            issuer,
+            pending.request.prompt,
+        ));
+    }
+
     pending.limit_scopes(&state, &current.user_id).await?;
 
     let Pending {
@@ -750,6 +762,30 @@ fn ask_to_sign_in(
     }
 
     let location = login_location(parameters);
+
+    (http::StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
+}
+
+/// Sends the browser to the page that gets a second factor, to come back to the same request.
+/// A request with `prompt=none` may not show a page, so its client is told that a login is
+/// required.
+fn ask_for_factor(
+    parameters: &oauth::Parameters,
+    target: &Target,
+    issuer: &str,
+    prompt: Prompt,
+) -> axum::response::Response {
+    if prompt.none {
+        let refusal = Refusal {
+            error: "login_required",
+            description: "the application needs a login with a second factor",
+        };
+
+        return target.refuse(issuer, &refusal);
+    }
+
+    let return_to = way_back(parameters, &[]);
+    let location = login::with_destination(factor::PATH, &return_to);
 
     (http::StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
 }

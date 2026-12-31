@@ -7,6 +7,7 @@ use reqwest::Method;
 use time::OffsetDateTime;
 
 use crate::client::Client;
+use crate::consents::Consent;
 use crate::page::List;
 use crate::page::Page;
 use crate::problem::Error;
@@ -236,6 +237,21 @@ impl Account<'_> {
     /// Ends one session.
     pub async fn end_session(&self, id: &str) -> Result<(), Error> {
         let path = ["account", "sessions", id];
+        let call = self.client.call(Method::DELETE, &path)?;
+
+        self.client.run(call).await
+    }
+
+    /// Lists what the user approved for applications on the consent page.
+    pub async fn consents(&self, page: &Page) -> Result<List<Consent>, Error> {
+        let call = self.client.call(Method::GET, &["account", "consents"])?;
+
+        self.client.fetch(call.query(page)).await
+    }
+
+    /// Takes back what the user approved for an application, and ends its refresh tokens.
+    pub async fn revoke_consent(&self, client_id: &str) -> Result<(), Error> {
+        let path = ["account", "consents", client_id];
         let call = self.client.call(Method::DELETE, &path)?;
 
         self.client.run(call).await

@@ -9,6 +9,7 @@ use axum::response::IntoResponse;
 
 use crate::brand;
 use crate::client;
+use crate::consent;
 use crate::event;
 use crate::key;
 use crate::link;
@@ -494,6 +495,13 @@ impl From<client::Error> for Problem {
 /// Hides a failure to read an API.
 impl From<resource::Error> for Problem {
     fn from(error: resource::Error) -> Self {
+        Self::fault(&error)
+    }
+}
+
+/// Turns an error of the consents into a fault: none of them is about the request.
+impl From<consent::Error> for Problem {
+    fn from(error: consent::Error) -> Self {
         Self::fault(&error)
     }
 }

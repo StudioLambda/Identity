@@ -44,6 +44,7 @@ pub mod apis;
 pub mod brand;
 pub mod client;
 pub mod clients;
+pub mod consents;
 pub mod events;
 pub mod groups;
 pub mod instance;

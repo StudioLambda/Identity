@@ -100,6 +100,9 @@ the root `Cargo.toml`.
 - Who may use a client is decided by `client::admits` alone, in the authorization, token and introspection endpoints. A new
   way to get tokens for a person calls it too. A field of a change that can also be removed is a `change::Field`.
 
+- A client that requires a second factor is held to it in `authorize.rs` and in `Login::load` of `exchange.rs`, for every way
+  a person gets tokens. `factor.rs` has the pages where they give one, or add the first.
+
 - An API of the deployment and its scopes are in `resource.rs`, and `docs/apis.md` says how they behave. An access token is for
   one audience: an API, or Identity itself. `resource::resolve` alone picks it, in every grant, and
   `user::allowed_scopes` alone says which scopes a person gets.

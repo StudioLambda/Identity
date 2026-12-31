@@ -50,6 +50,7 @@ fn access_claims() -> token::AccessClaims {
         jti: common::unique(),
         sid: Some("a-session".to_owned()),
         groups: None,
+        act: None,
     }
 }
 

@@ -21,8 +21,10 @@ mod consent;
 #[cfg(feature = "console")]
 mod console;
 mod contract;
+mod delegate;
 mod event;
 mod exchange;
+mod factor;
 mod factors;
 mod forgot;
 mod grant;
@@ -76,8 +78,10 @@ fn main() -> std::process::ExitCode {
         #[cfg(feature = "console")]
         console::cases(),
         contract::cases(),
+        delegate::cases(),
         event::cases(),
         exchange::cases(),
+        factor::cases(),
         factors::cases(),
         forgot::cases(),
         grant::cases(),

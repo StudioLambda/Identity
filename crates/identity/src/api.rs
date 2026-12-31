@@ -42,6 +42,7 @@ pub(crate) mod account;
 mod apis;
 mod brand;
 mod clients;
+mod consents;
 pub mod contract;
 mod events;
 mod factors;
@@ -91,6 +92,7 @@ fn resources() -> OpenApiRouter<server::State> {
         .merge(account::routes())
         .merge(brand::routes())
         .merge(clients::routes())
+        .merge(consents::routes())
         .merge(events::routes())
         .merge(factors::routes())
         .merge(groups::routes())
@@ -301,6 +303,24 @@ impl<T: serde::de::DeserializeOwned> extract::FromRequest<server::State> for Bod
             }
             Err(rejection) => Err(Problem::malformed(rejection.body_text())),
         }
+    }
+}
+
+/// Reads a body that can be left out. A request with any content has to be right.
+impl<T: serde::de::DeserializeOwned> extract::OptionalFromRequest<server::State> for Body<T> {
+    type Rejection = Problem;
+
+    async fn from_request(
+        request: extract::Request,
+        state: &server::State,
+    ) -> Result<Option<Self>, Problem> {
+        if axum::body::HttpBody::is_end_stream(request.body()) {
+            return Ok(None);
+        }
+
+        <Self as extract::FromRequest<server::State>>::from_request(request, state)
+            .await
+            .map(Some)
     }
 }
 

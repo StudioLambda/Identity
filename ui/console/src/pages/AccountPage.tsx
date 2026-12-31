@@ -3,6 +3,7 @@
 import { use } from 'react'
 import { Authenticator } from 'console:account/Authenticator'
 import { EmailAddress } from 'console:account/EmailAddress'
+import { OwnConsents } from 'console:account/OwnConsents'
 import { OwnSessions } from 'console:account/OwnSessions'
 import { Passkeys } from 'console:account/Passkeys'
 import { Password } from 'console:account/Password'
@@ -29,6 +30,7 @@ export function AccountPage() {
       <Password hasPassword={account.has_password} hasTotp={account.has_totp} />
       <Passkeys hasPassword={account.has_password} />
       <Authenticator account={account} />
+      <OwnConsents />
       <OwnSessions />
     </Profile>
   )

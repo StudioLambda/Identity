@@ -2,11 +2,14 @@ import { type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ConfirmEmailPage } from 'login:pages/ConfirmEmailPage'
 import { ConsentPage } from 'login:pages/ConsentPage'
+import { FactorAppPage } from 'login:pages/FactorAppPage'
+import { FactorPage } from 'login:pages/FactorPage'
 import { ForgotPasswordPage } from 'login:pages/ForgotPasswordPage'
 import { ForwardPage } from 'login:pages/ForwardPage'
 import { LoginPage } from 'login:pages/LoginPage'
 import { NoAccessPage } from 'login:pages/NoAccessPage'
 import { NoticePage } from 'login:pages/NoticePage'
+import { RecoveryCodesPage } from 'login:pages/RecoveryCodesPage'
 import { SetPasswordPage } from 'login:pages/SetPasswordPage'
 import { SignedInPage } from 'login:pages/SignedInPage'
 import { SignOutPage } from 'login:pages/SignOutPage'
@@ -19,11 +22,14 @@ import '@studiolambda/design/styles.css'
 const pages = {
   'confirm-email': ConfirmEmailPage,
   'consent': ConsentPage,
+  'factor': FactorPage,
+  'factor-app': FactorAppPage,
   'forgot-password': ForgotPasswordPage,
   'forward': ForwardPage,
   'login': LoginPage,
   'no-access': NoAccessPage,
   'notice': NoticePage,
+  'recovery-codes': RecoveryCodesPage,
   'set-password': SetPasswordPage,
   'sign-out': SignOutPage,
   'signed-in': SignedInPage,

@@ -233,15 +233,21 @@ pub enum Grant {
 
     /// The client asks for a token for itself, with its secret and no person.
     ClientCredentials,
+
+    /// The client trades a token it was called with for one for another API (RFC 8693).
+    #[serde(rename = "urn:ietf:params:oauth:grant-type:token-exchange")]
+    #[schema(rename = "urn:ietf:params:oauth:grant-type:token-exchange")]
+    TokenExchange,
 }
 
 /// Provides the name of a grant in the protocol.
 impl Grant {
     /// Every grant Identity has.
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::AuthorizationCode,
         Self::RefreshToken,
         Self::ClientCredentials,
+        Self::TokenExchange,
     ];
 
     /// Returns the `grant_type` value, which is also the value in the store.
@@ -256,6 +262,7 @@ impl Grant {
             Self::AuthorizationCode => "authorization_code",
             Self::RefreshToken => "refresh_token",
             Self::ClientCredentials => "client_credentials",
+            Self::TokenExchange => "urn:ietf:params:oauth:grant-type:token-exchange",
         }
     }
 
@@ -316,6 +323,10 @@ pub struct Client {
     /// Whether the consent page is skipped, because the client is the operator's own.
     pub trusted: bool,
 
+    /// Whether nobody gets into it with a password alone: a login for it needs a second
+    /// factor as well.
+    pub requires_second_factor: bool,
+
     /// The ids of the groups whose members may use the client, in order, or `None` when
     /// everyone may. An empty list lets in nobody.
     pub groups: Option<Vec<String>>,
@@ -326,32 +337,62 @@ pub struct Client {
     /// When the client last changed, in Unix seconds.
     pub updated_at: i64,
 
+    /// When the secret before the current one stops working, in Unix seconds, or `None` when
+    /// there is none. The time may have passed: see [`Client::old_secret_expiry`].
+    old_secret_expires_at: Option<i64>,
+
     /// The digest of the secret, or `None` for a public client.
     secret_digest: Option<secret::Digest>,
+
+    /// The digest of the secret before it.
+    old_secret_digest: Option<secret::Digest>,
 }
 
 /// Provides the checks a request of the client is held against.
 impl Client {
-    /// Tells whether `presented` is the secret of the client.
+    /// Tells whether `presented` is the secret of the client, or the one before it while that
+    /// still works.
     ///
-    /// The digest of what was presented is compared with the stored digest in constant
+    /// The digest of what was presented is compared with the stored digests in constant
     /// time. A public client has no secret, so nothing is its secret.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// # fn run(client: &identity::client::Client) {
-    /// if !client.verify_secret("what the request carried") {
+    /// let now = identity::store::now();
+    ///
+    /// if !client.verify_secret("what the request carried", now) {
     ///     println!("invalid_client");
     /// }
     /// # }
     /// ```
-    pub fn verify_secret(&self, presented: &str) -> bool {
+    pub fn verify_secret(&self, presented: &str, now: i64) -> bool {
         let presented = secret::Digest::of(presented);
+        let old = self
+            .old_secret_expiry(now)
+            .and(self.old_secret_digest.as_ref());
 
         self.secret_digest
-            .as_ref()
-            .is_some_and(|stored| *stored == presented)
+            .iter()
+            .chain(old)
+            .any(|stored| *stored == presented)
+    }
+
+    /// Returns when the secret before the current one stops working, in Unix seconds, or
+    /// `None` when it does not work any more.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(client: &identity::client::Client) {
+    /// if client.old_secret_expiry(identity::store::now()).is_some() {
+    ///     println!("two secrets work");
+    /// }
+    /// # }
+    /// ```
+    pub fn old_secret_expiry(&self, now: i64) -> Option<i64> {
+        self.old_secret_expires_at.filter(|end| *end > now)
     }
 
     /// Tells whether a request may send the browser to `presented`.
@@ -429,6 +470,7 @@ impl From<&mut hiqlite::Row<'_>> for Client {
         let kind: String = row.get("kind");
         let algorithm: String = row.get("signing_algorithm");
         let digest: Option<String> = row.get("secret_digest");
+        let old_digest: Option<String> = row.get("old_secret_digest");
         let grants: String = row.get("grant_types");
         let restricted = row.get::<i64>("restricted") != 0;
         let groups: Option<String> = row.get("group_ids");
@@ -445,10 +487,13 @@ impl From<&mut hiqlite::Row<'_>> for Client {
             grants: grants.split(' ').filter_map(Grant::parse).collect(),
             signing_algorithm: key::Algorithm::parse(&algorithm).unwrap_or(key::Algorithm::Es256),
             trusted: row.get::<i64>("trusted") != 0,
+            requires_second_factor: row.get::<i64>("requires_second_factor") != 0,
             groups: restricted.then(|| split(&groups.unwrap_or_default(), ' ')),
             created_at: row.get("created_at"),
             updated_at: row.get("updated_at"),
+            old_secret_expires_at: row.get("old_secret_expires_at"),
             secret_digest: digest.as_deref().and_then(secret::Digest::from_hex),
+            old_secret_digest: old_digest.as_deref().and_then(secret::Digest::from_hex),
         }
     }
 }
@@ -514,6 +559,9 @@ struct Settings {
 
     /// See [`Client::trusted`].
     trusted: bool,
+
+    /// See [`Client::requires_second_factor`].
+    requires_second_factor: bool,
 
     /// See [`Client::groups`].
     groups: Option<Vec<String>>,
@@ -687,6 +735,24 @@ impl Draft {
         self
     }
 
+    /// Sets whether a login for the client needs a second factor. The default is that the
+    /// password is enough for whoever has no more.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::client;
+    ///
+    /// let draft = client::Draft::new("Payroll", client::Kind::Public).requires_second_factor(true);
+    /// # let _ = draft;
+    /// ```
+    #[must_use]
+    pub fn requires_second_factor(mut self, required: bool) -> Self {
+        self.settings.requires_second_factor = required;
+
+        self
+    }
+
     /// Limits the client to the members of these groups, by their ids. No id lets in
     /// nobody. The default is to let everyone in.
     ///
@@ -741,6 +807,9 @@ pub struct Changes {
 
     /// Whether the consent page is skipped.
     pub trusted: Option<bool>,
+
+    /// Whether a login for it needs a second factor.
+    pub requires_second_factor: Option<bool>,
 
     /// The new list of groups whose members may use the client. Removing it lets everyone
     /// in.
@@ -916,6 +985,12 @@ fn check(kind: Kind, settings: &Settings) -> Result<()> {
         ));
     }
 
+    if has(Grant::TokenExchange) && (kind == Kind::Public || !settings.trusted) {
+        return Err(Error::InvalidGrants(
+            "token exchange is only for a trusted client with a secret",
+        ));
+    }
+
     if has(Grant::RefreshToken) && !has(Grant::AuthorizationCode) {
         return Err(Error::InvalidGrants(
             "refresh_token needs authorization_code, which issues the first refresh token",
@@ -1035,6 +1110,7 @@ fn tidy(settings: &Settings) -> Settings {
         grants: unique(&settings.grants),
         signing_algorithm: settings.signing_algorithm,
         trusted: settings.trusted,
+        requires_second_factor: settings.requires_second_factor,
         groups: settings.groups.as_deref().map(in_order),
     }
 }
@@ -1104,8 +1180,9 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Cre
     let insert = sql!(
         "INSERT INTO clients
             (id, name, kind, secret_digest, redirect_uris, post_logout_redirect_uris, scopes,
-            grant_types, signing_algorithm, trusted, restricted, created_at, updated_at)
-        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12
+            grant_types, signing_algorithm, trusted, restricted, requires_second_factor,
+            created_at, updated_at)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13
         WHERE NOT EXISTS (SELECT 1 FROM clients WHERE id = ?1)"
     );
 
@@ -1121,6 +1198,7 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Cre
         settings.signing_algorithm.as_str(),
         i64::from(settings.trusted),
         i64::from(settings.groups.is_some()),
+        i64::from(settings.requires_second_factor),
         now
     );
 
@@ -1153,10 +1231,13 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Cre
         grants: settings.grants,
         signing_algorithm: settings.signing_algorithm,
         trusted: settings.trusted,
+        requires_second_factor: settings.requires_second_factor,
         groups: settings.groups,
         created_at: now,
         updated_at: now,
+        old_secret_expires_at: None,
         secret_digest: digest,
+        old_secret_digest: None,
     };
 
     Ok(Created { client, secret })
@@ -1439,6 +1520,9 @@ pub async fn update(
         grants: lists.grants.unwrap_or(client.grants),
         signing_algorithm: lists.signing_algorithm.unwrap_or(client.signing_algorithm),
         trusted: lists.trusted.unwrap_or(client.trusted),
+        requires_second_factor: lists
+            .requires_second_factor
+            .unwrap_or(client.requires_second_factor),
         groups: lists.groups.over(client.groups),
     });
 
@@ -1454,7 +1538,7 @@ pub async fn update(
         "UPDATE clients
         SET name = ?2, redirect_uris = ?3, post_logout_redirect_uris = ?4, scopes = ?5,
             grant_types = ?6, signing_algorithm = ?7, trusted = ?8, restricted = ?9,
-            updated_at = ?10
+            requires_second_factor = ?10, updated_at = ?11
         WHERE id = ?1"
     );
 
@@ -1470,6 +1554,7 @@ pub async fn update(
         settings.signing_algorithm.as_str(),
         i64::from(settings.trusted),
         i64::from(settings.groups.is_some()),
+        i64::from(settings.requires_second_factor),
         now
     );
 
@@ -1500,15 +1585,23 @@ pub async fn update(
     client.grants = settings.grants;
     client.signing_algorithm = settings.signing_algorithm;
     client.trusted = settings.trusted;
+    client.requires_second_factor = settings.requires_second_factor;
     client.groups = settings.groups;
     client.updated_at = now;
 
     Ok(Some(client))
 }
 
-/// Gives a confidential client a new secret and returns it, once. The old secret stops
-/// working with the same write. Returns `None` when there is no such client, or when it
-/// is public.
+/// How long the secret before the current one can go on working, in seconds: seven days.
+pub const LONGEST_OLD_SECRET: i64 = 7 * 24 * 60 * 60;
+
+/// Gives a confidential client a new secret and returns it, once. Returns `None` when there
+/// is no such client, or when it is public.
+///
+/// The old secret goes on working for `keep_old_for` seconds, at most
+/// [`LONGEST_OLD_SECRET`]. With 0 it stops with the same write, which is what a secret that
+/// leaked needs. The one before the old secret always stops, so a client never has more than
+/// two.
 ///
 /// # Errors
 ///
@@ -1519,7 +1612,7 @@ pub async fn update(
 ///
 /// ```no_run
 /// # async fn run(store: &identity::store::Store, id: &str) -> Result<(), identity::client::Error> {
-/// let rotated = identity::client::rotate_secret(store, id, identity::store::now()).await?;
+/// let rotated = identity::client::rotate_secret(store, id, 0, identity::store::now()).await?;
 ///
 /// if let Some(secret) = rotated {
 ///     println!("{}", secret.expose());
@@ -1530,16 +1623,20 @@ pub async fn update(
 pub async fn rotate_secret(
     store: &store::Store,
     id: &str,
+    keep_old_for: i64,
     now: i64,
 ) -> Result<Option<secret::Token>> {
     let secret = secret::Token::generate()?;
+    let end = now.saturating_add(keep_old_for.clamp(0, LONGEST_OLD_SECRET));
 
     let update = sql!(
-        "UPDATE clients SET secret_digest = ?2, updated_at = ?3
+        "UPDATE clients SET secret_digest = ?2, updated_at = ?3,
+            old_secret_digest = CASE WHEN ?4 > ?3 THEN secret_digest END,
+            old_secret_expires_at = CASE WHEN ?4 > ?3 THEN ?4 END
         WHERE id = ?1 AND kind = 'confidential'"
     );
 
-    let parameters = params!(id.to_owned(), secret.digest().to_hex(), now);
+    let parameters = params!(id.to_owned(), secret.digest().to_hex(), now, end);
     let updated = store
         .client()
         .execute(update, parameters)
@@ -1547,6 +1644,35 @@ pub async fn rotate_secret(
         .map_err(Error::Store)?;
 
     Ok((updated == 1).then_some(secret))
+}
+
+/// Ends the secret before the current one now, and tells whether the client exists.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the write fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, id: &str) -> Result<(), identity::client::Error> {
+/// let exists = identity::client::end_old_secret(store, id, identity::store::now()).await?;
+/// # let _ = exists;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn end_old_secret(store: &store::Store, id: &str, now: i64) -> Result<bool> {
+    let update = sql!(
+        "UPDATE clients SET old_secret_digest = NULL, old_secret_expires_at = NULL, updated_at = ?2
+        WHERE id = ?1"
+    );
+    let updated = store
+        .client()
+        .execute(update, params!(id.to_owned(), now))
+        .await
+        .map_err(Error::Store)?;
+
+    Ok(updated == 1)
 }
 
 /// Removes a client, and tells whether there was one.

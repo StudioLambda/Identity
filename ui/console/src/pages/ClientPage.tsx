@@ -1,6 +1,6 @@
 'use client'
 
-import { use, useState } from 'react'
+import { use } from 'react'
 import { AppWindow, Globe } from 'lucide-react'
 import {
   Badge,
@@ -20,13 +20,14 @@ import { useApi } from 'console:api/ApiContext'
 import { ClientAccess } from 'console:clients/ClientAccess'
 import { ClientFields } from 'console:clients/ClientFields'
 import { readClient } from 'console:clients/readClient'
+import { ReplaceSecret } from 'console:clients/ReplaceSecret'
 import { describeScope, grants, kinds } from 'console:clients/terms'
+import { report } from 'console:api/attempt'
 import { ConfirmDialog } from 'console:components/ConfirmDialog'
 import { FormDialog } from 'console:components/FormDialog'
 import { openDialog } from 'console:components/openDialog'
 import { Panel } from 'console:components/Panel'
 import { ProfileLayout } from 'console:components/ProfileLayout'
-import { SecretDialog } from 'console:components/SecretDialog'
 import { type PageProps } from 'console:pages/pages'
 
 /**
@@ -88,7 +89,6 @@ function AbilityList({ title, abilities }: AbilityListProps) {
  */
 export function ClientPage({ id }: PageProps) {
   const { get, send, refresh } = useApi()
-  const [secret, setSecret] = useState<string>()
   const path = { client_id: id }
   const reading = get('/clients/{client_id}', { path })
 
@@ -104,10 +104,9 @@ export function ClientPage({ id }: PageProps) {
     refresh()
   }
 
-  async function rotate() {
-    const answer = await send('post', '/clients/{client_id}/secret', { path })
-
-    setSecret(answer.secret)
+  async function endOldSecret() {
+    await send('delete', '/clients/{client_id}/old-secret', { path })
+    refresh()
   }
 
   async function remove() {
@@ -128,6 +127,11 @@ export function ClientPage({ id }: PageProps) {
           <DescriptionItem term="Signature of its tokens">
             {client.signing_algorithm}
           </DescriptionItem>
+          {client.old_secret_expires_at !== null && (
+            <DescriptionItem term="The old secret works until">
+              <LocalTime value={client.old_secret_expires_at} />
+            </DescriptionItem>
+          )}
           <DescriptionItem term="Created">
             <LocalTime value={client.created_at} format={{ dateStyle: 'medium' }} />
           </DescriptionItem>
@@ -143,7 +147,10 @@ export function ClientPage({ id }: PageProps) {
           </Button>
           <Menu id="client-actions" label="More">
             {client.kind === 'confidential' && (
-              <MenuItem action={() => openDialog('rotate-secret')}>Replace the secret</MenuItem>
+              <MenuItem action={() => openDialog('replace-secret')}>Replace the secret</MenuItem>
+            )}
+            {client.old_secret_expires_at !== null && (
+              <MenuItem action={() => report(endOldSecret)}>End the old secret</MenuItem>
             )}
             <MenuItem variant="danger" action={() => openDialog('delete-client')}>
               Delete
@@ -179,20 +186,7 @@ export function ClientPage({ id }: PageProps) {
         action={save}>
         <ClientFields client={client} />
       </FormDialog>
-      <ConfirmDialog
-        id="rotate-secret"
-        title="Replace the secret?"
-        confirmLabel="Replace"
-        action={rotate}>
-        The old one stops working at once, so the app is out until it has the new one.
-      </ConfirmDialog>
-      <SecretDialog
-        title="The new secret"
-        label="Secret"
-        secret={secret}
-        onClose={() => setSecret(undefined)}>
-        Give it to the app. It is not shown again.
-      </SecretDialog>
+      <ReplaceSecret clientId={client.id} />
       <ConfirmDialog
         id="delete-client"
         title={`Delete ${client.name}?`}

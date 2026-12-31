@@ -12,9 +12,11 @@ export const kinds: Readonly<Record<ClientKind, string>> = {
  * What each grant lets a client do.
  */
 export const grants: Readonly<Record<GrantType, string>> = {
-  authorization_code: 'Sign people in',
-  refresh_token: 'Keep them signed in',
-  client_credentials: 'Act for itself, with nobody signed in',
+  'authorization_code': 'Sign people in',
+  'refresh_token': 'Keep them signed in',
+  'client_credentials': 'Act for itself, with nobody signed in',
+  'urn:ietf:params:oauth:grant-type:token-exchange':
+    'Call another API for the person who called it. Only when it is trusted',
 }
 
 /**

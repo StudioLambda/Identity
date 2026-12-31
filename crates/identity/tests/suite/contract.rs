@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use axum::body::Body;
 use axum::http;
 use identity::client;
+use identity::consent;
 use identity::store;
 use serde_json::Value;
 use serde_json::json;
@@ -28,6 +29,7 @@ crate::harness![
     answers_to_an_administrator_follow_their_schemas,
     answers_about_clients_follow_their_schemas,
     answers_about_apis_follow_their_schemas,
+    answers_about_consents_follow_their_schemas,
     answers_about_the_brand_follow_their_schemas,
     answers_to_a_user_follow_their_schemas,
     answers_about_second_factors_follow_their_schemas,
@@ -292,9 +294,53 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
             && !is_about_factors(path)
             && !is_about_clients(path)
             && !path.starts_with("/apis")
+            && !is_about_consents(path)
     };
 
     follow_all(&api, steps, covered).await;
+}
+
+/// Tells whether a path is about consents.
+fn is_about_consents(path: &str) -> bool {
+    path.contains("/consents")
+}
+
+async fn answers_about_consents_follow_their_schemas(app: common::App) {
+    let api = common::manager(&app).await;
+    let (person, scene) = common::signed_in_api(&app, false).await;
+    let user = scene.person.user.id.as_str();
+    let new = json!({
+        "name": "Wiki",
+        "kind": "public",
+        "redirect_uris": ["https://wiki.example.com/callback"],
+        "grants": ["authorization_code"],
+    });
+    let client = post(&api, "/clients", new).await;
+    let client = id_of(&client["client"]);
+    let scopes = ["openid".to_owned()];
+    let approve = || consent::record(&app.store, user, client, &scopes, store::now());
+
+    approve().await.unwrap();
+
+    let steps: Vec<(&str, &str, Vec<&str>, Value)> = vec![
+        ("get", "/account/consents", vec![], Value::Null),
+        ("delete", "/account/consents/{}", vec![client], Value::Null),
+    ];
+
+    follow_all(&person, steps, |path| path.starts_with("/account/consents")).await;
+    approve().await.unwrap();
+
+    let steps: Vec<(&str, &str, Vec<&str>, Value)> = vec![
+        ("get", "/users/{}/consents", vec![user], Value::Null),
+        (
+            "delete",
+            "/users/{}/consents/{}",
+            vec![user, client],
+            Value::Null,
+        ),
+    ];
+
+    follow_all(&api, steps, |path| path.starts_with("/users/{}/consents")).await;
 }
 
 /// Tells whether a path is about clients.
@@ -334,7 +380,19 @@ async fn answers_about_clients_follow_their_schemas(app: common::App) {
             json!({ "trusted": true, "groups": [group] }),
         ),
         ("get", "/groups/{}/clients", vec![group], nothing.clone()),
-        ("post", "/clients/{}/secret", vec![client], nothing.clone()),
+        (
+            "post",
+            "/clients/{}/secret",
+            vec![client],
+            json!({ "keep_old_for": 60 }),
+        ),
+        ("get", "/clients/{}", vec![client], nothing.clone()),
+        (
+            "delete",
+            "/clients/{}/old-secret",
+            vec![client],
+            nothing.clone(),
+        ),
         ("delete", "/clients/{}", vec![client], nothing.clone()),
     ];
 
@@ -414,7 +472,9 @@ async fn answers_to_a_user_follow_their_schemas(app: common::App) {
         ("delete", "/account/sessions", vec![], Value::Null),
     ];
 
-    let covered = |path: &str| path.starts_with("/account") && !is_about_factors(path);
+    let covered = |path: &str| {
+        path.starts_with("/account") && !is_about_factors(path) && !is_about_consents(path)
+    };
 
     follow_all(&person, steps, covered).await;
 }

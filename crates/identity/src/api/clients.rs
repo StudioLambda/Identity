@@ -28,6 +28,7 @@ pub(super) fn routes() -> OpenApiRouter<server::State> {
         .routes(routes!(list, create))
         .routes(routes!(show, update, remove))
         .routes(routes!(rotate_secret))
+        .routes(routes!(end_old_secret))
 }
 
 /// A client, without its secret or a trace of it.
@@ -44,7 +45,9 @@ pub(super) fn routes() -> OpenApiRouter<server::State> {
         "grants": ["authorization_code", "refresh_token"],
         "signing_algorithm": "ES256",
         "trusted": true,
+        "requires_second_factor": false,
         "groups": ["019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c40"],
+        "old_secret_expires_at": null,
         "created_at": "2026-12-30T10:00:00Z",
         "updated_at": "2026-12-30T10:00:00Z"
     }),
@@ -86,10 +89,17 @@ pub(super) struct View {
     /// Whether users are signed in without being asked for consent.
     trusted: bool,
 
+    /// Whether a login for it needs a second factor.
+    requires_second_factor: bool,
+
     /// The groups whose members may use it, or `null` when everyone may. An empty list lets in
     /// nobody, which is also what is left when its last group is deleted.
     #[schema(value_type = Option<Vec<Id>>, required)]
     groups: Option<Vec<String>>,
+
+    /// When the secret before the current one stops working, or `null` when only one works.
+    #[schema(required, value_type = Option<String>, format = "date-time")]
+    old_secret_expires_at: Option<Time>,
 
     /// When it was registered.
     created_at: Time,
@@ -102,6 +112,7 @@ pub(super) struct View {
 impl From<client::Client> for View {
     fn from(client: client::Client) -> Self {
         Self {
+            old_secret_expires_at: client.old_secret_expiry(store::now()).map(Time),
             id: client.id,
             name: client.name,
             kind: client.kind.as_str(),
@@ -111,6 +122,7 @@ impl From<client::Client> for View {
             grants: client.grants.iter().map(|grant| grant.as_str()).collect(),
             signing_algorithm: client.signing_algorithm.as_str(),
             trusted: client.trusted,
+            requires_second_factor: client.requires_second_factor,
             groups: client.groups,
             created_at: Time(client.created_at),
             updated_at: Time(client.updated_at),
@@ -283,6 +295,12 @@ struct Create {
     #[serde(default)]
     trusted: bool,
 
+    /// Whether a login for it needs a second factor. Somebody who has none sets one up during
+    /// the login.
+    #[schema(default = false)]
+    #[serde(default)]
+    requires_second_factor: bool,
+
     /// The groups whose members may use it. Everyone may when it is `null` or left out, and
     /// nobody when it is empty. An administrator may always use the console.
     #[schema(value_type = Option<Vec<Id>>)]
@@ -305,7 +323,9 @@ struct Create {
             "grants": ["authorization_code", "refresh_token"],
             "signing_algorithm": "ES256",
             "trusted": true,
+            "requires_second_factor": false,
             "groups": null,
+            "old_secret_expires_at": null,
             "created_at": "2026-12-30T10:00:00Z",
             "updated_at": "2026-12-30T10:00:00Z"
         },
@@ -330,7 +350,8 @@ fn draft_of(body: Create) -> Result<(client::Draft, Lists), Problem> {
     let algorithm = body.signing_algorithm.as_deref().map(read_algorithm);
     let mut draft = client::Draft::new(body.name, kind)
         .signing_algorithm(algorithm.transpose()?.unwrap_or(key::Algorithm::Es256))
-        .trusted(body.trusted);
+        .trusted(body.trusted)
+        .requires_second_factor(body.requires_second_factor);
     let lists = Lists {
         redirect_uris: body.redirect_uris,
         post_logout_redirect_uris: body.post_logout_redirect_uris,
@@ -467,6 +488,12 @@ struct Update {
     #[serde(default, deserialize_with = "super::present")]
     trusted: Option<bool>,
 
+    /// Whether a login for it needs a second factor. It counts for whoever is signed in too:
+    /// without one, an app gets no new tokens until the next login.
+    #[schema(value_type = bool)]
+    #[serde(default, deserialize_with = "super::present")]
+    requires_second_factor: Option<bool>,
+
     /// The groups whose members may use it, or `null` to let everyone in. An empty list lets
     /// in nobody. Whoever loses access gets no new tokens, and the ones they have expire
     /// within minutes.
@@ -508,6 +535,10 @@ async fn update(
         ("grants", body.grants.is_some()),
         ("signing_algorithm", body.signing_algorithm.is_some()),
         ("trusted", body.trusted.is_some()),
+        (
+            "requires_second_factor",
+            body.requires_second_factor.is_some(),
+        ),
         ("groups", body.groups.is_change()),
     ]);
     let algorithm = body.signing_algorithm.as_deref().map(read_algorithm);
@@ -519,6 +550,7 @@ async fn update(
         grants: body.grants.as_deref().map(read_grants).transpose()?,
         signing_algorithm: algorithm.transpose()?,
         trusted: body.trusted,
+        requires_second_factor: body.requires_second_factor,
         groups: body.groups,
     };
     let updated = client::update(state.store(), &id, &changes, store::now()).await;
@@ -572,14 +604,28 @@ struct SecretView {
     secret: String,
 }
 
+/// The body that replaces a secret.
+#[derive(Default, serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(as = ClientSecretCreate, example = json!({"keep_old_for": 3600}))]
+struct SecretCreate {
+    /// How many seconds the old secret goes on working, so that every copy of a service has
+    /// time to get the new one. Leave it at 0 when the old one may have leaked.
+    #[schema(minimum = 0, maximum = 604_800, default = 0)]
+    #[serde(default)]
+    keep_old_for: i64,
+}
+
 /// Replace the secret of a client
 ///
-/// The old secret stops working at once. The new one is in this response and nowhere
-/// else. A public client has no secret to replace.
+/// The old secret stops working at once, unless the body says to keep it for a while. The
+/// one before it always stops. The new one is in this response and nowhere else. A public
+/// client has no secret to replace.
 #[utoipa::path(
     post,
     path = "/clients/{client_id}/secret",
     operation_id = "rotateClientSecret",
+    request_body = Option<SecretCreate>,
     responses(
         (status = 200, description = "The new secret.", body = SecretView),
         (status = 409, response = Conflict),
@@ -589,20 +635,62 @@ async fn rotate_secret(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,
     extract::Path(id): extract::Path<String>,
+    body: Option<Body<SecretCreate>>,
 ) -> Result<axum::Json<SecretView>, Problem> {
+    let keep_old_for = body.map_or(0, |Body(body)| body.keep_old_for);
+
+    if !(0..=client::LONGEST_OLD_SECRET).contains(&keep_old_for) {
+        return Err(Problem::invalid(
+            "keep_old_for",
+            "must be from 0 to 604800 seconds, which is seven days",
+        ));
+    }
+
     existing(&state, &id).await?;
 
-    let rotated = client::rotate_secret(state.store(), &id, store::now()).await?;
+    let rotated = client::rotate_secret(state.store(), &id, keep_old_for, store::now()).await?;
 
     let Some(secret) = rotated else {
         return Err(Problem::conflict("a public client has no secret"));
     };
 
-    let entry = admin.event(event::Kind::ClientSecretRotated).subject(id);
+    let entry = admin
+        .event(event::Kind::ClientSecretRotated)
+        .subject(id)
+        .detail("keep_old_for", keep_old_for);
 
     event::record(state.store(), entry).await;
 
     Ok(axum::Json(SecretView {
         secret: secret.expose().to_owned(),
     }))
+}
+
+/// End the old secret of a client
+///
+/// For a secret that was replaced and kept for a while, once every copy of the service has the
+/// new one. Doing it again changes nothing.
+#[utoipa::path(
+    delete,
+    path = "/clients/{client_id}/old-secret",
+    operation_id = "endOldClientSecret",
+    responses((status = 204, description = "Only the current secret works.")),
+)]
+async fn end_old_secret(
+    admin: Administrator,
+    extract::State(state): extract::State<server::State>,
+    extract::Path(id): extract::Path<String>,
+) -> Result<http::StatusCode, Problem> {
+    if !client::end_old_secret(state.store(), &id, store::now()).await? {
+        return Err(Problem::not_found());
+    }
+
+    let entry = admin
+        .event(event::Kind::ClientUpdated)
+        .subject(id)
+        .detail("fields", "old_secret");
+
+    event::record(state.store(), entry).await;
+
+    Ok(http::StatusCode::NO_CONTENT)
 }

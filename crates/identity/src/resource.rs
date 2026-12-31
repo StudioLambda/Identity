@@ -13,6 +13,7 @@
 use hiqlite::macros::params;
 use hiqlite::macros::sql;
 
+use crate::change;
 use crate::client;
 use crate::oauth;
 use crate::store;
@@ -60,6 +61,10 @@ pub enum Error {
         /// The rule it breaks.
         problem: &'static str,
     },
+
+    /// The client that calls other APIs for the API does not exist.
+    #[error("no client has this id")]
+    UnknownClient,
 
     /// A group that a scope is limited to does not exist.
     #[error(transparent)]
@@ -126,6 +131,10 @@ pub struct Api {
     /// The scopes it defines, in the order of their names.
     pub scopes: Vec<Scope>,
 
+    /// The id of the client that the API calls other APIs with, or `None` when it calls none.
+    /// It alone can trade a token for this API.
+    pub client_id: Option<String>,
+
     /// When the API was registered, in Unix seconds.
     pub created_at: i64,
 
@@ -172,6 +181,7 @@ impl From<&mut hiqlite::Row<'_>> for Api {
             identifier: row.get("identifier"),
             name: row.get("name"),
             scopes: rows.into_iter().map(Scope::from).collect(),
+            client_id: row.get("client_id"),
             created_at: row.get("created_at"),
             updated_at: row.get("updated_at"),
         }
@@ -189,6 +199,7 @@ impl From<&mut hiqlite::Row<'_>> for Api {
 ///     identifier: "https://orders.example.com".to_owned(),
 ///     name: "Orders".to_owned(),
 ///     scopes: Vec::new(),
+///     client_id: None,
 /// };
 /// # let _ = draft;
 /// ```
@@ -202,6 +213,9 @@ pub struct Draft {
 
     /// See [`Api::scopes`].
     pub scopes: Vec<Scope>,
+
+    /// See [`Api::client_id`].
+    pub client_id: Option<String>,
 }
 
 /// What to change about an API. What is `None` stays, and the scopes replace all of them.
@@ -211,7 +225,10 @@ pub struct Draft {
 /// ```
 /// use identity::resource;
 ///
-/// let changes = resource::Changes { name: Some("Orders".to_owned()), scopes: None };
+/// let changes = resource::Changes {
+///     name: Some("Orders".to_owned()),
+///     ..resource::Changes::default()
+/// };
 /// # let _ = changes;
 /// ```
 #[derive(Debug, Clone, Default)]
@@ -222,6 +239,9 @@ pub struct Changes {
     /// The new list of scopes. One that is not in it any more is deleted, and with it every
     /// client loses it.
     pub scopes: Option<Vec<Scope>>,
+
+    /// The client that calls other APIs for it from now on.
+    pub client_id: change::Field<String>,
 }
 
 /// Checks that a text may be the identifier of an API: an absolute URI with no fragment.
@@ -457,6 +477,27 @@ async fn write(
     Ok(written.first().copied().unwrap_or_default())
 }
 
+/// Checks that a client exists, as the leader knows it.
+async fn check_client(store: &store::Store, id: Option<&str>) -> Result<()> {
+    let Some(id) = id else {
+        return Ok(());
+    };
+
+    let query = sql!("SELECT name FROM clients WHERE id = ?1");
+    let policy = hiqlite::ReadPolicy::ReadIndex;
+    let read = store
+        .client()
+        .query_consistent_map(query, params!(id.to_owned()), policy)
+        .await;
+    let found: Vec<NameRow> = read.map_err(Error::Store)?;
+
+    if found.is_empty() {
+        return Err(Error::UnknownClient);
+    }
+
+    Ok(())
+}
+
 /// Registers an API with its scopes. `issuer` is the identifier of Identity itself, which no
 /// other API can have.
 ///
@@ -494,13 +535,20 @@ pub async fn create(store: &store::Store, issuer: &str, draft: &Draft, now: i64)
     let id = uuid::Uuid::now_v7().to_string();
 
     check_scopes(store, &id, &draft.scopes, &scopes).await?;
+    check_client(store, draft.client_id.as_deref()).await?;
 
     let insert = sql!(
-        "INSERT INTO apis (id, identifier, name, created_at, updated_at)
-        SELECT ?1, ?2, ?3, ?4, ?4
+        "INSERT INTO apis (id, identifier, name, created_at, updated_at, client_id)
+        SELECT ?1, ?2, ?3, ?4, ?4, ?5
         WHERE NOT EXISTS (SELECT 1 FROM apis WHERE identifier = ?2)"
     );
-    let parameters = params!(id.clone(), draft.identifier.clone(), name.clone(), now);
+    let parameters = params!(
+        id.clone(),
+        draft.identifier.clone(),
+        name.clone(),
+        now,
+        draft.client_id.clone()
+    );
     let mut batch = vec![(insert.into(), parameters)];
 
     batch.extend(scope_statements(&id, &scopes));
@@ -514,6 +562,7 @@ pub async fn create(store: &store::Store, issuer: &str, draft: &Draft, now: i64)
         identifier: draft.identifier.clone(),
         name,
         scopes,
+        client_id: draft.client_id.clone(),
         created_at: now,
         updated_at: now,
     })
@@ -620,8 +669,19 @@ pub async fn update(
     now: i64,
 ) -> Result<Option<Api>> {
     let name = changes.name.as_deref().map(normalize_name).transpose()?;
-    let update = sql!("UPDATE apis SET name = coalesce(?2, name), updated_at = ?3 WHERE id = ?1");
-    let mut batch = vec![(update.into(), params!(id.to_owned(), name, now))];
+    let speaker = changes.client_id.clone();
+    let is_new_speaker = i64::from(speaker.is_change());
+    let speaker = speaker.into_value();
+
+    check_client(store, speaker.as_deref()).await?;
+
+    let update = sql!(
+        "UPDATE apis SET name = coalesce(?2, name), updated_at = ?3,
+            client_id = CASE WHEN ?4 = 1 THEN ?5 ELSE client_id END
+        WHERE id = ?1"
+    );
+    let parameters = params!(id.to_owned(), name, now, is_new_speaker, speaker);
+    let mut batch = vec![(update.into(), parameters)];
 
     if let Some(given) = &changes.scopes {
         let scopes = tidy(given)?;
@@ -835,6 +895,23 @@ pub(crate) async fn describe(
         .map_err(Error::Store)?;
 
     Ok(rows.into_iter().map(|row| row.name).collect())
+}
+
+/// Tells whether a client is the one that calls other APIs for the API with this identifier.
+pub(crate) async fn is_spoken_for(
+    store: &store::Store,
+    identifier: &str,
+    client_id: &str,
+) -> Result<bool> {
+    let query = sql!("SELECT name FROM apis WHERE identifier = ?1 AND client_id = ?2");
+    let parameters = params!(identifier.to_owned(), client_id.to_owned());
+    let found: Option<NameRow> = store
+        .client()
+        .query_map_optional(query, parameters)
+        .await
+        .map_err(Error::Store)?;
+
+    Ok(found.is_some())
 }
 
 /// Tells whether an API has this identifier.

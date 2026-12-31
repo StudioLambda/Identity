@@ -31,6 +31,9 @@ crate::harness![
     page_without_a_session_goes_back_to_the_request,
     consent_of_one_user_does_not_cover_another,
     recorded_scopes_add_up,
+    people_see_what_they_approved_and_nobody_else_does,
+    taking_back_ends_the_login_and_asks_again,
+    administrator_takes_back_for_somebody,
 ];
 
 /// A client that is not trusted, a browser that is signed in, and a PKCE pair.
@@ -436,5 +439,183 @@ async fn recorded_scopes_add_up(app: common::App) {
         !consent::covers(&app.store, user_id, client_id, &list(&["openid", "groups"]))
             .await
             .unwrap()
+    );
+}
+
+/// Signs a new user in to the API for their own account.
+async fn account(app: &common::App) -> (common::Api, String) {
+    let (api, scene) = common::signed_in_api(app, false).await;
+
+    (api, scene.person.user.id)
+}
+
+/// Registers an app that is not trusted and gets refresh tokens.
+async fn careful_app(app: &common::App) -> client::Created {
+    let draft = client::Draft::new("Wiki", client::Kind::Confidential)
+        .redirect_uri(common::REDIRECT_URI)
+        .scope("openid")
+        .scope("email")
+        .grant(client::Grant::AuthorizationCode)
+        .grant(client::Grant::RefreshToken);
+
+    client::create(&app.store, &draft, store::now())
+        .await
+        .unwrap()
+}
+
+async fn people_see_what_they_approved_and_nobody_else_does(app: common::App) {
+    let (api, user) = account(&app).await;
+    let (stranger, _) = account(&app).await;
+    let created = careful_app(&app).await;
+    let id = created.client.id.as_str();
+    let trusted = common::web_client(&app.store).await.client.id;
+    let scopes = ["openid".to_owned(), "email".to_owned()];
+
+    for client in [id, trusted.as_str()] {
+        consent::record(&app.store, &user, client, &scopes, store::now())
+            .await
+            .unwrap();
+    }
+
+    let list = api.get("/account/consents").await;
+    let list = list["data"].as_array().unwrap();
+    let path = format!("/account/consents/{id}");
+    let nothing = serde_json::Value::Null;
+
+    // A trusted app never asks, so it is not there.
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["client_id"], id);
+    assert_eq!(list[0]["client_name"], "Wiki");
+    assert_eq!(
+        list[0]["scopes"],
+        serde_json::json!([
+            { "name": "openid", "description": "Know that it is you" },
+            { "name": "email", "description": "See your email address" },
+        ])
+    );
+    assert_eq!(
+        stranger.get("/account/consents").await["data"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        stranger.problem("DELETE", &path, nothing.clone()).await.0,
+        "not-found"
+    );
+
+    let removed = api.send("DELETE", &path, nothing.clone()).await;
+
+    assert_eq!(removed.status(), http::StatusCode::NO_CONTENT);
+    assert_eq!(api.problem("DELETE", &path, nothing).await.0, "not-found");
+}
+
+/// Approves a login of a new app, and returns its scene and its tokens.
+async fn approved_login(app: &common::App) -> (common::Scene, serde_json::Value) {
+    let created = careful_app(app).await;
+    let (mut browser, person) = common::signed_in_browser(app).await;
+    let scopes = ["openid".to_owned()];
+
+    consent::record(
+        &app.store,
+        &person.user.id,
+        &created.client.id,
+        &scopes,
+        store::now(),
+    )
+    .await
+    .unwrap();
+
+    let pkce = common::pkce();
+    let code = common::code_for(&mut browser, &created.client.id, &pkce.challenge, &[]).await;
+    let scene = common::Scene {
+        client: created.client,
+        secret: created.secret.unwrap().expose().to_owned(),
+        person,
+        browser,
+        pkce,
+        code,
+    };
+    let tokens = common::tokens_of(app, &scene).await;
+
+    (scene, tokens)
+}
+
+/// Asserts that an app lost what it had: its login, and the right to skip the page.
+async fn assert_taken_back(
+    app: &common::App,
+    scene: &mut common::Scene,
+    tokens: &serde_json::Value,
+) {
+    let token = tokens["refresh_token"].as_str().unwrap();
+    let fields = [("grant_type", "refresh_token"), ("refresh_token", token)];
+    let refused = common::token_request(app, scene, &fields).await;
+
+    assert_eq!(common::json(refused).await["error"], "invalid_grant");
+
+    let url = common::authorize_url(&scene.client.id, &scene.pkce.challenge, &[]);
+    let again = scene.browser.get(&url).await;
+
+    assert!(location(&again).starts_with("/consent?"));
+}
+
+async fn taking_back_ends_the_login_and_asks_again(app: common::App) {
+    let (mut scene, tokens) = approved_login(&app).await;
+    let user = scene.person.user.id.clone();
+    let unused = common::code_for(
+        &mut scene.browser,
+        &scene.client.id,
+        &scene.pkce.challenge,
+        &[],
+    )
+    .await;
+
+    assert!(
+        consent::revoke(&app.store, &user, &scene.client.id)
+            .await
+            .unwrap()
+    );
+    assert_taken_back(&app, &mut scene, &tokens).await;
+
+    // A code that was not used yet is gone too.
+    scene.code = unused;
+
+    let fields = [
+        ("grant_type", "authorization_code"),
+        ("code", scene.code.as_str()),
+        ("redirect_uri", common::REDIRECT_URI),
+        ("code_verifier", scene.pkce.verifier.as_str()),
+    ];
+    let refused = common::token_request(&app, &scene, &fields).await;
+
+    assert_eq!(common::json(refused).await["error"], "invalid_grant");
+}
+
+async fn administrator_takes_back_for_somebody(app: common::App) {
+    let api = common::manager(&app).await;
+    let (mut scene, tokens) = approved_login(&app).await;
+    let user = scene.person.user.id.clone();
+    let list = format!("/users/{user}/consents");
+    let one = format!("{list}/{}", scene.client.id);
+    let nothing = serde_json::Value::Null;
+
+    assert_eq!(
+        api.get(&list).await["data"][0]["client_id"],
+        scene.client.id
+    );
+
+    let removed = api.send("DELETE", &one, nothing.clone()).await;
+
+    assert_eq!(removed.status(), http::StatusCode::NO_CONTENT);
+    assert_taken_back(&app, &mut scene, &tokens).await;
+
+    let events = api
+        .get(&format!("/events?kind=consent_revoked&subject={user}"))
+        .await;
+
+    assert_eq!(events["data"][0]["details"]["client_id"], scene.client.id);
+    assert_eq!(
+        api.problem("GET", "/users/nobody/consents", nothing)
+            .await
+            .0,
+        "not-found"
     );
 }

@@ -74,6 +74,7 @@ fn signed(app: &common::App, change: impl FnOnce(&mut token::AccessClaims)) -> S
         jti: common::unique(),
         sid: None,
         groups: None,
+        act: None,
     };
 
     change(&mut claims);

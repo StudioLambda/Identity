@@ -431,6 +431,25 @@ async fn read_sealed(store: &store::Store, user_id: &str) -> Result<Option<Seale
     Ok(rows.into_iter().next())
 }
 
+/// Returns the key of an app that waits for its first code, to show it once more after a wrong
+/// one.
+pub(crate) async fn pending(
+    store: &store::Store,
+    settings: &config::Settings,
+    user_id: &str,
+    email: &str,
+) -> Result<Option<Enrollment>> {
+    let sealed = read_sealed(store, user_id).await?;
+
+    let Some(sealed) = sealed.filter(|sealed| !sealed.is_confirmed) else {
+        return Ok(None);
+    };
+
+    let key = secret::open(&settings.master_key, &context(user_id), &sealed.secret)?;
+
+    enrollment(key.expose(), &settings.issuer, email).map(Some)
+}
+
 /// Finishes adding an authenticator app with the first code it shows.
 ///
 /// From then on every login asks for the factor. The code counts as used, so it cannot sign

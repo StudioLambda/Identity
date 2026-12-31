@@ -76,6 +76,12 @@ export function ClientFields({ client }: ClientFieldsProps) {
         hint="People are not asked whether it may see their data. For your own apps.">
         Trusted
       </Switch>
+      <Switch
+        name="requires_second_factor"
+        defaultChecked={client?.requires_second_factor ?? false}
+        hint="A password alone does not open it. Whoever has nothing more sets it up while they sign in.">
+        Second factor
+      </Switch>
     </>
   )
 }

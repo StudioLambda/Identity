@@ -14,6 +14,7 @@ use super::Time;
 use super::contract::Conflict;
 use super::contract::Id;
 use super::contract::Uri;
+use crate::change;
 use crate::client;
 use crate::event;
 use crate::resource;
@@ -72,6 +73,7 @@ impl From<resource::Scope> for ScopeView {
         "scopes": [
             { "name": "orders:read", "description": "See your orders", "groups": null }
         ],
+        "client_id": null,
         "created_at": "2026-12-30T10:00:00Z",
         "updated_at": "2026-12-30T10:00:00Z"
     }),
@@ -91,6 +93,11 @@ struct View {
     /// The scopes it defines, in the order of their names.
     scopes: Vec<ScopeView>,
 
+    /// The client that the API calls other APIs with, or `null` when it calls none. It alone
+    /// can trade a token for this API for one for another API, for the same person.
+    #[schema(required)]
+    client_id: Option<String>,
+
     /// When it was registered.
     created_at: Time,
 
@@ -106,6 +113,7 @@ impl From<resource::Api> for View {
             identifier: api.identifier,
             name: api.name,
             scopes: api.scopes.into_iter().map(ScopeView::from).collect(),
+            client_id: api.client_id,
             created_at: Time(api.created_at),
             updated_at: Time(api.updated_at),
         }
@@ -153,6 +161,7 @@ fn explain(error: &resource::Error, scopes: &[resource::Scope]) -> Problem {
 
     match error {
         resource::Error::InvalidIdentifier(_) => Problem::invalid("identifier", words),
+        resource::Error::UnknownClient => Problem::invalid("client_id", words),
         resource::Error::InvalidName => Problem::invalid("name", words),
         resource::Error::IdentifierTaken => Problem::conflict(words),
         resource::Error::InvalidScope { index, field, .. } => {
@@ -222,6 +231,10 @@ struct Create {
     /// The scopes it defines.
     #[serde(default)]
     scopes: Vec<ScopeBody>,
+
+    /// The client that the API calls other APIs with, or `null` when it calls none.
+    #[serde(default)]
+    client_id: Option<String>,
 }
 
 /// Register an API
@@ -244,6 +257,7 @@ async fn create(
         identifier: body.identifier,
         name: body.name,
         scopes: body.scopes.into_iter().map(resource::Scope::from).collect(),
+        client_id: body.client_id,
     };
     let issuer = &state.settings().issuer;
     let created = resource::create(state.store(), issuer, &draft, store::now())
@@ -300,6 +314,11 @@ struct Update {
     #[schema(value_type = Vec<ScopeBody>)]
     #[serde(default, deserialize_with = "super::present")]
     scopes: Option<Vec<ScopeBody>>,
+
+    /// The client that the API calls other APIs with from now on, or `null` for none.
+    #[schema(value_type = Option<String>)]
+    #[serde(default)]
+    client_id: change::Field<String>,
 }
 
 /// Change an API
@@ -322,6 +341,7 @@ async fn update(
     let fields = super::fields(&[
         ("name", body.name.is_some()),
         ("scopes", body.scopes.is_some()),
+        ("client_id", body.client_id.is_change()),
     ]);
     let scopes = body.scopes.map(|scopes| {
         let scopes = scopes.into_iter().map(resource::Scope::from);
@@ -331,6 +351,7 @@ async fn update(
     let changes = resource::Changes {
         name: body.name,
         scopes,
+        client_id: body.client_id,
     };
     let given = changes.scopes.as_deref().unwrap_or_default();
     let api = resource::update(state.store(), &id, &changes, store::now())

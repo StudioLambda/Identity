@@ -37,6 +37,7 @@ crate::harness![
     update_is_held_against_the_rules,
     update_of_an_unknown_client_finds_nothing,
     rotated_secret_replaces_the_old_one,
+    old_secret_works_until_its_time_and_never_more_than_one,
     public_client_cannot_rotate_a_secret,
     deleted_client_is_gone,
     list_pages_by_id,
@@ -86,7 +87,8 @@ async fn created_client_is_read_back_as_it_was_registered(app: common::App) {
         .grant(client::Grant::AuthorizationCode)
         .grant(client::Grant::RefreshToken)
         .signing_algorithm(key::Algorithm::Rs256)
-        .trusted(true);
+        .trusted(true)
+        .requires_second_factor(true);
     let created = register(&app, &draft).await.client;
     let found = client::find(&app.store, &created.id)
         .await
@@ -117,6 +119,7 @@ async fn created_client_is_read_back_as_it_was_registered(app: common::App) {
     );
     assert_eq!(found.signing_algorithm, key::Algorithm::Rs256);
     assert!(found.trusted);
+    assert!(found.requires_second_factor);
     assert!(found.allows_grant(client::Grant::RefreshToken));
     assert!(!found.allows_grant(client::Grant::ClientCredentials));
     assert!(found.allows_scope("email"));
@@ -141,10 +144,10 @@ async fn confidential_client_gets_a_secret_that_is_stored_as_a_digest(app: commo
         .unwrap()
         .unwrap();
 
-    assert!(found.verify_secret(secret.expose()));
-    assert!(!found.verify_secret("a wrong secret"));
-    assert!(!found.verify_secret(""));
-    assert!(!found.verify_secret(&stored));
+    assert!(found.verify_secret(secret.expose(), store::now()));
+    assert!(!found.verify_secret("a wrong secret", store::now()));
+    assert!(!found.verify_secret("", store::now()));
+    assert!(!found.verify_secret(&stored, store::now()));
     assert!(!format!("{found:?}").contains(secret.expose()));
 }
 
@@ -156,8 +159,8 @@ async fn public_client_has_no_secret_and_accepts_none(app: common::App) {
     let created = register(&app, &draft).await;
 
     assert!(created.secret.is_none());
-    assert!(!created.client.verify_secret(""));
-    assert!(!created.client.verify_secret("anything"));
+    assert!(!created.client.verify_secret("", store::now()));
+    assert!(!created.client.verify_secret("anything", store::now()));
 }
 
 async fn chosen_id_is_kept_and_cannot_be_taken_twice(app: common::App) {
@@ -434,6 +437,7 @@ async fn update_changes_only_what_is_given(app: common::App) {
         name: Some("Handbook".to_owned()),
         scopes: Some(vec!["openid".to_owned(), "profile".to_owned()]),
         trusted: Some(true),
+        requires_second_factor: Some(true),
         ..client::Changes::default()
     };
     let updated = client::update(&app.store, &created.client.id, &changes, later)
@@ -449,12 +453,13 @@ async fn update_changes_only_what_is_given(app: common::App) {
     assert_eq!(found.name, "Handbook");
     assert_eq!(found.scopes, ["openid", "profile"]);
     assert!(found.trusted);
+    assert!(found.requires_second_factor);
     assert_eq!(found.redirect_uris, created.client.redirect_uris);
     assert_eq!(found.grants, created.client.grants);
     assert_eq!(found.kind, created.client.kind);
     assert_eq!(found.created_at, created.client.created_at);
     assert_eq!(found.updated_at, later);
-    assert!(found.verify_secret(secret.expose()));
+    assert!(found.verify_secret(secret.expose(), store::now()));
 }
 
 async fn update_is_held_against_the_rules(app: common::App) {
@@ -501,6 +506,7 @@ async fn update_is_held_against_the_rules(app: common::App) {
 async fn update_of_an_unknown_client_finds_nothing(app: common::App) {
     let changes = client::Changes {
         trusted: Some(true),
+        requires_second_factor: Some(true),
         ..client::Changes::default()
     };
     let updated =
@@ -513,15 +519,53 @@ async fn rotated_secret_replaces_the_old_one(app: common::App) {
     let created = register(&app, &web("Wiki")).await;
     let old = created.secret.unwrap();
     let id = created.client.id;
-    let new = client::rotate_secret(&app.store, &id, store::now())
+    let new = client::rotate_secret(&app.store, &id, 0, store::now())
         .await
         .unwrap()
         .unwrap();
     let found = client::find(&app.store, &id).await.unwrap().unwrap();
 
     assert_ne!(new.expose(), old.expose());
-    assert!(found.verify_secret(new.expose()));
-    assert!(!found.verify_secret(old.expose()));
+    assert!(found.verify_secret(new.expose(), store::now()));
+    assert!(!found.verify_secret(old.expose(), store::now()));
+}
+
+async fn old_secret_works_until_its_time_and_never_more_than_one(app: common::App) {
+    let created = register(&app, &web("Wiki")).await;
+    let first = created.secret.unwrap();
+    let id = created.client.id;
+    let now = store::now();
+    let rotate = |keep: i64, now: i64| client::rotate_secret(&app.store, &id, keep, now);
+    let second = rotate(3600, now).await.unwrap().unwrap();
+    let found = client::find(&app.store, &id).await.unwrap().unwrap();
+
+    assert!(found.verify_secret(second.expose(), now));
+    assert!(found.verify_secret(first.expose(), now + 3599));
+    assert!(!found.verify_secret(first.expose(), now + 3600));
+    assert!(found.verify_secret(second.expose(), now + 3600));
+    assert_eq!(found.old_secret_expiry(now), Some(now + 3600));
+    assert_eq!(found.old_secret_expiry(now + 3600), None);
+
+    // Replacing again ends the first, although it had time left.
+    let third = rotate(60, now).await.unwrap().unwrap();
+    let found = client::find(&app.store, &id).await.unwrap().unwrap();
+
+    assert!(!found.verify_secret(first.expose(), now));
+    assert!(found.verify_secret(second.expose(), now));
+    assert!(found.verify_secret(third.expose(), now));
+
+    // Ending the old one, or keeping none, leaves one.
+    assert!(client::end_old_secret(&app.store, &id, now).await.unwrap());
+
+    let found = client::find(&app.store, &id).await.unwrap().unwrap();
+
+    assert!(!found.verify_secret(second.expose(), now));
+    assert!(found.verify_secret(third.expose(), now));
+    assert!(
+        !client::end_old_secret(&app.store, "nobody", now)
+            .await
+            .unwrap()
+    );
 }
 
 async fn public_client_cannot_rotate_a_secret(app: common::App) {
@@ -532,13 +576,13 @@ async fn public_client_cannot_rotate_a_secret(app: common::App) {
     let now = store::now();
 
     assert!(
-        client::rotate_secret(&app.store, &created.id, now)
+        client::rotate_secret(&app.store, &created.id, 60, now)
             .await
             .unwrap()
             .is_none()
     );
     assert!(
-        client::rotate_secret(&app.store, &common::unique_client(), now)
+        client::rotate_secret(&app.store, &common::unique_client(), 60, now)
             .await
             .unwrap()
             .is_none()
@@ -548,7 +592,7 @@ async fn public_client_cannot_rotate_a_secret(app: common::App) {
             .await
             .unwrap()
             .unwrap()
-            .verify_secret("")
+            .verify_secret("", store::now())
     );
 }
 

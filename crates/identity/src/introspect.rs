@@ -92,6 +92,10 @@ struct Verdict {
     /// The session of the login the token belongs to.
     #[serde(skip_serializing_if = "Option::is_none")]
     sid: Option<String>,
+
+    /// The service that acts for the user, when the token comes from an exchange.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    act: Option<token::Actor>,
 }
 
 /// Provides the verdicts on the two kinds of token.
@@ -110,6 +114,7 @@ impl Verdict {
             iss: Some(claims.iss),
             jti: Some(claims.jti),
             sid: claims.sid,
+            act: claims.act,
         }
     }
 
@@ -247,7 +252,9 @@ async fn judge(
     let now = store::now();
 
     let verdict = match verify(state, presented, now) {
-        Some(claims) => access_verdict(state, claims, now).await?,
+        Some(claims) => still_good(state, claims, now)
+            .await?
+            .map_or_else(Verdict::default, Verdict::access),
         None => refresh_verdict(state, &client, presented, now).await?,
     };
 
@@ -308,18 +315,31 @@ async fn held_scope(
     Ok(allowed.map_err(|error| Failure::fault(&error))?.join(" "))
 }
 
-/// Judges an access token whose signature and expiry are good. A token of a person is
-/// active while their login is and the client lets them in, and a token of a machine while the
-/// machine exists. The verdict has the scopes that still hold.
-async fn access_verdict(
+/// Returns the claims of an access token of ours that is good in every way, with the scopes
+/// that still hold, for whichever API it is.
+pub(crate) async fn good_access(
+    state: &server::State,
+    presented: &str,
+    now: i64,
+) -> Result<Option<token::AccessClaims>, Failure> {
+    match verify(state, presented, now) {
+        Some(claims) => still_good(state, claims, now).await,
+        None => Ok(None),
+    }
+}
+
+/// Looks at what an access token with a good signature and expiry stands for. A token of a
+/// person is good while their login is and the client lets them in, and a token of a machine
+/// while the machine exists. The claims that come back have the scopes that still hold.
+async fn still_good(
     state: &server::State,
     mut claims: token::AccessClaims,
     now: i64,
-) -> Result<Verdict, Failure> {
+) -> Result<Option<token::AccessClaims>, Failure> {
     let found = client::find(state.store(), &claims.client_id).await;
 
     let Some(client) = found.map_err(|error| Failure::fault(&error))? else {
-        return Ok(Verdict::default());
+        return Ok(None);
     };
 
     let is_good = match claims.sid.as_deref() {
@@ -331,12 +351,12 @@ async fn access_verdict(
     };
 
     if !is_good || !audience_exists(state, &claims.aud).await? {
-        return Ok(Verdict::default());
+        return Ok(None);
     }
 
     claims.scope = held_scope(state, &client, &claims).await?;
 
-    Ok(Verdict::access(claims))
+    Ok(Some(claims))
 }
 
 /// Judges anything that is not an access token of ours: a refresh token of the client
