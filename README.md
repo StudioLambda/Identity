@@ -6,7 +6,7 @@ to use.
 **Status:** early. It signs people in and speaks OpenID Connect to apps: the authorization code flow
 with PKCE, refresh tokens, client credentials, UserInfo, revocation, introspection and logout. People can add
 a passkey or an authenticator app. Your own services can take tokens that are for
-them alone, with permissions by group. Users, groups, apps and services are managed through an API.
+them alone, with permissions by group. Your servers can hear of logouts and of [every event](docs/webhooks.md). Users, groups, apps and services are managed through an API.
 
 ## Goals
 

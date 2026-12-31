@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measures one instance and a cluster of three on this machine, in about three minutes.
+# Measures one instance and a cluster of three on this machine, in about four minutes.
 #
 # usage: load/run.sh
 #
@@ -10,6 +10,8 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 seconds=${SECONDS_PER_RUN:-8}
+# What the client signs in with: the file that the seed of a run printed.
+seeded=seeded
 work=$(mktemp -d)
 pids=()
 
@@ -30,8 +32,9 @@ export IDENTITY_MASTER_KEY=07070707070707070707070707070707070707070707070707070
 export IDENTITY_ADDRESS_REQUEST_LIMIT=0
 
 IDENTITY_DATA_DIR=$work/seed "$target/examples/load" seed 256 >"$work/seeded.json"
-backup=$(echo "$work"/seed/state_machine/backups/*.sqlite)
-export IDENTITY_RESTORE=file:$backup
+IDENTITY_DATA_DIR=$work/seed-hook IDENTITY_OUTBOUND_NETWORKS=127.0.0.0/8 LOAD_WEBHOOK=http://127.0.0.1:9201/hook \
+    "$target/examples/load" seed 256 >"$work/seeded-hook.json"
+export IDENTITY_RESTORE=file:$(echo "$work"/seed/state_machine/backups/*.sqlite)
 
 # Starts instance $1 on CPUs $2, with more variables from the rest.
 start() {
@@ -65,7 +68,7 @@ load() {
     shift 2
     cpu >"$work/before"
     taskset -c 3 "$target/examples/load" run "$kind" "$connections" "$seconds" "$token" "$@" \
-        <"$work/seeded.json"
+        <"$work/$seeded.json"
     cpu | paste "$work/before" - | awk -v seconds="$seconds" \
         '{ printf "  cpu%d=%d%%", NR, ($2 - $1) / seconds } END { print "" }'
     token=$((token + connections))
@@ -90,6 +93,28 @@ done
 memory
 echo "database: $(du -k "$work/one-1/state_machine/db" | cut -f1) KB, all files: $(du -sk "$work/one-1" | cut -f1) KB"
 stop
+
+# What a webhook of every event costs. Its receiver shares the CPU of the client.
+run=hook
+seeded=seeded-hook
+token=0
+echo "== one instance with a webhook of every event"
+taskset -c 3 "$target/examples/load" receive 127.0.0.1:9201 >/dev/null &
+receiver=$!
+start 1 0 IDENTITY_OUTBOUND_NETWORKS=127.0.0.0/8 \
+    IDENTITY_RESTORE="file:$(echo "$work"/seed-hook/state_machine/backups/*.sqlite)"
+wait_for 1
+load client 32 127.0.0.1:8081
+for _ in $(seq 1 60); do
+    waiting=$(curl --silent http://127.0.0.1:8081/metrics | awk '/^identity_calls_waiting/ { print $2 }')
+    echo "calls that wait: $waiting"
+    [ "$waiting" = 0 ] && break
+    sleep 1
+done
+memory
+stop
+kill "$receiver"
+seeded=seeded
 
 # Whether the threads of one instance get in each other's way.
 run=wide

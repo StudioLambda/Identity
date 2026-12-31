@@ -8,6 +8,7 @@
 use hiqlite::macros::params;
 use hiqlite::macros::sql;
 
+use crate::change;
 use crate::config;
 use crate::secret;
 use crate::sign_up;
@@ -27,9 +28,10 @@ const MAX_CREDENTIAL: usize = 2048;
 /// # Examples
 ///
 /// ```
+/// use identity::change;
 /// use identity::provider;
 ///
-/// let error = provider::Error::from(provider::InvalidError::new("name", "is empty"));
+/// let error = provider::Error::from(change::InvalidError::new("name", "is empty"));
 ///
 /// assert_eq!(error.to_string(), "`name` is empty");
 /// ```
@@ -37,7 +39,7 @@ const MAX_CREDENTIAL: usize = 2048;
 pub enum Error {
     /// A field cannot have this value.
     #[error(transparent)]
-    Invalid(#[from] InvalidError),
+    Invalid(#[from] change::InvalidError),
 
     /// The secret could not be sealed or opened.
     #[error(transparent)]
@@ -50,44 +52,6 @@ pub enum Error {
 
 /// The result of a function of this module.
 pub type Result<T> = std::result::Result<T, Error>;
-
-/// A field that cannot have its value.
-///
-/// # Examples
-///
-/// ```
-/// let error = identity::provider::InvalidError::new("scopes", "must have `openid`");
-///
-/// assert_eq!(error.field, "scopes");
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("`{field}` {reason}")]
-pub struct InvalidError {
-    /// The name of the field in the API.
-    pub field: &'static str,
-
-    /// What is wrong with it.
-    pub reason: String,
-}
-
-/// Provides the constructor.
-impl InvalidError {
-    /// Names a field and what is wrong with it.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// let error = identity::provider::InvalidError::new("name", "is empty");
-    ///
-    /// assert_eq!(error.reason, "is empty");
-    /// ```
-    pub fn new(field: &'static str, reason: impl Into<String>) -> Self {
-        Self {
-            field,
-            reason: reason.into(),
-        }
-    }
-}
 
 /// How a provider is spoken to.
 ///
@@ -210,8 +174,8 @@ impl Choices {
     }
 
     /// Checks every choice and returns them as they are stored.
-    fn checked(mut self, kind: Kind) -> std::result::Result<Self, InvalidError> {
-        self.name = check_text("name", &self.name, MAX_NAME)?;
+    fn checked(mut self, kind: Kind) -> std::result::Result<Self, change::InvalidError> {
+        self.name = change::check_text("name", &self.name, MAX_NAME)?;
 
         for scope in &self.scopes {
             // The characters of RFC 6749, which leave out the space between two scopes.
@@ -220,7 +184,7 @@ impl Choices {
                 .all(|byte| byte.is_ascii_graphic() && byte != b'"' && byte != b'\\');
 
             if scope.is_empty() || !is_scope {
-                return Err(InvalidError::new(
+                return Err(change::InvalidError::new(
                     "scopes",
                     format!("has `{scope}`, which is no scope"),
                 ));
@@ -228,44 +192,18 @@ impl Choices {
         }
 
         if kind == Kind::Openid && !self.scopes.iter().any(|scope| scope == "openid") {
-            return Err(InvalidError::new("scopes", "must have `openid`"));
+            return Err(change::InvalidError::new("scopes", "must have `openid`"));
         }
 
         if !self.domains.is_empty() {
             let policy = sign_up::Policy::domains(&self.domains)
-                .map_err(|error| InvalidError::new("domains", error.to_string()))?;
+                .map_err(|error| change::InvalidError::new("domains", error.to_string()))?;
 
             self.domains = policy.listed().to_vec();
         }
 
         Ok(self)
     }
-}
-
-/// Trims a text and checks its length and its characters.
-fn check_text(
-    field: &'static str,
-    text: &str,
-    most: usize,
-) -> std::result::Result<String, InvalidError> {
-    let text = text.trim();
-
-    if text.is_empty() {
-        return Err(InvalidError::new(field, "is empty"));
-    }
-
-    if text.chars().count() > most {
-        return Err(InvalidError::new(
-            field,
-            format!("has more than {most} characters"),
-        ));
-    }
-
-    if text.contains(char::is_control) {
-        return Err(InvalidError::new(field, "has a control character"));
-    }
-
-    Ok(text.to_owned())
 }
 
 /// A provider to add.
@@ -464,7 +402,7 @@ pub async fn create(
     now: i64,
 ) -> Result<Provider> {
     let choices = draft.choices.checked(draft.kind)?;
-    let client_id = check_text("client_id", &draft.client_id, MAX_CREDENTIAL)?;
+    let client_id = change::check_text("client_id", &draft.client_id, MAX_CREDENTIAL)?;
     let id = uuid::Uuid::now_v7().to_string();
     let sealed_client_secret = seal(settings, &id, &draft.client_secret)?;
 
@@ -513,7 +451,7 @@ pub async fn create(
 
 /// Checks and seals the secret of a client.
 fn seal(settings: &config::Settings, id: &str, client_secret: &str) -> Result<Vec<u8>> {
-    let client_secret = check_text("client_secret", client_secret, MAX_CREDENTIAL)?;
+    let client_secret = change::check_text("client_secret", client_secret, MAX_CREDENTIAL)?;
     let context = seal_context(id);
 
     Ok(secret::seal(
@@ -582,7 +520,7 @@ pub async fn update(
     }
 
     if let Some(client_id) = changes.client_id {
-        provider.client_id = check_text("client_id", &client_id, MAX_CREDENTIAL)?;
+        provider.client_id = change::check_text("client_id", &client_id, MAX_CREDENTIAL)?;
     }
 
     let sealed = changes

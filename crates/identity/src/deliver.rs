@@ -24,6 +24,7 @@ use crate::metric;
 use crate::outbound;
 use crate::server;
 use crate::store;
+use crate::webhook;
 
 /// How often the queue is looked at.
 const INTERVAL: Duration = Duration::from_secs(1);
@@ -53,6 +54,10 @@ pub enum Error {
     /// The store could not be read or written.
     #[error("reading or writing the queue of calls")]
     Store(#[source] hiqlite::Error),
+
+    /// A webhook whose receiver is gone could not be turned off.
+    #[error("turning off a webhook")]
+    Webhook(#[from] webhook::Error),
 }
 
 /// The result of an operation on the queue.
@@ -71,6 +76,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Kind {
     /// A client hears that a session has ended. It knows a repeated one by the `sid`.
     Logout,
+
+    /// A webhook hears of an event. It knows a repeated one by the id of the event.
+    Webhook,
 }
 
 /// Provides what differs between the kinds.
@@ -82,7 +90,7 @@ impl Kind {
     /// ```
     /// assert!(identity::deliver::Kind::ALL.contains(&identity::deliver::Kind::Logout));
     /// ```
-    pub const ALL: [Self; 1] = [Self::Logout];
+    pub const ALL: [Self; 2] = [Self::Logout, Self::Webhook];
 
     /// Returns the name in the store and in the metrics.
     ///
@@ -94,6 +102,7 @@ impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Logout => "logout",
+            Self::Webhook => "webhook",
         }
     }
 
@@ -112,6 +121,7 @@ impl Kind {
     fn patience(self) -> i64 {
         match self {
             Self::Logout => 60 * 60,
+            Self::Webhook => 24 * 60 * 60,
         }
     }
 
@@ -120,6 +130,8 @@ impl Kind {
         match self {
             // `OpenID` Connect Back-Channel Logout, section 2.8.
             Self::Logout => http::StatusCode::BAD_REQUEST,
+            // Standard Webhooks: the receiver is gone for good.
+            Self::Webhook => http::StatusCode::GONE,
         }
     }
 }
@@ -475,33 +487,56 @@ async fn attempt(state: &server::State, delivery: Delivery) {
         return;
     };
 
-    let verdict = call(state, kind, &delivery).await;
+    let outcome = call(state, kind, &delivery).await;
 
-    if let Err(error) = settle(state, kind, &delivery, verdict).await {
+    if let Err(error) = settle(state, kind, &delivery, outcome).await {
         // The row comes back once the lease is over, and the call is made again.
         tracing::warn!(error = %error, cause = ?std::error::Error::source(&error), id = delivery.id, "a call was made and could not be noted");
     }
 }
 
+/// What came of a call.
+struct Outcome {
+    /// What it means for the call.
+    verdict: Verdict,
+
+    /// The status of the answer, or `None` when there was none.
+    status: Option<http::StatusCode>,
+}
+
+/// Provides the outcome without an answer.
+impl Outcome {
+    /// Says what it means that nobody answered.
+    fn unanswered(verdict: Verdict) -> Self {
+        Self {
+            verdict,
+            status: None,
+        }
+    }
+}
+
 /// Makes a call and says what its answer means. A call that has nobody to go to any more is
 /// done.
-async fn call(state: &server::State, kind: Kind, delivery: &Delivery) -> Verdict {
+async fn call(state: &server::State, kind: Kind, delivery: &Delivery) -> Outcome {
     let request = match request_for(state, kind, delivery).await {
         Ok(Some(request)) => request,
-        Ok(None) => return Verdict::Done,
+        Ok(None) => return Outcome::unanswered(Verdict::Done),
         Err(error) => {
             tracing::warn!(error = %error, cause = ?std::error::Error::source(&*error), id = delivery.id, "a call could not be prepared");
 
-            return Verdict::Retry(None);
+            return Outcome::unanswered(Verdict::Retry(None));
         }
     };
 
     match state.outbound().send(request.largest(LARGEST_ANSWER)).await {
-        Ok(answer) => verdict(kind, answer.status, &answer.headers),
+        Ok(answer) => Outcome {
+            verdict: verdict(kind, answer.status, &answer.headers),
+            status: Some(answer.status),
+        },
         Err(error) => {
             tracing::info!(error = %error, cause = ?std::error::Error::source(&error), id = delivery.id, "a call failed");
 
-            Verdict::Retry(None)
+            Outcome::unanswered(Verdict::Retry(None))
         }
     }
 }
@@ -515,6 +550,7 @@ async fn request_for(
 ) -> std::result::Result<Option<outbound::Request>, Box<dyn std::error::Error + Send + Sync>> {
     match kind {
         Kind::Logout => Ok(logout::notice(state, delivery).await?),
+        Kind::Webhook => webhook::request(state, delivery).await,
     }
 }
 
@@ -523,54 +559,82 @@ async fn settle(
     state: &server::State,
     kind: Kind,
     delivery: &Delivery,
-    verdict: Verdict,
+    outcome: Outcome,
 ) -> Result<()> {
-    let asked = match verdict {
+    let next = match outcome.verdict {
         Verdict::Done => {
             state.metrics().count_call(kind, metric::Call::Done);
 
-            return remove(state.store(), &delivery.id).await;
+            return write(state, kind, delivery, outcome.status, None).await;
         }
-        Verdict::GiveUp => return give_up(state, kind, delivery).await,
-        Verdict::Retry(asked) => asked.unwrap_or_default().clamp(0, LONGEST_PAUSE),
+        Verdict::GiveUp => None,
+        Verdict::Retry(asked) => next_try(kind, delivery, asked),
     };
 
-    let now = store::now();
-    // The last byte of the id is random, and nothing here is a secret.
-    let chance = uuid::Uuid::now_v7().as_bytes()[15];
-    let next = now + pause(delivery.tries, chance).max(asked);
+    if next.is_some() {
+        state.metrics().count_call(kind, metric::Call::Failed);
+    } else {
+        state.metrics().count_call(kind, metric::Call::GivenUp);
 
-    if next > delivery.first_try_at + kind.patience() {
-        return give_up(state, kind, delivery).await;
+        tracing::warn!(
+            kind = kind.as_str(),
+            receiver = delivery.receiver,
+            tries = delivery.tries,
+            "gave up a call to another server",
+        );
     }
 
-    state.metrics().count_call(kind, metric::Call::Failed);
+    write(state, kind, delivery, outcome.status, next).await?;
 
-    let update = sql!("UPDATE deliveries SET next_try_at = ?2 WHERE id = ?1");
-    let parameters = params!(delivery.id.clone(), next);
-    let updated = state.store().client().execute(update, parameters).await;
+    if kind == Kind::Webhook && outcome.verdict == Verdict::GiveUp {
+        webhook::disable(state, &delivery.receiver).await?;
+    }
 
-    updated.map(|_| ()).map_err(Error::Store)
+    Ok(())
 }
 
-/// Removes a call that never succeeded.
-async fn give_up(state: &server::State, kind: Kind, delivery: &Delivery) -> Result<()> {
-    state.metrics().count_call(kind, metric::Call::GivenUp);
+/// Returns when a call that failed is tried again, or `None` when it was tried for long enough.
+fn next_try(kind: Kind, delivery: &Delivery, asked: Option<i64>) -> Option<i64> {
+    let asked = asked.unwrap_or_default().clamp(0, LONGEST_PAUSE);
+    // The last byte of the id is random, and nothing here is a secret.
+    let chance = uuid::Uuid::now_v7().as_bytes()[15];
+    let next = store::now() + pause(delivery.tries, chance).max(asked);
 
-    tracing::warn!(
-        kind = kind.as_str(),
-        receiver = delivery.receiver,
-        tries = delivery.tries,
-        "gave up a call to another server",
-    );
-
-    remove(state.store(), &delivery.id).await
+    (next <= delivery.first_try_at + kind.patience()).then_some(next)
 }
 
-/// Removes a call from the queue.
-async fn remove(store: &store::Store, id: &str) -> Result<()> {
-    let delete = sql!("DELETE FROM deliveries WHERE id = ?1");
-    let deleted = store.client().execute(delete, params!(id.to_owned())).await;
+/// Writes down what became of a call: the time of its next try, or `None` to remove it. A webhook
+/// remembers how its last call went, in the same transaction.
+async fn write(
+    state: &server::State,
+    kind: Kind,
+    delivery: &Delivery,
+    status: Option<http::StatusCode>,
+    next: Option<i64>,
+) -> Result<()> {
+    let id = delivery.id.clone();
 
-    deleted.map(|_| ()).map_err(Error::Store)
+    let mut statements = vec![match next {
+        Some(next) => (
+            sql!("UPDATE deliveries SET next_try_at = ?2 WHERE id = ?1"),
+            params!(id, next),
+        ),
+        None => (sql!("DELETE FROM deliveries WHERE id = ?1"), params!(id)),
+    }];
+
+    // One that succeeded without an answer had nobody to go to.
+    if kind == Kind::Webhook && (status.is_some() || next.is_some()) {
+        let status = status.map(|status| i64::from(status.as_u16()));
+        let parameters = params!(delivery.receiver.clone(), store::now(), status);
+
+        statements.push((webhook::NOTE_CALL, parameters));
+    }
+
+    let written = state.store().client().txn(statements).await;
+    let results = written.map_err(Error::Store)?;
+
+    results
+        .into_iter()
+        .try_for_each(|result| result.map(|_| ()))
+        .map_err(Error::Store)
 }

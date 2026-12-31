@@ -44,18 +44,21 @@ struct View {
     /// - Logins: `login_succeeded`, `login_failed`, `account_locked`, `logged_out`
     /// - Tokens: `tokens_granted` for a login or a client that acts for itself, not for a
     ///   refresh, `refresh_reused`, `consent_granted`, `consent_revoked`, `access_denied` for
-    ///   a user whom a client does not let in
+    ///   a user whom a client does not let in, `device_approved`, `device_refused`
     /// - Users: `user_created`, `user_updated`, `user_deleted`, `link_issued`, `password_set`,
     ///   `session_revoked`, `factor_added`, `factor_removed`
     /// - Groups: `group_created`, `group_updated`, `group_deleted`, `member_added`,
     ///   `member_removed`
     /// - Clients: `client_created`, `client_updated`, `client_deleted`, `client_secret_rotated`
     /// - APIs: `api_created`, `api_updated`, `api_deleted`
+    /// - Attributes: `attribute_created`, `attribute_updated`, `attribute_deleted`
     /// - Keys: `key_prepared`, `key_promoted`, `key_dropped`, `secrets_resealed`
     /// - Providers: `provider_created`, `provider_updated`, `provider_deleted`,
     ///   `connection_added`, `connection_removed`
     /// - Brand: `brand_updated`
     /// - Sign-up: `sign_up_updated`
+    /// - Webhooks: `webhook_created`, `webhook_updated`, `webhook_deleted`,
+    ///   `webhook_secret_rotated`, `webhook_disabled` when the receiver said that it is gone
     /// - Email: `email_sent`, `email_failed`
     kind: String,
 

@@ -25,6 +25,7 @@ use crate::problem::TokenError;
 use crate::providers::Providers;
 use crate::sign_up::SignUp;
 use crate::users::Users;
+use crate::webhooks::Webhooks;
 
 /// The path every route of the management API starts with.
 const PREFIX: [&str; 2] = ["api", "v1"];
@@ -247,6 +248,11 @@ impl Client {
     /// Leads to the brand of the pages.
     pub fn brand(&self) -> Branding<'_> {
         Branding { client: self }
+    }
+
+    /// Leads to the webhooks, the servers that hear what happens here.
+    pub fn webhooks(&self) -> Webhooks<'_> {
+        Webhooks { client: self }
     }
 
     /// Leads to the providers that people can sign in with.

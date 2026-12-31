@@ -1,6 +1,6 @@
 # Load test
 
-`load/run.sh` measures one instance and a cluster of three, in about three minutes after the build. Set
+`load/run.sh` measures one instance and a cluster of three, in about four minutes after the build. Set
 `CARGO_BUILD_TARGET=x86_64-unknown-linux-musl` to measure the binary the image ships, as here.
 
 ## Results
@@ -38,6 +38,11 @@ MB in another.
 
 - **Remembering which apps a session was used for costs nothing to notice.** It is one more small row in the transaction of
   the code. On its own, that transaction took 1.02 ms with it and 1.01 ms without, less than two runs differ.
+
+- **A webhook of every event costs about a fifth of the tokens, at most.** One instance on one CPU that was asked for as many
+  tokens as it could give did 14% fewer in one run and 21% fewer in another, measured on 2026-12-31. The calls came after
+  the tokens: about 20,000 waited when the load ended, and they were gone 15 seconds later, at 1,400 a second. An install that
+  signs people in never gets near this. Pick only the kinds you need and most of the cost is gone.
 
 ## What was decided
 

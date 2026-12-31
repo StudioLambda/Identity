@@ -3,7 +3,10 @@
 //!
 //! - `load seed <tokens>` fills an empty store with a user, a client and that many refresh
 //!   tokens, takes a backup, and prints what it made as JSON. It reads the `IDENTITY_*`
-//!   variables of the server, which must be stopped.
+//!   variables of the server, which must be stopped. With `LOAD_WEBHOOK` it adds a webhook at that
+//!   address, which hears of every event.
+//! - `load receive <address>` answers every request with 204, and prints how many there were each
+//!   second.
 //! - `load run <kind> <connections> <seconds> <token> <address>...` reads that JSON from standard
 //!   input and sends one kind of request, `login`, `refresh` or `client`, as fast as the
 //!   answers come back. The connections are shared out over the addresses. `token` is the
@@ -21,9 +24,11 @@ use identity::config;
 use identity::grant;
 use identity::password;
 use identity::secret;
+use identity::server;
 use identity::session;
 use identity::store;
 use identity::user;
+use identity::webhook;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio::io::AsyncReadExt;
@@ -62,13 +67,14 @@ async fn main() -> Result<(), Error> {
 
     match arguments[..] {
         ["seed", tokens] => seed(tokens.parse()?).await,
+        ["receive", address] => receive(address).await,
         ["run", kind, connections, seconds, token, ref addresses @ ..] if !addresses.is_empty() => {
             let seconds = Duration::from_secs(seconds.parse()?);
 
             run(kind, connections.parse()?, seconds, token.parse()?, addresses).await
         }
         _ => Err(
-            "usage: load seed <tokens> | load run <kind> <connections> <seconds> <token> <address>..."
+            "usage: load seed <tokens> | load receive <address> | load run <kind> <connections> <seconds> <token> <address>..."
                 .into(),
         ),
     }
@@ -132,11 +138,41 @@ async fn seed(tokens: usize) -> Result<(), Error> {
         refresh_tokens,
     };
 
+    if let Ok(address) = std::env::var("LOAD_WEBHOOK") {
+        let state = server::State::new(settings, store.clone());
+
+        webhook::create(&state, webhook::Choices::new("Load test", address), now).await?;
+    }
+
     store.client().backup().await?;
     store.close().await?;
     println!("{}", serde_json::to_string(&seeded)?);
 
     Ok(())
+}
+
+/// Takes the calls of a webhook until it is stopped.
+async fn receive(address: &str) -> Result<(), Error> {
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = count.clone();
+    let router = axum::Router::new().fallback(async move |_: axum::body::Bytes| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+        axum::http::StatusCode::NO_CONTENT
+    });
+    let listener = tokio::net::TcpListener::bind(address).await?;
+
+    tokio::spawn(async move { axum::serve(listener, router).await });
+
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        let calls = count.swap(0, std::sync::atomic::Ordering::Relaxed);
+
+        if calls > 0 {
+            println!("{calls} calls");
+        }
+    }
 }
 
 /// Issues the first refresh token of a login, the way the token endpoint does.

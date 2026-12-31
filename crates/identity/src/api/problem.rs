@@ -28,6 +28,7 @@ use crate::sign_up;
 use crate::throttle;
 use crate::totp;
 use crate::user;
+use crate::webhook;
 
 /// The media type of a problem.
 pub(super) const MEDIA_TYPE: &str = "application/problem+json";
@@ -481,6 +482,16 @@ impl From<provider::Error> for Problem {
     fn from(error: provider::Error) -> Self {
         match error {
             provider::Error::Invalid(invalid) => Self::invalid(invalid.field, invalid.reason),
+            error => Self::fault(&error),
+        }
+    }
+}
+
+/// Names the field of a webhook that cannot have its value, and hides the rest.
+impl From<webhook::Error> for Problem {
+    fn from(error: webhook::Error) -> Self {
+        match error {
+            webhook::Error::Invalid(invalid) => Self::invalid(invalid.field, invalid.reason),
             error => Self::fault(&error),
         }
     }

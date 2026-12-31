@@ -12,6 +12,7 @@
 //! - [`Client::events`]: the audit log.
 //! - [`Client::brand`]: the primary color and the logo.
 //! - [`Client::providers`]: the places that people can sign in with.
+//! - [`Client::webhooks`]: the servers that hear what happens here.
 //! - [`Client::sign_up`]: who can make an account.
 //! - [`Client::instance`]: what the deployment is set up to do.
 //! - [`Client::account`]: what users do for themselves, with a token of their own.
@@ -58,6 +59,7 @@ pub mod problem;
 pub mod providers;
 pub mod sign_up;
 pub mod users;
+pub mod webhooks;
 
 pub use client::Client;
 pub use page::List;

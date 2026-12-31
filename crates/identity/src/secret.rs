@@ -4,6 +4,7 @@
 //!   refresh token, a client secret, a one-time link. It is 256 random bits as URL-safe text.
 //! - [`Digest`] is what the store keeps of a token: its SHA-256. A token is random, so a
 //!   plain digest is enough, and a leaked database gives no token back.
+//! - [`Hook`] signs the calls to a webhook, with a secret that the receiver has too.
 //! - [`seal`] and [`open`] protect what must be read back, signing keys and TOTP secrets,
 //!   with XChaCha20-Poly1305 under the master key from the settings.
 //!
@@ -14,6 +15,7 @@ use std::fmt;
 use base64::Engine;
 use chacha20poly1305::KeyInit;
 use chacha20poly1305::aead::Aead;
+use hmac::Mac;
 use sha2::Digest as _;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
@@ -329,6 +331,139 @@ impl Eq for Digest {}
 impl fmt::Debug for Digest {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "Digest({})", self.to_hex())
+    }
+}
+
+/// What the text of a [`Hook`] starts with.
+const HOOK_PREFIX: &str = "whsec_";
+
+/// The secret of a webhook, in the format of Standard Webhooks. The receiver has it too, and
+/// checks with it that a call is from here.
+///
+/// # Examples
+///
+/// The example of the specification:
+///
+/// ```
+/// use identity::secret;
+///
+/// let hook = secret::Hook::parse("whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw").unwrap();
+/// let signature = hook.sign(
+///     "msg_p5jXN8AQM9LWM0D4loKWxJek",
+///     1_614_265_330,
+///     r#"{"test": 2432232314}"#,
+/// )?;
+///
+/// assert_eq!(signature, "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=");
+/// # Ok::<(), secret::Error>(())
+/// ```
+pub struct Hook(Vec<u8>);
+
+/// Provides making, reading and using the secret.
+impl Hook {
+    /// Draws a new secret.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Random`] when the system has no randomness to give.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let hook = identity::secret::Hook::generate()?;
+    ///
+    /// assert!(hook.expose().starts_with("whsec_"));
+    /// # Ok::<(), identity::secret::Error>(())
+    /// ```
+    pub fn generate() -> Result<Self> {
+        let mut bytes = vec![0; TOKEN_BYTES];
+
+        random(&mut bytes)?;
+
+        Ok(Self(bytes))
+    }
+
+    /// Reads the text that a receiver has, or returns `None` when it is not one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert!(identity::secret::Hook::parse("a password").is_none());
+    /// ```
+    pub fn parse(text: &str) -> Option<Self> {
+        let encoded = text.strip_prefix(HOOK_PREFIX)?;
+
+        base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()
+            .map(Self)
+    }
+
+    /// Takes the bytes of a secret that was sealed.
+    pub(crate) fn from_opened(opened: &Opened) -> Self {
+        Self(opened.expose().to_vec())
+    }
+
+    /// Returns the bytes to seal.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Returns the text for the receiver. It must never reach a log or the store.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::secret;
+    ///
+    /// let text = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+    ///
+    /// assert_eq!(secret::Hook::parse(text).unwrap().expose(), text);
+    /// ```
+    pub fn expose(&self) -> String {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&self.0);
+
+        format!("{HOOK_PREFIX}{encoded}")
+    }
+
+    /// Signs a call: its id, when it is made in Unix seconds, and its body.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Seal`] when the key cannot be used, which no length of it causes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let hook = identity::secret::Hook::generate()?;
+    ///
+    /// assert!(hook.sign("1", 0, "{}")?.starts_with("v1,"));
+    /// # Ok::<(), identity::secret::Error>(())
+    /// ```
+    pub fn sign(&self, id: &str, timestamp: i64, body: &str) -> Result<String> {
+        let mut code = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(&self.0)
+            .map_err(|_| Error::Seal)?;
+
+        code.update(format!("{id}.{timestamp}.{body}").as_bytes());
+
+        let signature = code.finalize().into_bytes();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(signature);
+
+        Ok(format!("v1,{encoded}"))
+    }
+}
+
+/// Hides the secret from every formatted output.
+impl fmt::Debug for Hook {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Hook(..)")
+    }
+}
+
+/// Clears the secret from memory when it is dropped.
+impl Drop for Hook {
+    fn drop(&mut self) {
+        self.0.zeroize();
     }
 }
 

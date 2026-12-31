@@ -20,6 +20,7 @@ use crate::provider;
 use crate::secret;
 use crate::store;
 use crate::totp;
+use crate::webhook;
 
 /// How many values are read, and written in one entry of the log, at a time. A login that
 /// arrives meanwhile waits for one batch at most.
@@ -68,7 +69,7 @@ struct Column {
 
 /// Every column that holds sealed values. A test fails when the schema has one that is not
 /// here, because a value that is left out is lost with the old key.
-const COLUMNS: [Column; 3] = [
+const COLUMNS: [Column; 5] = [
     Column {
         name: "signing_keys.sealed_private_key",
         select: sql!(
@@ -103,6 +104,26 @@ const COLUMNS: [Column; 3] = [
             WHERE id = ?1 AND sealed_client_secret = ?2"
         ),
         context: provider::seal_context,
+    },
+    Column {
+        name: "webhooks.sealed_secret",
+        select: sql!(
+            "SELECT id, sealed_secret AS sealed FROM webhooks
+            WHERE id > ?1 ORDER BY id LIMIT ?2"
+        ),
+        update: sql!("UPDATE webhooks SET sealed_secret = ?3 WHERE id = ?1 AND sealed_secret = ?2"),
+        context: webhook::seal_context,
+    },
+    Column {
+        name: "webhooks.sealed_old_secret",
+        select: sql!(
+            "SELECT id, sealed_old_secret AS sealed FROM webhooks
+            WHERE id > ?1 AND sealed_old_secret IS NOT NULL ORDER BY id LIMIT ?2"
+        ),
+        update: sql!(
+            "UPDATE webhooks SET sealed_old_secret = ?3 WHERE id = ?1 AND sealed_old_secret = ?2"
+        ),
+        context: webhook::seal_context,
     },
 ];
 

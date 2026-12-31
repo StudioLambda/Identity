@@ -1,4 +1,5 @@
-//! What a change does to one value that can also be absent.
+//! What a change does to one value that can also be absent, and what a field that cannot have its
+//! value answers.
 
 /// What a change does to one value. A field of a body that is left out keeps it, so such a
 /// field has `#[serde(default)]`, and `null` removes it.
@@ -99,4 +100,68 @@ impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Field<T> {
 
         Ok(value.map_or(Self::Remove, Self::Set))
     }
+}
+
+/// A field that cannot have its value.
+///
+/// # Examples
+///
+/// ```
+/// let error = identity::change::InvalidError::new("scopes", "must have `openid`");
+///
+/// assert_eq!(error.field, "scopes");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{field}` {reason}")]
+pub struct InvalidError {
+    /// The name of the field in the API.
+    pub field: &'static str,
+
+    /// What is wrong with it.
+    pub reason: String,
+}
+
+/// Provides the constructor.
+impl InvalidError {
+    /// Names a field and what is wrong with it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let error = identity::change::InvalidError::new("name", "is empty");
+    ///
+    /// assert_eq!(error.reason, "is empty");
+    /// ```
+    pub fn new(field: &'static str, reason: impl Into<String>) -> Self {
+        Self {
+            field,
+            reason: reason.into(),
+        }
+    }
+}
+
+/// Trims a text and checks its length and its characters.
+pub(crate) fn check_text(
+    field: &'static str,
+    text: &str,
+    most: usize,
+) -> std::result::Result<String, InvalidError> {
+    let text = text.trim();
+
+    if text.is_empty() {
+        return Err(InvalidError::new(field, "is empty"));
+    }
+
+    if text.chars().count() > most {
+        return Err(InvalidError::new(
+            field,
+            format!("has more than {most} characters"),
+        ));
+    }
+
+    if text.contains(char::is_control) {
+        return Err(InvalidError::new(field, "has a control character"));
+    }
+
+    Ok(text.to_owned())
 }
