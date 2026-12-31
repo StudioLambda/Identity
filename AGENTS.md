@@ -140,7 +140,6 @@ same three and `cargo deny check`, with the toolchain that `rust-toolchain.toml`
 
 ## Releases
 
-A tag such as `v1.0.0` publishes everything through `.github/workflows/release.yml`: both images for both
-architectures, signed, and a GitHub release with the console, checksums and notes that git-cliff writes from the
-commits. A tag with a hyphen, such as `v1.0.0-rc.1`, is a candidate and does not move `latest`. Start the workflow by
-hand for a dry run, which publishes nothing. Never edit the notes or the version by hand. Only Erik decides to tag.
+`.github/workflows/release.yml` is started by hand on `main`. git-cliff picks the version from the commits, every check
+of CI runs, and then it publishes both images to GitHub's registry, signed, and a GitHub release with the changelog.
+Without its `publish` box it is a dry run. Never write a version or a changelog by hand. Only Erik decides to publish.
