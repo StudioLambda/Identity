@@ -387,7 +387,8 @@ async fn read_through_leader(store: &store::Store, digest: String) -> Result<Opt
 /// It is one batch in the Raft log, where the leader applies statements one at a time,
 /// so of any number of calls with one token, on any instances, exactly one returns
 /// `true`. Each statement carries the condition itself, that the link is unused and not
-/// expired: the password, then the sessions of the user, which all end, then the link.
+/// expired: the password, then the sessions of the user and their open change of address,
+/// which all end, then the link.
 /// The link is marked last, so the statements before it still see it open.
 ///
 /// The sessions end for an invite too. A user who gets one has none, and if they do,
@@ -439,6 +440,14 @@ pub async fn redeem(
         )"
     );
 
+    let end_moves = sql!(
+        "DELETE FROM mailbox_links
+        WHERE user_id = (
+            SELECT user_id FROM links
+            WHERE token_digest = ?2 AND used_at IS NULL AND expires_at > ?1
+        )"
+    );
+
     let use_up = sql!(
         "UPDATE links SET used_at = ?1
         WHERE token_digest = ?2 AND used_at IS NULL AND expires_at > ?1"
@@ -450,6 +459,7 @@ pub async fn redeem(
             params!(now, digest.clone(), password_hash.to_owned()),
         ),
         (end_sessions, params!(now, digest.clone())),
+        (end_moves, params!(now, digest.clone())),
         (use_up, params!(now, digest)),
     ];
 

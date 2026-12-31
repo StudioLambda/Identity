@@ -33,6 +33,7 @@ use crate::link;
 use crate::login;
 use crate::logout;
 use crate::mail;
+use crate::mailbox;
 use crate::metric;
 use crate::oauth;
 use crate::outbound;
@@ -375,6 +376,7 @@ pub fn router(state: State) -> axum::Router {
         .merge(brand::routes())
         .merge(login::routes())
         .merge(link::routes())
+        .merge(mailbox::routes())
         .merge(forgot::routes())
         .merge(authorize::routes())
         .merge(exchange::routes())

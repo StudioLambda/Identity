@@ -33,6 +33,7 @@ mod link;
 mod login;
 mod logout;
 mod mail;
+mod mailbox;
 mod management;
 mod metric;
 mod oauth;
@@ -86,6 +87,7 @@ fn main() -> std::process::ExitCode {
         login::cases(),
         logout::cases(),
         mail::cases(),
+        mailbox::cases(),
         management::cases(),
         metric::cases(),
         oauth::cases(),

@@ -86,6 +86,9 @@ pub struct Removed {
 
     /// Counts of [`crate::quota`] whose window is over.
     pub quotas: usize,
+
+    /// Links that prove an address and were not used.
+    pub mailbox_links: usize,
 }
 
 /// Provides the sum, for the log.
@@ -100,8 +103,9 @@ impl Removed {
     pub fn total(&self) -> usize {
         let grants = self.authorization_codes + self.refresh_tokens;
 
-        let rows =
-            self.links + self.sessions + self.throttles + self.passkey_ceremonies + self.quotas;
+        let links = self.links + self.mailbox_links;
+        let counts = self.throttles + self.quotas;
+        let rows = links + counts + self.sessions + self.passkey_ceremonies;
 
         grants + rows + self.events
     }
@@ -173,6 +177,11 @@ pub async fn run_once(
             (SELECT id FROM passkey_ceremonies WHERE expires_at <= ?1 LIMIT ?2)"
     );
 
+    let mailbox_links = sql!(
+        "DELETE FROM mailbox_links WHERE token_digest IN
+            (SELECT token_digest FROM mailbox_links WHERE expires_at <= ?1 LIMIT ?2)"
+    );
+
     let quotas = sql!(
         "DELETE FROM quotas WHERE key IN
             (SELECT key FROM quotas WHERE resets_at <= ?1 LIMIT ?2)"
@@ -191,6 +200,7 @@ pub async fn run_once(
         throttles: drain(store, throttles, || params!(forgotten, batch), batch).await?,
         passkey_ceremonies: drain(store, passkey_ceremonies, || params!(now, batch), batch).await?,
         quotas: drain(store, quotas, || params!(now, batch), batch).await?,
+        mailbox_links: drain(store, mailbox_links, || params!(now, batch), batch).await?,
         events: match oldest_event(settings, now) {
             Some(oldest) => drain(store, events, || params!(oldest, batch), batch).await?,
             None => 0,

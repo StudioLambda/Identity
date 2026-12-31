@@ -23,6 +23,7 @@ use crate::config;
 use crate::consent;
 use crate::grant;
 use crate::link;
+use crate::mailbox;
 use crate::passkey;
 use crate::password;
 use crate::quota;
@@ -122,6 +123,10 @@ pub enum Error {
     /// A one-time link could not be read or redeemed.
     #[error(transparent)]
     Link(#[from] link::Error),
+
+    /// The link of an address could not be read or used.
+    #[error(transparent)]
+    Mailbox(#[from] mailbox::Error),
 
     /// A client could not be read.
     #[error(transparent)]

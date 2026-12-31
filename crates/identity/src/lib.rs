@@ -25,6 +25,7 @@
 //! - [`login`]: signing in with an email address and a password.
 //! - [`logout`]: signing out, started by a client.
 //! - [`mail`]: what is sent by email, and the server that takes it.
+//! - [`mailbox`]: proving that a person reads an address, and moving their account to it.
 //! - [`metric`]: the counts of an instance, as Prometheus text.
 //! - [`oauth`]: the protocol routes: JWKS and the discovery documents.
 //! - [`outbound`]: the one way to call other servers, and which addresses it may reach.
@@ -66,6 +67,7 @@ pub mod link;
 pub mod login;
 pub mod logout;
 pub mod mail;
+pub mod mailbox;
 pub mod metric;
 pub mod oauth;
 pub mod outbound;

@@ -353,7 +353,15 @@ async fn answers_about_the_brand_follow_their_schemas(app: common::App) {
 }
 
 async fn answers_to_a_user_follow_their_schemas(app: common::App) {
-    let (person, scene) = common::signed_in_api(&app, false).await;
+    let server = common::MailServer::start().await;
+    let (mut person, scene) = common::signed_in_api(&app, false).await;
+    let email = json!({
+        "email": scene.person.user.email,
+        "current_password": scene.person.password,
+    });
+
+    person.router = app.router_with(|builder| builder.mail_server(server.setting()));
+
     let other = common::session_of(&app.store, &scene.person.user.id).await;
     let other = other.session.id.as_str();
     let password = json!({
@@ -364,6 +372,7 @@ async fn answers_to_a_user_follow_their_schemas(app: common::App) {
     let steps: Vec<(&str, &str, Vec<&str>, Value)> = vec![
         ("get", "/account", vec![], Value::Null),
         ("patch", "/account", vec![], json!({ "name": "Ada" })),
+        ("post", "/account/email", vec![], email),
         ("get", "/account/sessions", vec![], Value::Null),
         ("delete", "/account/sessions/{}", vec![other], Value::Null),
         ("post", "/account/password", vec![], password),

@@ -50,7 +50,7 @@ Give every instance the same file. It is read at the start, so a change needs a 
 ## Email
 
 Email is optional. With a mail server, administrators can have links sent, and the login page has a "Forgot your
-password?" page.
+password?" page, and people confirm and change their address on their own.
 
 | Variable                 | Default | What it is                                                                                              |
 | ------------------------ | ------- | ------------------------------------------------------------------------------------------------------- |
@@ -59,6 +59,7 @@ password?" page.
 | `IDENTITY_SMTP_PASSWORD` | none    | The password that goes with it                                                                          |
 | `IDENTITY_EMAIL_FROM`    | none    | The sender, such as `Example <id@example.com>`. It is needed with the server                            |
 | `IDENTITY_EMAIL_LIMIT`   | `20`    | Messages an hour that one network address can cause from the public pages, across the cluster. `0` is no limit |
+| `IDENTITY_ACCOUNT_EMAIL_CHANGE` | `true` | Whether people move their account to another address on their own, after they confirm it. `false` leaves that to administrators |
 
 A connection is always encrypted, except to a server on the same machine. For one in a network that you trust,
 `smtp://mail.internal?tls=none` turns encryption off, for the password too. Use a sender whose domain lists the mail

@@ -274,6 +274,12 @@ pub(crate) enum Message {
 
     /// Someone forgot the password, and sets a new one behind the link.
     Recovery(String),
+
+    /// A signed-in person says that this address is theirs, and confirms it behind the link.
+    Confirm(String),
+
+    /// The account moved to another address. It goes to the one before.
+    AddressChanged,
 }
 
 /// The words of a message.
@@ -292,6 +298,8 @@ impl Message {
         match self {
             Self::Invite(_) => "invite",
             Self::Recovery(_) => "recovery",
+            Self::Confirm(_) => "confirm",
+            Self::AddressChanged => "address_changed",
         }
     }
 
@@ -313,6 +321,21 @@ impl Message {
                     Open this link to choose it:\n\n{link}\n\n\
                     It works once, in the next hour. If you did not ask for it, you can ignore \
                     this message:\nyour password stays as it is.\n"
+                ),
+            },
+            Self::Confirm(link) => Words {
+                subject: format!("Confirm your address at {site}"),
+                text: format!(
+                    "Someone signed in at {site} says that this is their address.\n\n\
+                    If it was you, open this link to confirm it:\n\n{link}\n\n\
+                    It works once, in the next hour. If it was not you, ignore this message.\n"
+                ),
+            },
+            Self::AddressChanged => Words {
+                subject: format!("Your address at {site} changed"),
+                text: format!(
+                    "Your account at {site} has another email address now, and this one no longer \
+                    signs in.\n\nIf you did not change it, tell an administrator now.\n"
                 ),
             },
         }

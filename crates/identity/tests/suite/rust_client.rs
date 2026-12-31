@@ -361,6 +361,10 @@ async fn call_account(identity: &Client) -> Vec<Value> {
         name: "Phone".to_owned(),
         credential: serde_json::Map::new(),
     };
+    let email = account::EmailChange {
+        email: "ada@example.com".to_owned(),
+        current_password: Some("old".to_owned()),
+    };
     let changes = account::Update {
         name: Some("Ada".to_owned()),
     };
@@ -369,6 +373,7 @@ async fn call_account(identity: &Client) -> Vec<Value> {
         wire(account.get().await),
         wire(account.update(&changes).await),
         wire(account.change_password(&password).await),
+        wire(account.change_email(&email).await),
         wire(account.sessions(&page).await),
         wire(account.end_other_sessions().await),
         wire(account.end_session("1").await),

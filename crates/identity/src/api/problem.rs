@@ -13,9 +13,11 @@ use crate::event;
 use crate::key;
 use crate::link;
 use crate::mail;
+use crate::mailbox;
 use crate::page;
 use crate::passkey;
 use crate::password;
+use crate::quota;
 use crate::session;
 use crate::throttle;
 use crate::totp;
@@ -436,6 +438,20 @@ impl From<user::Error> for Problem {
 /// Hides a failure to read or change the brand.
 impl From<brand::Error> for Problem {
     fn from(error: brand::Error) -> Self {
+        Self::fault(&error)
+    }
+}
+
+/// Hides a failure to make the link of an address.
+impl From<mailbox::Error> for Problem {
+    fn from(error: mailbox::Error) -> Self {
+        Self::fault(&error)
+    }
+}
+
+/// Hides a failure to count a use.
+impl From<quota::Error> for Problem {
+    fn from(error: quota::Error) -> Self {
         Self::fault(&error)
     }
 }
