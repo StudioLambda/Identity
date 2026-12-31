@@ -238,16 +238,22 @@ pub enum Grant {
     #[serde(rename = "urn:ietf:params:oauth:grant-type:token-exchange")]
     #[schema(rename = "urn:ietf:params:oauth:grant-type:token-exchange")]
     TokenExchange,
+
+    /// A device shows a code, and a person approves it on their phone or computer (RFC 8628).
+    #[serde(rename = "urn:ietf:params:oauth:grant-type:device_code")]
+    #[schema(rename = "urn:ietf:params:oauth:grant-type:device_code")]
+    DeviceCode,
 }
 
 /// Provides the name of a grant in the protocol.
 impl Grant {
     /// Every grant Identity has.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::AuthorizationCode,
         Self::RefreshToken,
         Self::ClientCredentials,
         Self::TokenExchange,
+        Self::DeviceCode,
     ];
 
     /// Returns the `grant_type` value, which is also the value in the store.
@@ -263,6 +269,7 @@ impl Grant {
             Self::RefreshToken => "refresh_token",
             Self::ClientCredentials => "client_credentials",
             Self::TokenExchange => "urn:ietf:params:oauth:grant-type:token-exchange",
+            Self::DeviceCode => "urn:ietf:params:oauth:grant-type:device_code",
         }
     }
 
@@ -991,9 +998,9 @@ fn check(kind: Kind, settings: &Settings) -> Result<()> {
         ));
     }
 
-    if has(Grant::RefreshToken) && !has(Grant::AuthorizationCode) {
+    if has(Grant::RefreshToken) && !has(Grant::AuthorizationCode) && !has(Grant::DeviceCode) {
         return Err(Error::InvalidGrants(
-            "refresh_token needs authorization_code, which issues the first refresh token",
+            "refresh_token needs authorization_code or device_code, which issue the first one",
         ));
     }
 

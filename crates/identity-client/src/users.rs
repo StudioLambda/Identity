@@ -203,6 +203,9 @@ pub struct Session {
     /// The IP address of the login, or an empty text.
     pub address: String,
 
+    /// The name of the application on a device that the session is for, or `None` for a browser.
+    pub app: Option<String>,
+
     /// When the user signed in.
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,

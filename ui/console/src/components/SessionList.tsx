@@ -1,7 +1,7 @@
 'use client'
 
 import { ViewTransition } from 'react'
-import { Laptop, Smartphone } from 'lucide-react'
+import { Laptop, MonitorSmartphone, Smartphone } from 'lucide-react'
 import { Badge, Button, Item, LocalTime, Stack, Text } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
 import { report } from 'console:api/attempt'
@@ -24,8 +24,19 @@ interface SessionListProps {
 }
 
 /**
- * Renders the browsers that someone is signed in with. The one that shows
- * the list has no button, because signing out ends it.
+ * Returns the icon of a session.
+ */
+function iconOf({ app, user_agent }: Session) {
+  if (app !== null) {
+    return <MonitorSmartphone size={18} />
+  }
+
+  return isPhone(user_agent) ? <Smartphone size={18} /> : <Laptop size={18} />
+}
+
+/**
+ * Renders the browsers that someone is signed in with, and the apps on
+ * devices that they let in. The browser that shows the list has no button, because signing out ends it.
  */
 export function SessionList({ sessions, endAction }: SessionListProps) {
   const { refresh } = useApi()
@@ -41,34 +52,39 @@ export function SessionList({ sessions, endAction }: SessionListProps) {
 
   return (
     <Stack as="ul" gap="tiny">
-      {sessions.map(({ id, user_agent, address, last_seen_at, current }) => (
-        <ViewTransition key={id}>
-          <Item
-            as="li"
-            flush
-            media={isPhone(user_agent) ? <Smartphone size={18} /> : <Laptop size={18} />}
-            title={describeBrowser(user_agent)}
-            description={
-              <>
-                Last used <LocalTime value={last_seen_at} />
-                {address !== '' && ` from ${address}`}
-              </>
-            }
-            actions={
-              current ? (
-                <Badge>This browser</Badge>
-              ) : (
-                <Button
-                  size="small"
-                  aria-label={`End the session of ${describeBrowser(user_agent)}`}
-                  action={() => report(() => end(id))}>
-                  End
-                </Button>
-              )
-            }
-          />
-        </ViewTransition>
-      ))}
+      {sessions.map((session) => {
+        const { id, app, user_agent, address, last_seen_at, current } = session
+        const name = app === null ? describeBrowser(user_agent) : `${app} on a device`
+
+        return (
+          <ViewTransition key={id}>
+            <Item
+              as="li"
+              flush
+              media={iconOf(session)}
+              title={name}
+              description={
+                <>
+                  Last used <LocalTime value={last_seen_at} />
+                  {address !== '' && ` from ${address}`}
+                </>
+              }
+              actions={
+                current ? (
+                  <Badge>This browser</Badge>
+                ) : (
+                  <Button
+                    size="small"
+                    aria-label={`End the session of ${name}`}
+                    action={() => report(() => end(id))}>
+                    End
+                  </Button>
+                )
+              }
+            />
+          </ViewTransition>
+        )
+      })}
     </Stack>
   )
 }

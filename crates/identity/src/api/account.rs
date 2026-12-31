@@ -423,6 +423,7 @@ async fn change_email(
         "amr": ["pwd"],
         "user_agent": "Mozilla/5.0",
         "address": "203.0.113.7",
+        "app": null,
         "created_at": "2026-12-30T10:00:00Z",
         "last_seen_at": "2026-12-30T11:00:00Z",
         "expires_at": "2027-01-13T10:00:00Z",
@@ -442,6 +443,9 @@ pub(super) struct SessionView {
 
     /// The IP address of the login, or an empty text when it is not known.
     address: String,
+
+    /// The name of the client on a device that the session is for, or `null` for a browser.
+    app: Option<String>,
 
     /// When the user signed in.
     created_at: Time,
@@ -478,6 +482,7 @@ pub(super) async fn session_list(
         amr: session.amr,
         user_agent: session.user_agent,
         address: session.address,
+        app: session.app,
         created_at: Time(session.created_at),
         last_seen_at: Time(session.last_seen_at),
         expires_at: Time(session.expires_at),

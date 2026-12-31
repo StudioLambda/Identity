@@ -165,7 +165,7 @@ async fn refresh_token(
         return Err("the code was not redeemed".into());
     };
 
-    let issued = grant::issue_refresh(store, &granted, now + 86_400, now).await?;
+    let issued = grant::issue_refresh(store, &granted.origin(), now + 86_400, now).await?;
 
     issued.ok_or_else(|| "the login ended".into())
 }

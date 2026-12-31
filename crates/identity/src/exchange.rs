@@ -12,7 +12,8 @@
 //!    replaced.
 //!
 //!    For `client_credentials` it is nothing but the secret: a machine gets an access
-//!    token for itself, with no person, no ID token and no refresh token.
+//!    token for itself, with no person, no ID token and no refresh token. For a device
+//!    code it is a login that a person approves on another device: see [`crate::device`].
 //!
 //! A refresh token lives as long as its session: until the absolute end of the session,
 //! and no longer than the idle limit of the session after its last use. A token that is
@@ -21,6 +22,7 @@
 //! A failure is the JSON of RFC 6749, section 5.2. Nothing here is ever cached.
 
 mod delegate;
+mod device;
 
 use axum::extract;
 use axum::http;
@@ -93,7 +95,9 @@ struct Credentials {
 /// # let _ = routes;
 /// ```
 pub fn routes() -> axum::Router<server::State> {
-    axum::Router::new().route(oauth::TOKEN_PATH, routing::post(token))
+    axum::Router::new()
+        .route(oauth::TOKEN_PATH, routing::post(token))
+        .route(oauth::DEVICE_PATH, routing::post(device::authorize))
 }
 
 /// Decodes one half of `Basic` credentials, which RFC 6749 has form-encoded before the
@@ -284,6 +288,7 @@ async fn respond(
         client::Grant::AuthorizationCode => authorization_code(state, &sender, parameters).await,
         client::Grant::RefreshToken => refresh_token(state, &sender, parameters).await,
         client::Grant::ClientCredentials => client_credentials(state, &sender, parameters).await,
+        client::Grant::DeviceCode => device::device_code(state, &sender, parameters).await,
         client::Grant::TokenExchange => delegate::token_exchange(state, &sender, parameters).await,
     };
 
@@ -358,7 +363,7 @@ async fn authorization_code(
 
     if client.allows_grant(client::Grant::RefreshToken) {
         let expires_at = login.refresh_expiry(state, now);
-        let issued = grant::issue_refresh(state.store(), &granted, expires_at, now).await;
+        let issued = grant::issue_refresh(state.store(), &granted.origin(), expires_at, now).await;
         let refresh = issued
             .map_err(|error| Failure::fault(&error))?
             .ok_or_else(|| Failure::invalid_grant("the code is not valid"))?;

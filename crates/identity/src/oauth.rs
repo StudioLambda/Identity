@@ -26,6 +26,9 @@ pub const AUTHORIZE_PATH: &str = "/oauth/authorize";
 /// The path of the token endpoint.
 pub const TOKEN_PATH: &str = "/oauth/token";
 
+/// The path where a device without a browser asks for its codes (RFC 8628).
+pub const DEVICE_PATH: &str = "/oauth/device";
+
 /// The path of the `UserInfo` endpoint.
 pub const USERINFO_PATH: &str = "/oauth/userinfo";
 
@@ -204,6 +207,26 @@ impl Failure {
         Self::bad_request("unsupported_token_type", description)
     }
 
+    /// Nobody has approved the login of the device yet (RFC 8628, section 3.5).
+    pub(crate) fn authorization_pending() -> Self {
+        Self::bad_request("authorization_pending", "nobody has approved it yet")
+    }
+
+    /// The device has to wait five seconds more between two questions, from now on.
+    pub(crate) fn slow_down() -> Self {
+        Self::bad_request("slow_down", "the device asks too often")
+    }
+
+    /// The person refused the login of the device.
+    pub(crate) fn access_denied() -> Self {
+        Self::bad_request("access_denied", "the person refused")
+    }
+
+    /// Nobody approved the login of the device in time.
+    pub(crate) fn expired_token() -> Self {
+        Self::bad_request("expired_token", "the codes are too old, ask for new ones")
+    }
+
     /// The client is unknown or did not prove itself. `basic` says whether it tried with
     /// the `Authorization` header.
     pub(crate) fn invalid_client(description: &'static str, basic: bool) -> Self {
@@ -306,6 +329,7 @@ pub fn metadata(issuer: &str) -> serde_json::Value {
         "issuer": issuer,
         "authorization_endpoint": at(AUTHORIZE_PATH),
         "token_endpoint": at(TOKEN_PATH),
+        "device_authorization_endpoint": at(DEVICE_PATH),
         "userinfo_endpoint": at(USERINFO_PATH),
         "jwks_uri": at(JWKS_PATH),
         "revocation_endpoint": at(REVOKE_PATH),

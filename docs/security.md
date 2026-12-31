@@ -62,6 +62,9 @@ Foundation runs in CI.
   the password.
 - **An attribute shared with the name.** Every app that already sees the names of people sees it from then on, and nobody is
   asked again. Give an attribute a scope of its own when that is too much: see [Attributes](attributes.md).
+- **Someone who approves the code of a stranger.** Whoever gets a person to type a code of theirs at `/device` is signed in as
+  that person, in one app and with what the page lists. The page warns of it every time. End it by ending the session of the
+  device on the account page or on the page of the user. Give the grant for [devices](devices.md) only to apps that need it.
 - **A provider that you trust too much.** One that is trusted with addresses can sign in as any user who is not an
   administrator, and one that makes accounts decides who gets them.
 - **An open instance port.** Identity speaks plain HTTP and relies on a proxy for TLS. Never publish its port, nor the two

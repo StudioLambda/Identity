@@ -17,6 +17,7 @@
 //! - [`connection`]: the accounts at providers that sign users in.
 //! - [`consent`]: what each user allowed each client to see, and the page that asks.
 //! - `cors`: which web applications may read answers from a browser.
+//! - [`device`]: logins on devices without a browser, which a person approves on another one.
 //! - `event`: the audit log, which records who did what.
 //! - [`exchange`]: the token endpoint, where a client trades a code for tokens.
 //! - [`federation`]: speaking to a provider that says who somebody is.
@@ -67,6 +68,7 @@ pub mod consent;
 #[cfg(feature = "console")]
 pub mod console;
 mod cors;
+pub mod device;
 mod event;
 pub mod exchange;
 pub mod factor;

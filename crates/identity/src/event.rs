@@ -54,6 +54,12 @@ pub(crate) enum Kind {
     /// A user approved what a client asks for.
     ConsentGranted,
 
+    /// A user approved the login of a device.
+    DeviceApproved,
+
+    /// A user refused the login of a device.
+    DeviceRefused,
+
     /// A user was turned away from a client that is limited to groups they are not in.
     AccessDenied,
 
@@ -181,6 +187,8 @@ impl Kind {
             Self::TokensGranted => "tokens_granted",
             Self::RefreshReused => "refresh_reused",
             Self::ConsentGranted => "consent_granted",
+            Self::DeviceApproved => "device_approved",
+            Self::DeviceRefused => "device_refused",
             Self::AccessDenied => "access_denied",
             Self::UserCreated => "user_created",
             Self::UserUpdated => "user_updated",

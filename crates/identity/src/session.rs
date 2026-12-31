@@ -109,6 +109,10 @@ pub struct Session {
 
     /// The address the login came from.
     pub address: String,
+
+    /// The name of the app that the session is for, when it was opened for a device: see
+    /// [`crate::device`]. `None` for the session of a browser.
+    pub app: Option<String>,
 }
 
 /// Provides what the methods of the login prove.
@@ -147,6 +151,7 @@ impl From<&mut hiqlite::Row<'_>> for Session {
             last_seen_at: row.get("last_seen_at"),
             user_agent: row.get("user_agent"),
             address: row.get("address"),
+            app: row.get("app"),
         }
     }
 }
@@ -179,6 +184,18 @@ pub struct Login {
 
     /// The hash the password of this login matched, or `None` when it had none to match.
     password_hash: Option<String>,
+}
+
+/// Cuts what a browser says it is to the length that is kept.
+pub(crate) fn shortened(user_agent: &str) -> String {
+    let mut end = user_agent.len().min(MAX_USER_AGENT_LENGTH);
+
+    // A cut in the middle of a character would panic, so move back to a boundary.
+    while !user_agent.is_char_boundary(end) {
+        end -= 1;
+    }
+
+    user_agent.get(..end).unwrap_or_default().to_owned()
 }
 
 /// Provides the constructor and the optional facts about the login and its browser.
@@ -230,16 +247,7 @@ impl Login {
     /// ```
     #[must_use]
     pub fn user_agent(mut self, user_agent: impl Into<String>) -> Self {
-        let mut text: String = user_agent.into();
-        let mut end = text.len().min(MAX_USER_AGENT_LENGTH);
-
-        // A cut in the middle of a character would panic, so move back to a boundary.
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-
-        text.truncate(end);
-        self.user_agent = text;
+        self.user_agent = shortened(&user_agent.into());
 
         self
     }
@@ -328,6 +336,7 @@ pub async fn start(
         last_seen_at: now,
         user_agent: login.user_agent.clone(),
         address: login.address.clone(),
+        app: None,
     };
 
     let insert = sql!(
@@ -408,7 +417,8 @@ pub async fn find(
     let digest = secret::Digest::of(token).to_hex();
 
     let query = sql!(
-        "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address
+        "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address,
+            (SELECT name FROM clients WHERE clients.id = client_id) AS app
         FROM sessions WHERE token_digest = ?1"
     );
 
@@ -476,7 +486,8 @@ pub async fn get(
     now: i64,
 ) -> Result<Option<Session>> {
     let query = sql!(
-        "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address
+        "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address,
+            (SELECT name FROM clients WHERE clients.id = client_id) AS app
         FROM sessions WHERE id = ?1"
     );
 
@@ -497,7 +508,8 @@ pub async fn get(
 /// Reads a session by its id through the leader, which has seen every write.
 async fn get_through_leader(store: &store::Store, id: &str) -> Result<Option<Session>> {
     let query = sql!(
-        "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address
+        "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address,
+            (SELECT name FROM clients WHERE clients.id = client_id) AS app
         FROM sessions WHERE id = ?1"
     );
 
@@ -544,7 +556,8 @@ pub async fn from_headers(
 /// Reads a session by its digest through the leader, which sees every committed write.
 async fn read_through_leader(store: &store::Store, digest: String) -> Result<Option<Session>> {
     let query = sql!(
-        "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address
+        "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address,
+            (SELECT name FROM clients WHERE clients.id = client_id) AS app
         FROM sessions WHERE token_digest = ?1"
     );
 
@@ -681,7 +694,8 @@ pub async fn list(
     now: i64,
 ) -> Result<Vec<Session>> {
     let query = sql!(
-        "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address
+        "SELECT id, user_id, created_at, amr, expires_at, last_seen_at, user_agent, address,
+            (SELECT name FROM clients WHERE clients.id = client_id) AS app
         FROM sessions
         WHERE user_id = ?1 AND expires_at > ?2 AND last_seen_at > ?3 AND (?4 IS NULL OR id < ?4)
         ORDER BY id DESC LIMIT ?5"

@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client'
 import { ConfirmEmailPage } from 'login:pages/ConfirmEmailPage'
 import { ConsentPage } from 'login:pages/ConsentPage'
 import { CreateAccountPage } from 'login:pages/CreateAccountPage'
+import { DeviceConfirmPage } from 'login:pages/DeviceConfirmPage'
+import { DeviceDecidedPage } from 'login:pages/DeviceDecidedPage'
+import { DevicePage } from 'login:pages/DevicePage'
 import { FactorAppPage } from 'login:pages/FactorAppPage'
 import { FactorPage } from 'login:pages/FactorPage'
 import { ForgotPasswordPage } from 'login:pages/ForgotPasswordPage'
@@ -25,6 +28,9 @@ const pages = {
   'confirm-email': ConfirmEmailPage,
   'consent': ConsentPage,
   'create-account': CreateAccountPage,
+  'device': DevicePage,
+  'device-confirm': DeviceConfirmPage,
+  'device-decided': DeviceDecidedPage,
   'factor': FactorPage,
   'factor-app': FactorAppPage,
   'forgot-password': ForgotPasswordPage,

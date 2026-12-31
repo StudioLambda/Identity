@@ -15,6 +15,8 @@ export const grants: Readonly<Record<GrantType, string>> = {
   'authorization_code': 'Sign people in',
   'refresh_token': 'Keep them signed in',
   'client_credentials': 'Act for itself, with nobody signed in',
+  'urn:ietf:params:oauth:grant-type:device_code':
+    'Sign people in on a device with no browser, such as a television or a terminal',
   'urn:ietf:params:oauth:grant-type:token-exchange':
     'Call another API for the person who called it. Only when it is trusted',
 }

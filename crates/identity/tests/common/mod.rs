@@ -101,6 +101,66 @@ pub async fn web_client(store: &store::Store) -> client::Created {
     client::create(store, &draft, store::now()).await.unwrap()
 }
 
+/// Registers a public client for devices, which has to ask people for their consent.
+pub async fn device_client(store: &store::Store) -> client::Client {
+    let draft = client::Draft::new("Command line", client::Kind::Public)
+        .scope("openid")
+        .scope("email")
+        .scope("groups")
+        .grant(client::Grant::DeviceCode)
+        .grant(client::Grant::RefreshToken);
+
+    client::create(store, &draft, store::now())
+        .await
+        .unwrap()
+        .client
+}
+
+/// Asks for the codes of a device, and returns the answer.
+pub async fn device_codes(
+    router: &axum::Router,
+    client_id: &str,
+    scope: &str,
+) -> serde_json::Value {
+    let fields = [("client_id", client_id), ("scope", scope)];
+    let response = post_form(router, "/oauth/device", &ClientAuth::Form, &fields).await;
+
+    assert_eq!(response.status(), http::StatusCode::OK);
+
+    json(response).await
+}
+
+/// Asks whether somebody has approved a device, and returns the answer or the error.
+pub async fn poll_device(
+    router: &axum::Router,
+    client_id: &str,
+    device_code: &str,
+) -> serde_json::Value {
+    let fields = [
+        ("grant_type", client::Grant::DeviceCode.as_str()),
+        ("client_id", client_id),
+        ("device_code", device_code),
+    ];
+
+    json(post_form(router, "/oauth/token", &ClientAuth::Form, &fields).await).await
+}
+
+/// Decides about the device with this code in a browser that is signed in.
+pub async fn decide_device(
+    browser: &mut Browser,
+    user_code: &str,
+    decision: &str,
+) -> http::Response<Body> {
+    let page = page_data(&text(browser.get("/device").await).await);
+    let fields = [
+        ("csrf", page["csrf"].as_str().unwrap()),
+        ("user_code", user_code),
+        ("decision", decision),
+    ];
+
+    browser.post("/device/decide", &fields).await
+}
+
 /// Starts a session for a user, as a login with a password does.
 pub async fn session_of(store: &store::Store, user_id: &str) -> session::Started {
     session_with(store, user_id, &["pwd"]).await

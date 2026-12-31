@@ -1,6 +1,6 @@
 //! Removing the rows that have expired.
 //!
-//! Authorization codes, one-time links, sessions, refresh tokens, the challenges of passkeys
+//! Authorization codes, the codes of devices, one-time links, sessions, refresh tokens, the challenges of passkeys
 //! and the counts of failed logins all have an end, and events are kept for a time.
 //! Nothing reads them after it, and nothing else removes them, so their tables would
 //! grow forever.
@@ -87,6 +87,9 @@ pub struct Removed {
     /// Counts of [`crate::quota`] whose window is over.
     pub quotas: usize,
 
+    /// Logins of devices past their expiry, whatever became of them.
+    pub device_codes: usize,
+
     /// Links that prove an address and were not used.
     pub mailbox_links: usize,
 
@@ -104,7 +107,7 @@ impl Removed {
     /// assert_eq!(identity::cleanup::Removed::default().total(), 0);
     /// ```
     pub fn total(&self) -> usize {
-        let grants = self.authorization_codes + self.refresh_tokens;
+        let grants = self.authorization_codes + self.device_codes + self.refresh_tokens;
 
         let links = self.links + self.mailbox_links + self.sign_ups;
         let counts = self.throttles + self.quotas;
@@ -148,6 +151,11 @@ pub async fn run_once(
     let codes = sql!(
         "DELETE FROM authorization_codes WHERE code_digest IN
             (SELECT code_digest FROM authorization_codes WHERE expires_at <= ?1 LIMIT ?2)"
+    );
+
+    let devices = sql!(
+        "DELETE FROM device_codes WHERE device_digest IN
+            (SELECT device_digest FROM device_codes WHERE expires_at <= ?1 LIMIT ?2)"
     );
 
     let links = sql!(
@@ -200,6 +208,7 @@ pub async fn run_once(
 
     Ok(Removed {
         authorization_codes: drain(store, codes, || params!(now, batch), batch).await?,
+        device_codes: drain(store, devices, || params!(now, batch), batch).await?,
         links: drain(store, links, || params!(now, batch), batch).await?,
         // The tokens first: the sessions that go next take theirs along in one statement,
         // and this keeps that statement small.

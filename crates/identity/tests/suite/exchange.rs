@@ -606,7 +606,7 @@ async fn grant_types_that_do_not_exist_are_refused(app: common::App) {
     for grant_type in [
         "password",
         "implicit",
-        "urn:ietf:params:oauth:grant-type:device_code",
+        "urn:ietf:params:oauth:grant-type:jwt-bearer",
     ] {
         let fields = with(form(&scene), "grant_type", grant_type);
 

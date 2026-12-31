@@ -11,6 +11,8 @@ export const kinds = [
   'refresh_reused',
   'consent_granted',
   'consent_revoked',
+  'device_approved',
+  'device_refused',
   'access_denied',
   'user_created',
   'user_updated',
