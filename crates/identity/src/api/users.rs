@@ -17,6 +17,7 @@ use super::contract::Id;
 use super::groups;
 use crate::event;
 use crate::link;
+use crate::mail;
 use crate::server;
 use crate::session;
 use crate::store;
@@ -427,6 +428,11 @@ struct LinkCreate {
     /// password, good for an hour.
     #[schema(value_type = link::Purpose)]
     purpose: String,
+
+    /// Whether Identity sends the link to the address of the user, which needs a mail server
+    /// in its settings. The answer then comes without the link.
+    #[serde(default)]
+    send: bool,
 }
 
 /// A link, in the one answer that has it.
@@ -440,9 +446,10 @@ struct LinkCreate {
     }),
 )]
 struct LinkView {
-    /// The address to give to the user. Whoever has it can set the password.
-    #[schema(format = "uri")]
-    url: String,
+    /// The address to give to the user. Whoever has it can set the password. It is null
+    /// when the link was sent by email.
+    #[schema(format = "uri", required)]
+    url: Option<String>,
 
     /// `invite` for a new user, good for seven days. `recovery` for one who forgot the
     /// password, good for an hour.
@@ -455,8 +462,11 @@ struct LinkView {
 
 /// Issue a link that sets a password
 ///
-/// The link works once. Identity sends no email, so deliver it yourself. It is in this
+/// The link works once. Deliver it yourself, or let Identity send it by email. It is in this
 /// response and nowhere else. A new link closes the earlier ones of the user.
+///
+/// A user who sets a password with a link that was sent by email has a verified address. When
+/// the mail server does not take the message, the answer is a problem and there is no link.
 #[utoipa::path(
     post,
     path = "/users/{user_id}/links",
@@ -474,11 +484,16 @@ async fn issue_link(
         return Err(Problem::invalid("purpose", "must be invite or recovery"));
     };
 
-    existing(&state, &id).await?;
+    let user = existing(&state, &id).await?;
 
-    let issued = link::issue(state.store(), &id, purpose, store::now()).await?;
+    let issued = if body.send {
+        send_link(&state, &user, purpose).await?
+    } else {
+        link::issue(state.store(), &id, purpose, store::now()).await?
+    };
+    let url = link::url(state.settings(), issued.token.expose());
     let view = LinkView {
-        url: link::url(state.settings(), issued.token.expose()),
+        url: (!body.send).then_some(url),
         purpose: purpose.as_str(),
         expires_at: Time(issued.expires_at),
     };
@@ -486,9 +501,41 @@ async fn issue_link(
     let entry = admin
         .event(event::Kind::LinkIssued)
         .subject(id)
-        .detail("purpose", purpose.as_str());
+        .detail("purpose", purpose.as_str())
+        .detail("by_email", body.send);
 
     event::record(state.store(), entry).await;
 
     Ok((http::StatusCode::CREATED, axum::Json(view)))
+}
+
+/// Issues a link and sends it. The caller waits for the mail server, and hears when it refuses.
+async fn send_link(
+    state: &server::State,
+    user: &user::User,
+    purpose: link::Purpose,
+) -> Result<link::Issued, Problem> {
+    if !state.mailer().is_on() {
+        return Err(mail::Error::Off.into());
+    }
+
+    let issued = link::issue_by_email(state.store(), user, purpose, store::now()).await?;
+    let url = link::url(state.settings(), issued.token.expose());
+    let letter = mail::Letter {
+        user_id: user.id.clone(),
+        to: user.email.clone(),
+        message: match purpose {
+            link::Purpose::Invite => mail::Message::Invite(url),
+            link::Purpose::Recovery => mail::Message::Recovery(url),
+        },
+    };
+
+    // Nobody has the link of a message that did not go out.
+    if let Err(error) = mail::deliver(state, &letter).await {
+        link::withdraw(state.store(), &issued.token).await?;
+
+        return Err(error.into());
+    }
+
+    Ok(issued)
 }

@@ -195,14 +195,18 @@ pub enum Purpose {
 pub struct LinkCreate {
     /// What the link is for.
     pub purpose: Purpose,
+
+    /// Whether the deployment sends the link to the address of the user.
+    pub send: bool,
 }
 
 /// A link that sets a password, once.
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub struct Link {
-    /// The address to give to the user. Whoever has it can set the password.
-    pub url: String,
+    /// The address to give to the user. Whoever has it can set the password. It is `None`
+    /// when the deployment sent it by email.
+    pub url: Option<String>,
 
     /// What the link is for.
     pub purpose: Purpose,
@@ -344,7 +348,24 @@ impl Users<'_> {
     pub async fn link(&self, id: &str, purpose: Purpose) -> Result<Link, Error> {
         let call = self.client.call(Method::POST, &["users", id, "links"])?;
 
-        self.client.fetch(call.body(&LinkCreate { purpose })).await
+        let body = LinkCreate {
+            purpose,
+            send: false,
+        };
+
+        self.client.fetch(call.body(&body)).await
+    }
+
+    /// Has the deployment send a link that sets a password to the address of the user, which
+    /// needs a mail server in its settings. The link is not in the answer.
+    pub async fn send_link(&self, id: &str, purpose: Purpose) -> Result<Link, Error> {
+        let call = self.client.call(Method::POST, &["users", id, "links"])?;
+        let body = LinkCreate {
+            purpose,
+            send: true,
+        };
+
+        self.client.fetch(call.body(&body)).await
     }
 
     /// Lists the authenticator app and the passkeys of a user.

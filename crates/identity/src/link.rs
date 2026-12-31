@@ -1,7 +1,7 @@
 //! One-time links that let a user set a password.
 //!
-//! Identity sends no email. An administrator asks the API for a link, and delivers it:
-//! an invite for a new user, or a recovery link for one who lost their password.
+//! An administrator asks the API for a link: an invite for a new user, or a recovery link for
+//! one who lost their password. They deliver it, or Identity sends it by email.
 //!
 //! - [`issue`] makes a link for a user, and [`url`] is the address to hand over.
 //! - [`find`] tells whether a link can still be used.
@@ -256,14 +256,47 @@ pub async fn issue(
     purpose: Purpose,
     now: i64,
 ) -> Result<Issued> {
+    insert(store, user_id, purpose, None, now).await
+}
+
+/// Makes a link that Identity sends to the address of the user. Using it proves that the
+/// user reads that address, which a link that somebody else saw does not.
+pub(crate) async fn issue_by_email(
+    store: &store::Store,
+    user: &user::User,
+    purpose: Purpose,
+    now: i64,
+) -> Result<Issued> {
+    insert(store, &user.id, purpose, Some(&user.email), now).await
+}
+
+/// Takes back a link that could not be delivered.
+pub(crate) async fn withdraw(store: &store::Store, token: &secret::Token) -> Result<()> {
+    let delete = sql!("DELETE FROM links WHERE token_digest = ?1");
+    let deleted = store
+        .client()
+        .execute(delete, params!(token.digest().to_hex()))
+        .await;
+
+    deleted.map(|_| ()).map_err(Error::Store)
+}
+
+/// Writes a new link and removes the open ones of the user.
+async fn insert(
+    store: &store::Store,
+    user_id: &str,
+    purpose: Purpose,
+    emailed_to: Option<&str>,
+    now: i64,
+) -> Result<Issued> {
     let token = secret::Token::generate()?;
     let lifetime = i64::try_from(purpose.ttl().as_secs()).unwrap_or(i64::MAX);
     let expires_at = now.saturating_add(lifetime);
     let close = sql!("DELETE FROM links WHERE user_id = ?1 AND used_at IS NULL");
 
     let insert = sql!(
-        "INSERT INTO links (token_digest, user_id, purpose, created_at, expires_at)
-        VALUES (?1, ?2, ?3, ?4, ?5)"
+        "INSERT INTO links (token_digest, user_id, purpose, created_at, expires_at, emailed_to)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
     );
 
     let parameters = params!(
@@ -271,7 +304,8 @@ pub async fn issue(
         user_id.to_owned(),
         purpose.as_str(),
         now,
-        expires_at
+        expires_at,
+        emailed_to.map(str::to_owned)
     );
 
     let batch = vec![(close, params!(user_id.to_owned())), (insert, parameters)];
@@ -353,7 +387,8 @@ async fn read_through_leader(store: &store::Store, digest: String) -> Result<Opt
 /// It is one batch in the Raft log, where the leader applies statements one at a time,
 /// so of any number of calls with one token, on any instances, exactly one returns
 /// `true`. Each statement carries the condition itself, that the link is unused and not
-/// expired: the password, then the sessions of the user, which all end, then the link.
+/// expired: the password, then the sessions of the user and their open change of address,
+/// which all end, then the link.
 /// The link is marked last, so the statements before it still see it open.
 ///
 /// The sessions end for an invite too. A user who gets one has none, and if they do,
@@ -385,7 +420,12 @@ pub async fn redeem(
     let digest = secret::Digest::of(token).to_hex();
 
     let set_password = sql!(
-        "UPDATE users SET password_hash = ?3, updated_at = ?1
+        "UPDATE users
+        SET password_hash = ?3, updated_at = ?1,
+            email_verified = CASE
+                WHEN email = (SELECT emailed_to FROM links WHERE token_digest = ?2) THEN 1
+                ELSE email_verified
+            END
         WHERE id = (
             SELECT user_id FROM links
             WHERE token_digest = ?2 AND used_at IS NULL AND expires_at > ?1
@@ -394,6 +434,14 @@ pub async fn redeem(
 
     let end_sessions = sql!(
         "DELETE FROM sessions
+        WHERE user_id = (
+            SELECT user_id FROM links
+            WHERE token_digest = ?2 AND used_at IS NULL AND expires_at > ?1
+        )"
+    );
+
+    let end_moves = sql!(
+        "DELETE FROM mailbox_links
         WHERE user_id = (
             SELECT user_id FROM links
             WHERE token_digest = ?2 AND used_at IS NULL AND expires_at > ?1
@@ -411,6 +459,7 @@ pub async fn redeem(
             params!(now, digest.clone(), password_hash.to_owned()),
         ),
         (end_sessions, params!(now, digest.clone())),
+        (end_moves, params!(now, digest.clone())),
         (use_up, params!(now, digest)),
     ];
 

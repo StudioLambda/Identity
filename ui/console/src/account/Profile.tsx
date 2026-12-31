@@ -21,8 +21,7 @@ interface ProfileProps {
 }
 
 /**
- * Renders who the person is, beside what belongs to them. Only an
- * administrator changes the address.
+ * Renders who the person is, beside what belongs to them.
  */
 export function Profile({ account, children }: ProfileProps) {
   const { send, refresh } = useApi()

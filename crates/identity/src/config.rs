@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use crate::backup;
 use crate::brand;
+use crate::mail;
 use crate::password;
 use crate::secret;
 use crate::user;
@@ -37,6 +38,26 @@ pub const PRIMARY_COLOR: &str = "IDENTITY_PRIMARY_COLOR";
 /// The variable that holds the path of the logo of the pages, an SVG or a PNG. When it is set,
 /// nobody can change the logo in the console.
 pub const LOGO: &str = "IDENTITY_LOGO";
+
+/// The variable that holds the address of the mail server. See [`mail::Server::new`].
+pub const SMTP_URL: &str = "IDENTITY_SMTP_URL";
+
+/// The variable that holds the user name for the mail server.
+pub const SMTP_USERNAME: &str = "IDENTITY_SMTP_USERNAME";
+
+/// The variable that holds the password for the mail server.
+pub const SMTP_PASSWORD: &str = "IDENTITY_SMTP_PASSWORD";
+
+/// The variable that holds the sender of every message.
+pub const EMAIL_FROM: &str = "IDENTITY_EMAIL_FROM";
+
+/// The variable that holds how many messages an hour one network address can have sent
+/// through the public pages. Zero turns the limit off.
+pub const EMAIL_LIMIT: &str = "IDENTITY_EMAIL_LIMIT";
+
+/// The variable that says whether people move their account to another address on their own,
+/// `true` or `false`.
+pub const ACCOUNT_EMAIL_CHANGE: &str = "IDENTITY_ACCOUNT_EMAIL_CHANGE";
 
 /// The variable that holds the directory of the embedded store.
 pub const DATA_DIR: &str = "IDENTITY_DATA_DIR";
@@ -154,7 +175,7 @@ pub const RESTORE: &str = "IDENTITY_RESTORE";
 
 /// Every setting that a variable or the settings file can hold: all but [`CONFIG`], which says
 /// where that file is.
-pub const NAMES: [&str; 38] = [
+pub const NAMES: [&str; 44] = [
     DATA_DIR,
     ISSUER,
     LISTEN,
@@ -193,6 +214,12 @@ pub const NAMES: [&str; 38] = [
     RESTORE,
     PRIMARY_COLOR,
     LOGO,
+    SMTP_URL,
+    SMTP_USERNAME,
+    SMTP_PASSWORD,
+    EMAIL_FROM,
+    EMAIL_LIMIT,
+    ACCOUNT_EMAIL_CHANGE,
 ];
 
 /// The variable the operating system or Kubernetes sets to the host name.
@@ -237,6 +264,9 @@ pub const DEFAULT_KEY_REFRESH_INTERVAL: Duration = Duration::from_mins(1);
 /// set. The backend of an app sends the token requests of all its users from one address,
 /// so this leaves room for a few thousand of them.
 pub const DEFAULT_ADDRESS_REQUEST_LIMIT: u32 = 600;
+
+/// The messages an hour for one network address when [`EMAIL_LIMIT`] is not set.
+pub const DEFAULT_EMAIL_LIMIT: u32 = 20;
 
 /// How often expired rows are removed when [`CLEANUP_INTERVAL`] is not set.
 pub const DEFAULT_CLEANUP_INTERVAL: Duration = Duration::from_mins(5);
@@ -845,6 +875,10 @@ fn validate_secret(setting: &'static str, secret: &str, shortest: usize) -> Resu
 /// assert!(settings.cluster.is_none());
 /// ```
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each one is a setting, and none excludes another"
+)]
 #[non_exhaustive]
 pub struct Settings {
     /// The directory that holds the embedded store. It is created at start when missing.
@@ -934,6 +968,18 @@ pub struct Settings {
     /// The logo of the pages, or `None` when administrators choose it.
     pub logo: Option<brand::Logo>,
 
+    /// The mail server that takes the messages of this deployment. Without one, it sends
+    /// none, and whoever calls the API delivers the links.
+    pub mail_server: Option<mail::Server>,
+
+    /// How many messages an hour one network address can have sent through the public
+    /// pages, counted for the whole cluster. Zero is no limit.
+    pub email_limit: u32,
+
+    /// Whether people move their account to another address on their own, once they proved
+    /// that it is theirs. It needs a mail server. An administrator always can.
+    pub account_email_change: bool,
+
     /// How long a signing key signs before a rotation prepares its successor. Zero turns
     /// the schedule off: keys then rotate only when someone starts a rotation.
     pub key_rotation_interval: Duration,
@@ -1006,6 +1052,9 @@ impl Settings {
             admin_second_factor: DEFAULT_ADMIN_SECOND_FACTOR,
             primary_color: None,
             logo: None,
+            mail_server: None,
+            email_limit: DEFAULT_EMAIL_LIMIT,
+            account_email_change: true,
             key_rotation_interval: DEFAULT_KEY_ROTATION_INTERVAL,
             key_promotion_delay: DEFAULT_KEY_PROMOTION_DELAY,
             key_retirement_delay: DEFAULT_KEY_RETIREMENT_DELAY,
@@ -1167,6 +1216,8 @@ impl Settings {
             builder = builder.logo(logo);
         }
 
+        builder = variables.email(builder)?;
+
         for network in variables.networks(TRUSTED_PROXIES)? {
             builder = builder.trusted_proxy(network);
         }
@@ -1271,6 +1322,54 @@ impl Variables<'_> {
         Ok(Some(logo))
     }
 
+    /// Reads everything about email into the builder.
+    fn email(&self, mut builder: Builder) -> Result<Builder> {
+        if let Some(server) = self.mail_server()? {
+            builder = builder.mail_server(server);
+        }
+
+        let whole = "must be a whole number of messages";
+
+        if let Some(limit) = self.parsed(EMAIL_LIMIT, whole)? {
+            builder = builder.email_limit(limit);
+        }
+
+        if let Some(enabled) = self.parsed(ACCOUNT_EMAIL_CHANGE, "must be true or false")? {
+            builder = builder.account_email_change(enabled);
+        }
+
+        Ok(builder)
+    }
+
+    /// Reads the mail server, when there is an address or a sender. One without the other is
+    /// a mistake, and so is half of the credentials.
+    fn mail_server(&self) -> Result<Option<mail::Server>> {
+        if self.text(SMTP_URL).is_none() && self.text(EMAIL_FROM).is_none() {
+            return Ok(None);
+        }
+
+        let address = self.required(SMTP_URL)?;
+        let from = self.required(EMAIL_FROM)?;
+
+        let server = mail::Server::new(&address, &from).map_err(|error| {
+            let setting = match error {
+                mail::InvalidServer::Sender => EMAIL_FROM,
+                _ => SMTP_URL,
+            };
+
+            InvalidError::new(setting, error.to_string())
+        })?;
+
+        if self.text(SMTP_USERNAME).is_none() && self.text(SMTP_PASSWORD).is_none() {
+            return Ok(Some(server));
+        }
+
+        let username = self.required(SMTP_USERNAME)?;
+        let password = self.required(SMTP_PASSWORD)?;
+
+        Ok(Some(server.with_credentials(username, password)))
+    }
+
     /// Reads when backups are taken, how long they are kept and where a copy goes.
     fn backup(&self) -> Result<backup::Plan> {
         let schedule = self.parsed(BACKUP_SCHEDULE, SCHEDULE_REASON)?;
@@ -1364,6 +1463,10 @@ impl Variables<'_> {
 /// assert_eq!(settings.trusted_proxies.len(), 1);
 /// ```
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each one is a setting, and none excludes another"
+)]
 pub struct Builder {
     /// See [`Settings::data_dir`].
     data_dir: PathBuf,
@@ -1442,6 +1545,15 @@ pub struct Builder {
 
     /// See [`Settings::logo`].
     logo: Option<brand::Logo>,
+
+    /// See [`Settings::mail_server`].
+    mail_server: Option<mail::Server>,
+
+    /// See [`Settings::email_limit`].
+    email_limit: u32,
+
+    /// See [`Settings::account_email_change`].
+    account_email_change: bool,
 
     /// See [`Settings::key_rotation_interval`].
     key_rotation_interval: Duration,
@@ -1950,6 +2062,64 @@ impl Builder {
         self
     }
 
+    /// Has this deployment send email through a server.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    /// use identity::mail;
+    ///
+    /// let server = mail::Server::new("smtps://mail.example.com", "id@example.com")?;
+    /// let builder = config::Settings::builder("data", "https://id.example.com")
+    ///     .mail_server(server);
+    /// # let _ = builder;
+    /// # Ok::<(), mail::InvalidServer>(())
+    /// ```
+    #[must_use]
+    pub fn mail_server(mut self, server: mail::Server) -> Self {
+        self.mail_server = Some(server);
+
+        self
+    }
+
+    /// Sets how many messages an hour one network address can have sent through the public
+    /// pages. Zero is no limit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let builder = config::Settings::builder("data", "https://id.example.com").email_limit(5);
+    /// # let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn email_limit(mut self, per_hour: u32) -> Self {
+        self.email_limit = per_hour;
+
+        self
+    }
+
+    /// Lets people move their account to another address on their own, or leaves that to the
+    /// administrators.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let builder = config::Settings::builder("data", "https://id.example.com")
+    ///     .account_email_change(false);
+    /// # let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn account_email_change(mut self, enabled: bool) -> Self {
+        self.account_email_change = enabled;
+
+        self
+    }
+
     /// Sets how much work hashing one password is. The default is the OWASP minimum,
     /// [`password::Cost::default`]. Raising it upgrades each user at their next login.
     ///
@@ -2209,6 +2379,9 @@ impl Builder {
             admin_second_factor: self.admin_second_factor,
             primary_color: self.primary_color,
             logo: self.logo,
+            mail_server: self.mail_server,
+            email_limit: self.email_limit,
+            account_email_change: self.account_email_change,
             key_rotation_interval: self.key_rotation_interval,
             key_promotion_delay: self.key_promotion_delay,
             key_retirement_delay: self.key_retirement_delay,

@@ -97,6 +97,9 @@ struct LoginPage<'a> {
 
     /// Whether this deployment can have passkeys, so the page offers them.
     has_passkeys: bool,
+
+    /// Whether a link to set a new password can be sent by email.
+    can_recover: bool,
 }
 
 /// The form that asks for a code of the authenticator app.
@@ -385,6 +388,7 @@ async fn show(
         email: "",
         return_to,
         has_passkeys: passkey::is_available(settings),
+        can_recover: state.mailer().is_on(),
     };
 
     Ok(csrf.attach(page::show(http::StatusCode::OK, "login", &form)?))
@@ -433,6 +437,7 @@ async fn submit(
             email: &form.email,
             return_to,
             has_passkeys: passkey::is_available(settings),
+            can_recover: state.mailer().is_on(),
         };
 
         return page::show(http::StatusCode::UNAUTHORIZED, "login", &page);
@@ -691,6 +696,7 @@ async fn submit_passkey(
             email: "",
             return_to: page::local_destination(&form.return_to).unwrap_or_default(),
             has_passkeys: true,
+            can_recover: state.mailer().is_on(),
         };
 
         state.metrics().count_login(metric::Login::Failed);

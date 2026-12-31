@@ -52,7 +52,7 @@ const ABOUT: &str = include_str!("about.md");
 const SCHEME: &str = "identity";
 
 /// The tags, with what each is about. The first segment of a path is its tag.
-const TAGS: [(&str, &str); 8] = [
+const TAGS: [(&str, &str); 9] = [
     ("Users", "The people who sign in."),
     (
         "Groups",
@@ -69,6 +69,7 @@ const TAGS: [(&str, &str); 8] = [
         "The primary color and the logo of the public pages and the console.",
     ),
     ("Account", "What signed-in users do for themselves."),
+    ("Instance", "What the deployment is set up to do."),
     ("Contract", "This document."),
 ];
 

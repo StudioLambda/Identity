@@ -3,6 +3,8 @@
 //! Every handler takes a [`Person`], which comes from the token, and no route names a
 //! user. So nobody can reach the account of someone else through here.
 
+use std::time::Duration;
+
 use axum::extract;
 use axum::http;
 use utoipa_axum::router::OpenApiRouter;
@@ -17,7 +19,10 @@ use super::Time;
 use super::contract::Id;
 use crate::event;
 use crate::login;
+use crate::mail;
+use crate::mailbox;
 use crate::password;
+use crate::quota;
 use crate::server;
 use crate::session;
 use crate::store;
@@ -30,6 +35,7 @@ pub(super) fn routes() -> OpenApiRouter<server::State> {
     OpenApiRouter::new()
         .routes(routes!(show, update))
         .routes(routes!(change_password))
+        .routes(routes!(change_email))
         .routes(routes!(sessions, end_other_sessions))
         .routes(routes!(end_session))
 }
@@ -52,6 +58,7 @@ pub(super) fn routes() -> OpenApiRouter<server::State> {
         "recovery_codes_left": 0,
         "needs_second_factor": false,
         "groups": ["admins"],
+        "can_change_email": true,
         "created_at": "2026-12-30T10:00:00Z",
         "updated_at": "2026-12-30T10:00:00Z"
     }),
@@ -85,6 +92,9 @@ struct View {
     /// second factor.
     needs_second_factor: bool,
 
+    /// Whether you can move to another address on your own.
+    can_change_email: bool,
+
     /// The names of your groups.
     groups: Vec<String>,
 
@@ -115,6 +125,7 @@ impl View {
             has_totp: factor.is_some(),
             recovery_codes_left: factor.map_or(0, |factor| factor.recovery_codes_left),
             needs_second_factor,
+            can_change_email: can_change_email(state),
             groups,
             created_at: Time(user.created_at),
             updated_at: Time(user.updated_at),
@@ -140,8 +151,8 @@ async fn show(
     Ok(axum::Json(view))
 }
 
-/// What a user may change about themselves. The email address is not here: it is what they
-/// sign in with, and nothing proves that a new one is theirs.
+/// What a user may change about themselves. The email address has a call of its own, because
+/// it is what they sign in with.
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 #[schema(as = AccountUpdate, example = json!({"name": "Ada King"}))]
@@ -154,7 +165,7 @@ struct Update {
 
 /// Change your account
 ///
-/// Only an administrator changes an email address, because it is what a user signs in with.
+/// The email address has a call of its own, because it is what you sign in with.
 #[utoipa::path(
     patch,
     path = "/account",
@@ -282,6 +293,102 @@ async fn change_password(
 
     user::change_password(state.store(), id, &hash, &person.session.id, store::now()).await?;
     event::record(state.store(), person.event(event::Kind::PasswordSet)).await;
+
+    Ok(http::StatusCode::NO_CONTENT)
+}
+
+/// How many messages a user can have sent about an address.
+const EMAIL_CHANGES: quota::Quota = quota::Quota {
+    most: 5,
+    window: Duration::from_hours(1),
+};
+
+/// Tells whether people move to another address on their own in this deployment.
+fn can_change_email(state: &server::State) -> bool {
+    state.mailer().is_on() && state.settings().account_email_change
+}
+
+/// The body that proves an address, or moves to another one.
+#[derive(serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(
+    example = json!({
+        "email": "ada@example.org",
+        "current_password": "correct horse battery"
+    }),
+)]
+struct EmailChange {
+    /// The address you have, to prove that it is yours, or the one to move to.
+    #[schema(format = "email", max_length = 254)]
+    email: String,
+
+    /// The password the account has now. An account without one leaves it out.
+    #[schema(format = "password", value_type = String)]
+    #[serde(default)]
+    current_password: Option<String>,
+}
+
+/// Confirm or change your email address
+///
+/// Sends a link to the address. It becomes your verified address once you open the link and
+/// confirm, within an hour. When it is another one than before, every other session of the
+/// account ends then, and the address before gets a message about it.
+///
+/// The answer is the same when somebody else has the address, and then no message is sent.
+/// Without a mail server it is a conflict, and so is another address where only an
+/// administrator changes those. A wrong password counts as a failed login.
+#[utoipa::path(
+    post,
+    path = "/account/email",
+    operation_id = "changeEmail",
+    request_body = EmailChange,
+    responses((status = 204, description = "The message is on its way.")),
+)]
+async fn change_email(
+    person: Person,
+    extract::State(state): extract::State<server::State>,
+    Body(change): Body<EmailChange>,
+) -> Result<http::StatusCode, Problem> {
+    let email = user::normalize_email(&change.email)?;
+
+    if !state.mailer().is_on() {
+        return Err(mail::Error::Off.into());
+    }
+
+    if email != person.user.email && !can_change_email(&state) {
+        return Err(Problem::conflict(
+            "only an administrator changes email addresses here",
+        ));
+    }
+
+    reauthenticate(&state, &person, change.current_password.as_deref()).await?;
+
+    let now = store::now();
+    let id = &person.user.id;
+
+    if !quota::take(state.store(), &format!("mailbox:{id}"), EMAIL_CHANGES, now).await? {
+        return Err(Problem::throttled(
+            i64::try_from(EMAIL_CHANGES.window.as_secs()).unwrap_or(i64::MAX),
+        ));
+    }
+
+    let owner = user::find_by_email(state.store(), &email).await?;
+
+    // The caller cannot be told that somebody else has the address, nor can that person be
+    // bothered with it.
+    if owner.is_some_and(|owner| owner.id != *id) {
+        return Ok(http::StatusCode::NO_CONTENT);
+    }
+
+    let token = mailbox::issue(state.store(), &person.user, &person.session, &email, now).await?;
+    let letter = mail::Letter {
+        user_id: id.clone(),
+        to: email,
+        message: mail::Message::Confirm(mailbox::url(state.settings(), &token)),
+    };
+
+    // The answer does not wait, or how long it takes would tell the two cases apart.
+    tokio::spawn(mail::send_later(state, letter));
 
     Ok(http::StatusCode::NO_CONTENT)
 }
