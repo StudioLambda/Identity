@@ -140,6 +140,9 @@ pub struct Api {
     /// It alone can trade a token for this API.
     pub client_id: Option<String>,
 
+    /// Whether clients that nobody registered may ask for its tokens: see [`crate::document`].
+    pub allows_unregistered: bool,
+
     /// When the API was registered, in Unix seconds.
     pub created_at: i64,
 
@@ -187,6 +190,7 @@ impl From<&mut hiqlite::Row<'_>> for Api {
             name: row.get("name"),
             scopes: rows.into_iter().map(Scope::from).collect(),
             client_id: row.get("client_id"),
+            allows_unregistered: row.get::<i64>("allows_unregistered") != 0,
             created_at: row.get("created_at"),
             updated_at: row.get("updated_at"),
         }
@@ -205,6 +209,7 @@ impl From<&mut hiqlite::Row<'_>> for Api {
 ///     name: "Orders".to_owned(),
 ///     scopes: Vec::new(),
 ///     client_id: None,
+///     allows_unregistered: false,
 /// };
 /// # let _ = draft;
 /// ```
@@ -221,6 +226,9 @@ pub struct Draft {
 
     /// See [`Api::client_id`].
     pub client_id: Option<String>,
+
+    /// Whether clients that nobody registered may ask for its tokens: see [`crate::document`].
+    pub allows_unregistered: bool,
 }
 
 /// What to change about an API. What is `None` stays, and the scopes replace all of them.
@@ -247,6 +255,10 @@ pub struct Changes {
 
     /// The client that calls other APIs for it from now on.
     pub client_id: change::Field<String>,
+
+    /// Whether clients that nobody registered may ask for its tokens. Closing the API ends the
+    /// logins they have for it.
+    pub allows_unregistered: Option<bool>,
 }
 
 /// Checks that a text may be the identifier of an API: an absolute URI with no fragment.
@@ -555,8 +567,8 @@ pub async fn create(store: &store::Store, issuer: &str, draft: &Draft, now: i64)
     check_client(store, draft.client_id.as_deref()).await?;
 
     let insert = sql!(
-        "INSERT INTO apis (id, identifier, name, created_at, updated_at, client_id)
-        SELECT ?1, ?2, ?3, ?4, ?4, ?5
+        "INSERT INTO apis (id, identifier, name, created_at, updated_at, client_id, allows_unregistered)
+        SELECT ?1, ?2, ?3, ?4, ?4, ?5, ?6
         WHERE NOT EXISTS (SELECT 1 FROM apis WHERE identifier = ?2)"
     );
     let parameters = params!(
@@ -564,7 +576,8 @@ pub async fn create(store: &store::Store, issuer: &str, draft: &Draft, now: i64)
         draft.identifier.clone(),
         name.clone(),
         now,
-        draft.client_id.clone()
+        draft.client_id.clone(),
+        i64::from(draft.allows_unregistered)
     );
     let mut batch = vec![(insert.into(), parameters)];
 
@@ -580,6 +593,7 @@ pub async fn create(store: &store::Store, issuer: &str, draft: &Draft, now: i64)
         name,
         scopes,
         client_id: draft.client_id.clone(),
+        allows_unregistered: draft.allows_unregistered,
         created_at: now,
         updated_at: now,
     })
@@ -660,6 +674,23 @@ pub async fn list(store: &store::Store, page: &store::Page) -> Result<Vec<Api>> 
     found.map_err(Error::Store)
 }
 
+/// Returns the statements that end the logins of clients that nobody registered for an API.
+fn closing_statements(api_id: &str) -> [(std::borrow::Cow<'static, str>, hiqlite::Params); 2] {
+    let tokens = sql!(
+        "DELETE FROM refresh_tokens WHERE api_id = ?1
+            AND client_id IN (SELECT id FROM clients WHERE document_expires_at IS NOT NULL)"
+    );
+    let codes = sql!(
+        "DELETE FROM authorization_codes WHERE api_id = ?1
+            AND client_id IN (SELECT id FROM clients WHERE document_expires_at IS NOT NULL)"
+    );
+
+    [
+        (tokens.into(), params!(api_id.to_owned())),
+        (codes.into(), params!(api_id.to_owned())),
+    ]
+}
+
 /// Changes an API and returns it as it is now, or `None` when there is no such API.
 ///
 /// # Errors
@@ -694,11 +725,24 @@ pub async fn update(
 
     let update = sql!(
         "UPDATE apis SET name = coalesce(?2, name), updated_at = ?3,
-            client_id = CASE WHEN ?4 = 1 THEN ?5 ELSE client_id END
+            client_id = CASE WHEN ?4 = 1 THEN ?5 ELSE client_id END,
+            allows_unregistered = coalesce(?6, allows_unregistered)
         WHERE id = ?1"
     );
-    let parameters = params!(id.to_owned(), name, now, is_new_speaker, speaker);
+    let allows = changes.allows_unregistered;
+    let parameters = params!(
+        id.to_owned(),
+        name,
+        now,
+        is_new_speaker,
+        speaker,
+        allows.map(i64::from)
+    );
     let mut batch = vec![(update.into(), parameters)];
+
+    if allows == Some(false) {
+        batch.extend(closing_statements(id));
+    }
 
     if let Some(given) = &changes.scopes {
         let scopes = tidy(given)?;
@@ -803,14 +847,14 @@ pub(crate) async fn implied(
 ///
 /// It is the API that `resource` names, or else the one that the scopes belong to. Scopes of
 /// two APIs are refused, because a token has one audience, and so are the ones of an API
-/// beside those of the API of Identity. `registered` are the scopes of the client, which has
-/// to be registered for the API that it names.
+/// beside those of the API of Identity. `client` has to be registered for
+/// the API that it names. One that nobody registered may only name an API that is open to it.
 pub(crate) async fn resolve(
     store: &store::Store,
     issuer: &str,
     resource: Option<&str>,
     asked: &[String],
-    registered: &[String],
+    client: &client::Client,
 ) -> Result<std::result::Result<Option<Audience>, TargetError>> {
     let owners = owners_of(store, asked).await?;
     let is_for_identity = asked.iter().any(|scope| oauth::is_own_api(scope));
@@ -841,7 +885,7 @@ pub(crate) async fn resolve(
         });
     }
 
-    Ok(named_api(store, resource, registered)
+    Ok(named_api(store, resource, client)
         .await?
         .map(Some)
         .ok_or("the client is not registered for a scope of an API with this resource"))
@@ -874,10 +918,11 @@ async fn owners_of(store: &store::Store, scopes: &[String]) -> Result<Vec<Audien
 async fn named_api(
     store: &store::Store,
     identifier: &str,
-    registered: &[String],
+    client: &client::Client,
 ) -> Result<Option<Audience>> {
     let query = sql!(
-        "SELECT id, identifier, name FROM apis WHERE identifier = ?1 AND (
+        "SELECT id, identifier, name FROM apis WHERE identifier = ?1
+            AND (?3 = 1 OR allows_unregistered = 1) AND (
             NOT EXISTS (SELECT 1 FROM api_scopes WHERE api_id = apis.id)
             OR EXISTS (
                 SELECT 1 FROM api_scopes
@@ -885,8 +930,9 @@ async fn named_api(
             )
         )"
     );
-    let list = serde_json::json!(registered).to_string();
-    let parameters = params!(identifier.to_owned(), list);
+    let list = serde_json::json!(client.scopes).to_string();
+    let is_registered = i64::from(client.is_registered());
+    let parameters = params!(identifier.to_owned(), list, is_registered);
     let found = store.client().query_map_optional(query, parameters).await;
 
     found.map_err(Error::Store)

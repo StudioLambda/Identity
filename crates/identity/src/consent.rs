@@ -365,13 +365,17 @@ impl Asks {
     /// Describes scopes: the built-in ones, attributes, and those of `api`.
     pub(crate) async fn of(
         store: &store::Store,
+        client: &client::Client,
         scopes: &[String],
         api: Option<&resource::Audience>,
     ) -> std::result::Result<Self, page::Error> {
         let built_in = scopes.iter().filter(|scope| oauth::is_scope(scope));
         let mut here: Vec<String> = built_in.map(|scope| describe(scope).to_owned()).collect();
 
-        here.extend(attribute::describe(store, scopes).await?);
+        // A client that nobody registered gets no attribute, also not with `profile`.
+        if client.is_registered() {
+            here.extend(attribute::describe(store, scopes).await?);
+        }
 
         let there = match api {
             Some(api) => resource::describe(store, &api.id, scopes).await?,
@@ -379,6 +383,38 @@ impl Asks {
         };
 
         Ok(Self { here, there })
+    }
+}
+
+/// What tells a person who a client is that nobody registered. Its name is only what it says.
+#[derive(serde::Serialize)]
+struct Unknown {
+    /// The host that vouches for the client.
+    host: String,
+
+    /// The host that the answer goes to, or `None` for a program on this computer.
+    goes_to: Option<String>,
+}
+
+/// Provides reading it from a request.
+impl Unknown {
+    /// Returns who a client is, or `None` when an administrator registered it.
+    fn of(client: &client::Client, redirect_uri: &str) -> Option<Self> {
+        if client.is_registered() {
+            return None;
+        }
+
+        let host_of = |address: &str| {
+            let parsed = url::Url::parse(address).ok()?;
+
+            parsed.host_str().map(str::to_owned)
+        };
+        let is_here = client::is_loopback_uri(redirect_uri);
+
+        Some(Self {
+            host: host_of(&client.id)?,
+            goes_to: if is_here { None } else { host_of(redirect_uri) },
+        })
     }
 }
 
@@ -390,6 +426,9 @@ struct ConsentPage<'a> {
 
     /// The name of the client.
     client: &'a str,
+
+    /// What to look at when nobody registered the client, or `None` for one that is registered.
+    unknown: Option<Unknown>,
 
     /// The address of the person who is signed in.
     email: &'a str,
@@ -477,6 +516,7 @@ async fn asked(
     state: &server::State,
     headers: &http::HeaderMap,
     return_to: &str,
+    caller: &str,
 ) -> std::result::Result<Asked, page::Error> {
     let prefix = format!("{}?", oauth::AUTHORIZE_PATH);
     let local = page::local_destination(return_to);
@@ -487,7 +527,9 @@ async fn asked(
 
     let parameters = oauth::Parameters::parse(query.as_bytes());
 
-    let authorize::Checked::Valid(mut pending) = authorize::check(state, &parameters).await? else {
+    let checked = authorize::check(state, &parameters, caller).await?;
+
+    let authorize::Checked::Valid(mut pending) = checked else {
         return Ok(Asked::Invalid);
     };
 
@@ -514,10 +556,11 @@ async fn asked(
 /// Answers `GET /consent`: the question, for a request that has one.
 async fn show(
     extract::State(state): extract::State<server::State>,
+    limiter::Address(address): limiter::Address,
     extract::Query(query): extract::Query<Query>,
     headers: http::HeaderMap,
 ) -> std::result::Result<axum::response::Response, page::Error> {
-    let question = match asked(&state, &headers, &query.return_to).await? {
+    let question = match asked(&state, &headers, &query.return_to, &address).await? {
         Asked::Invalid => return Ok(authorize::invalid()),
         Asked::Elsewhere => return Ok(page::see_other(&query.return_to)),
         Asked::Ready(question) => question,
@@ -525,11 +568,13 @@ async fn show(
 
     let csrf = page::Csrf::issue(state.settings(), &headers)?;
     let api = question.pending.api();
-    let asks = Asks::of(state.store(), question.pending.scopes(), api).await?;
+    let client = question.pending.client();
+    let asks = Asks::of(state.store(), client, question.pending.scopes(), api).await?;
 
     let form = ConsentPage {
         name: &question.user.name,
-        client: &question.pending.client().name,
+        client: &client.name,
+        unknown: Unknown::of(client, question.pending.redirect_uri()),
         email: &question.user.email,
         scopes: asks.here,
         api: api.map(|api| api.name.as_str()),
@@ -553,7 +598,7 @@ async fn submit(
         return Ok(axum::response::IntoResponse::into_response(refusal));
     }
 
-    let question = match asked(&state, &headers, &form.return_to).await? {
+    let question = match asked(&state, &headers, &form.return_to, &address).await? {
         Asked::Invalid => return Ok(authorize::invalid()),
         Asked::Elsewhere => return page::forward(&form.return_to),
         Asked::Ready(question) => question,

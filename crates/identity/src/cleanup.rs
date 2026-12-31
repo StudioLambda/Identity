@@ -21,6 +21,7 @@ use hiqlite::macros::params;
 use hiqlite::macros::sql;
 
 use crate::config;
+use crate::document;
 use crate::store;
 use crate::throttle;
 
@@ -95,6 +96,9 @@ pub struct Removed {
 
     /// Requests for an account that nobody finished.
     pub sign_ups: usize,
+
+    /// Clients that nobody registered and nobody uses. One that an administrator changed stays.
+    pub clients: usize,
 }
 
 /// Provides the sum, for the log.
@@ -113,7 +117,7 @@ impl Removed {
         let counts = self.throttles + self.quotas;
         let rows = links + counts + self.sessions + self.passkey_ceremonies;
 
-        grants + rows + self.events
+        grants + rows + self.events + self.clients
     }
 }
 
@@ -203,6 +207,15 @@ pub async fn run_once(
             (SELECT key FROM quotas WHERE resets_at <= ?1 LIMIT ?2)"
     );
 
+    let clients = sql!(
+        "DELETE FROM clients WHERE id IN
+            (SELECT id FROM clients WHERE document_expires_at IS NOT NULL AND last_used_at <= ?1
+                AND restricted = 0 AND requires_second_factor = 0 LIMIT ?2)"
+    );
+
+    let unused_for = i64::try_from(document::FORGET_AFTER.as_secs()).unwrap_or(i64::MAX);
+    let unused_since = now.saturating_sub(unused_for);
+
     let forget = i64::try_from(throttle::FORGET_AFTER.as_secs()).unwrap_or(i64::MAX);
     let forgotten = now.saturating_sub(forget);
 
@@ -219,6 +232,7 @@ pub async fn run_once(
         quotas: drain(store, quotas, || params!(now, batch), batch).await?,
         mailbox_links: drain(store, mailbox_links, || params!(now, batch), batch).await?,
         sign_ups: drain(store, sign_ups, || params!(now, batch), batch).await?,
+        clients: drain(store, clients, || params!(unused_since, batch), batch).await?,
         events: match oldest_event(settings, now) {
             Some(oldest) => drain(store, events, || params!(oldest, batch), batch).await?,
             None => 0,

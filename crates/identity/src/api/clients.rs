@@ -37,6 +37,7 @@ pub(super) fn routes() -> OpenApiRouter<server::State> {
     as = Client,
     example = json!({
         "id": "wiki",
+        "registered": true,
         "name": "Wiki",
         "kind": "confidential",
         "redirect_uris": ["https://wiki.example.com/callback"],
@@ -53,9 +54,15 @@ pub(super) fn routes() -> OpenApiRouter<server::State> {
     }),
 )]
 pub(super) struct View {
-    /// 1 to 64 letters, digits, `-`, `_` or `.`.
-    #[schema(pattern = r"^[A-Za-z0-9._-]{1,64}$", examples("wiki"))]
+    /// 1 to 64 letters, digits, `-`, `_` or `.`. For a client that nobody registered it is the
+    /// address of the document that describes it.
+    #[schema(examples("wiki"))]
     pub(super) id: String,
+
+    /// Whether an administrator registered it. One that nobody registered only appears with the
+    /// setting `IDENTITY_CLIENT_METADATA_HOSTS`: its document says what it is, and only `groups`
+    /// and `requires_second_factor` can change.
+    registered: bool,
 
     /// What the consent page shows.
     name: String,
@@ -113,6 +120,7 @@ impl From<client::Client> for View {
     fn from(client: client::Client) -> Self {
         Self {
             old_secret_expires_at: client.old_secret_expiry(store::now()).map(Time),
+            registered: client.is_registered(),
             id: client.id,
             name: client.name,
             kind: client.kind.as_str(),
@@ -172,7 +180,7 @@ impl Lists {
         match error {
             client::Error::InvalidId => Problem::invalid("id", words),
             client::Error::InvalidName => Problem::invalid("name", words),
-            client::Error::IdTaken => Problem::conflict(words),
+            client::Error::IdTaken | client::Error::Unregistered => Problem::conflict(words),
             client::Error::InvalidUri(cause) => Problem::invalid(self.uri(&cause.uri), words),
             client::Error::UnknownScope(scope) => {
                 Problem::invalid(entry("scopes", &self.scopes, scope), words)
@@ -213,6 +221,14 @@ async fn existing(state: &server::State, id: &str) -> Result<client::Client, Pro
     found.ok_or_else(Problem::not_found)
 }
 
+/// Which clients a list shows.
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct Filter {
+    /// Only the clients that an administrator registered, or with `false` only the others.
+    registered: Option<bool>,
+}
+
 /// List the clients
 ///
 /// In the order of their ids.
@@ -220,15 +236,16 @@ async fn existing(state: &server::State, id: &str) -> Result<client::Client, Pro
     get,
     path = "/clients",
     operation_id = "listClients",
-    params(super::PagingQuery),
+    params(super::PagingQuery, Filter),
     responses((status = 200, description = "A page of clients.", body = List<View>)),
 )]
 async fn list(
     _: Administrator,
     paging: Paging,
     extract::State(state): extract::State<server::State>,
+    extract::Query(filter): extract::Query<Filter>,
 ) -> Result<axum::Json<List<View>>, Problem> {
-    let found = client::list(state.store(), &paging.page()).await?;
+    let found = client::list(state.store(), &paging.page(), filter.registered).await?;
     let views = found.into_iter().map(View::from).collect();
 
     Ok(axum::Json(paging.list(views, |view| &view.id)))
@@ -315,6 +332,7 @@ struct Create {
     example = json!({
         "client": {
             "id": "wiki",
+            "registered": true,
             "name": "Wiki",
             "kind": "confidential",
             "redirect_uris": ["https://wiki.example.com/callback"],

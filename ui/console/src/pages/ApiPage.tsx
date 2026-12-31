@@ -3,6 +3,7 @@
 import { use } from 'react'
 import { AppWindow, Server } from 'lucide-react'
 import {
+  Badge,
   Button,
   DescriptionItem,
   Field,
@@ -14,6 +15,7 @@ import {
   MenuItem,
   Select,
   Stack,
+  Switch,
   Text,
   toast,
 } from '@studiolambda/design'
@@ -39,7 +41,7 @@ export function ApiPage({ id }: PageProps) {
   const path = { api_id: id }
   // Started together, so that they do not wait for each other.
   const reading = get('/apis/{api_id}', { path })
-  const readingClients = get('/clients', { query: { limit: 200 } })
+  const readingClients = get('/clients', { query: { registered: true, limit: 200 } })
 
   get('/groups', { query: { limit: 200 } })
 
@@ -54,7 +56,11 @@ export function ApiPage({ id }: PageProps) {
 
     await send('patch', '/apis/{api_id}', {
       path,
-      body: { name: String(data.get('name')), client_id: clientId === '' ? null : clientId },
+      body: {
+        name: String(data.get('name')),
+        client_id: clientId === '' ? null : clientId,
+        allows_unregistered: data.has('allows_unregistered'),
+      },
     })
     refresh()
   }
@@ -69,6 +75,7 @@ export function ApiPage({ id }: PageProps) {
     <ProfileLayout
       media={<Server size={26} />}
       title={api.name}
+      badges={api.allows_unregistered ? <Badge size="small">Open to other apps</Badge> : undefined}
       facts={
         <>
           <DescriptionItem term="Identifier">{api.identifier}</DescriptionItem>
@@ -135,6 +142,12 @@ export function ApiPage({ id }: PageProps) {
               ))}
           </Select>
         </Field>
+        <Switch
+          name="allows_unregistered"
+          defaultChecked={api.allows_unregistered}
+          hint="Apps that nobody registered, such as AI tools, may ask people for its scopes. The settings say which hosts they may come from.">
+          Open to other apps
+        </Switch>
       </FormDialog>
       <ConfirmDialog
         id="delete-api"

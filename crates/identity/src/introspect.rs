@@ -21,6 +21,7 @@ use axum::response::IntoResponse;
 use axum::routing;
 
 use crate::client;
+use crate::document;
 use crate::exchange;
 use crate::grant;
 use crate::oauth;
@@ -341,6 +342,10 @@ async fn still_good(
     let Some(client) = found.map_err(|error| Failure::fault(&error))? else {
         return Ok(None);
     };
+
+    if !document::is_accepted(state.settings(), &client.id) {
+        return Ok(None);
+    }
 
     let is_good = match claims.sid.as_deref() {
         Some(session_id) => {

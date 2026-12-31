@@ -385,14 +385,14 @@ async fn refreshed_id_token_carries_the_claims_too(app: common::App) {
 
 async fn claims_of_a_scope_list_skip_what_was_not_granted(app: common::App) {
     let person = common::person(&app.store).await;
-    let none = userinfo::Claims::of(&app.store, &person.user, "")
+    let none = userinfo::Claims::of(&app.store, &person.user, "", "wiki")
         .await
         .unwrap();
     // A scope matches whole, never as a part of another.
-    let near = userinfo::Claims::of(&app.store, &person.user, "emails profiles group")
+    let near = userinfo::Claims::of(&app.store, &person.user, "emails profiles group", "wiki")
         .await
         .unwrap();
-    let all = userinfo::Claims::of(&app.store, &person.user, "groups email profile")
+    let all = userinfo::Claims::of(&app.store, &person.user, "groups email profile", "wiki")
         .await
         .unwrap();
 

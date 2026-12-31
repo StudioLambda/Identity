@@ -24,6 +24,7 @@ use crate::config;
 use crate::connection;
 use crate::consent;
 use crate::device;
+use crate::document;
 use crate::grant;
 use crate::link;
 use crate::mailbox;
@@ -165,6 +166,10 @@ pub enum Error {
     /// A consent could not be read or written.
     #[error(transparent)]
     Consent(#[from] consent::Error),
+
+    /// A client that nobody registered could not be read or written.
+    #[error(transparent)]
+    Document(#[from] document::Error),
 
     /// The login of a device could not be read or written.
     #[error(transparent)]

@@ -22,6 +22,7 @@ import { ClientFields } from 'console:clients/ClientFields'
 import { readAccess } from 'console:clients/readAccess'
 import { readClient } from 'console:clients/readClient'
 import { kinds } from 'console:clients/terms'
+import { UnregisteredClients } from 'console:clients/UnregisteredClients'
 import { FormDialog } from 'console:components/FormDialog'
 import { Pager } from 'console:components/Pager'
 import { SecretDialog } from 'console:components/SecretDialog'
@@ -34,7 +35,13 @@ export function ClientsPage() {
   const { get, send, refresh } = useApi()
   const pages = usePages()
   const [created, setCreated] = useState<ClientCreated>()
-  const { data: clients, next } = use(get('/clients', { query: { after: pages.after } }))
+  const query = { registered: true, after: pages.after }
+  const reading = get('/clients', { query })
+
+  // Started together, so that they do not wait for each other.
+  get('/clients', { query: { registered: false } })
+
+  const { data: clients, next } = use(reading)
 
   async function create(data: FormData) {
     const id = String(data.get('id')).trim()
@@ -109,6 +116,7 @@ export function ClientsPage() {
         />
       </Table>
       <Pager pages={pages} next={next} />
+      <UnregisteredClients />
       <FormDialog
         id="new-client"
         side="end"

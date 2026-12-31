@@ -29,6 +29,9 @@
   the secrets of authenticator apps are sealed with the master key. Names, email addresses and the audit log can be read in it.
 - **Calls to the machines next to it.** Identity calls other servers only at public addresses, checked after the name is
   resolved, and at the networks in `IDENTITY_OUTBOUND_NETWORKS`. It follows no redirect.
+- **Apps that nobody registered.** There are none unless you name their hosts. Then they are public, always ask for consent, and
+  get only the name, the address and the APIs you opened. Their document is read from a public address, without a redirect,
+  and a request with a wrong one sends nobody anywhere. See [the guide](mcp.md).
 - **Asking who has an account.** The "Forgot your password?" page gives every address the same answer in the same time.
   One person gets at most three links an hour, whoever asks. A link sets a password and signs nobody in, so a second
   factor still counts.
@@ -67,6 +70,8 @@ Foundation runs in CI.
   device on the account page or on the page of the user. Give the grant for [devices](devices.md) only to apps that need it.
 - **A provider that you trust too much.** One that is trusted with addresses can sign in as any user who is not an
   administrator, and one that makes accounts decides who gets them.
+- **An app that nobody registered and that lies.** The page of the consent shows the host of the app and warns about programs on the
+  same computer, but the person decides. With `*` in `IDENTITY_CLIENT_METADATA_HOSTS`, anybody can make such an app.
 - **An open instance port.** Identity speaks plain HTTP and relies on a proxy for TLS. Never publish its port, nor the two
   ports the instances talk over.
 - **`/metrics` asks for no credentials.** It names no user, client or address, but do not let the proxy pass it on.

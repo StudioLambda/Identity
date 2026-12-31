@@ -134,7 +134,7 @@ pub(super) async fn token_exchange(
     let login = Login::load(state, sender, &session_id, now).await?;
     let allowed = user::allowed_scopes(state.store(), &login.user.id, scopes).await;
     let scope = allowed.map_err(|error| Failure::fault(&error))?.join(" ");
-    let released = userinfo::Claims::of(state.store(), &login.user, &scope).await;
+    let released = userinfo::Claims::of(state.store(), &login.user, &scope, &client.id).await;
     let subject = Subject {
         id: &login.user.id,
         session_id: Some(&login.session.id),

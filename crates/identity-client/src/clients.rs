@@ -62,8 +62,13 @@ pub enum Algorithm {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub struct Registration {
-    /// The `client_id`.
+    /// The `client_id`. For an application that nobody registered it is the address of the
+    /// document that describes it.
     pub id: String,
+
+    /// Whether an administrator registered it. Of the others, only the groups and the second
+    /// factor can change.
+    pub registered: bool,
 
     /// What the consent page shows.
     pub name: String,
@@ -437,6 +442,19 @@ impl Clients<'_> {
         let call = self.client.call(Method::GET, &["clients"])?;
 
         self.client.fetch(call.query(page)).await
+    }
+
+    /// Lists only the applications that an administrator registered, or with `false` only the
+    /// others.
+    pub async fn list_registered(
+        &self,
+        registered: bool,
+        page: &Page,
+    ) -> Result<List<Registration>, Error> {
+        let call = self.client.call(Method::GET, &["clients"])?;
+        let call = call.query(page).query(&[("registered", registered)]);
+
+        self.client.fetch(call).await
     }
 
     /// Registers an application. The secret of a confidential one is in this answer and

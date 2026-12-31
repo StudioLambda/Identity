@@ -301,7 +301,12 @@ async fn jwks(extract::State(state): extract::State<server::State>) -> impl Into
 /// Answers both discovery routes with the metadata of this provider.
 async fn discovery(extract::State(state): extract::State<server::State>) -> impl IntoResponse {
     let headers = [(http::header::CACHE_CONTROL, PUBLIC_CACHE_CONTROL)];
-    let document = metadata(&state.settings().issuer);
+    let mut document = metadata(&state.settings().issuer);
+
+    // Only when it is on: a client that sees it does not look for another way to register.
+    if !state.settings().client_hosts.is_empty() {
+        document["client_id_metadata_document_supported"] = true.into();
+    }
 
     (headers, axum::Json(document))
 }

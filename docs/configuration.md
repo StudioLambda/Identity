@@ -37,6 +37,7 @@ Give every instance the same file. It is read at the start, so a change needs a 
 | `IDENTITY_LISTEN`              | `0.0.0.0:8080` | The address the HTTP server listens on                                                       |
 | `IDENTITY_TRUSTED_PROXIES`     | none           | The networks of your proxy, separated by commas, such as `10.0.0.0/8`. Only their `X-Forwarded-For` is believed |
 | `IDENTITY_OUTBOUND_NETWORKS`   | none           | Private networks that Identity may call besides the public internet, such as `10.0.0.0/8`, when an administrator chose the address. Only these may use `http` |
+| `IDENTITY_CLIENT_METADATA_HOSTS` | none         | The hosts whose apps sign people in without a registration, separated by commas, or `*` for every host. See [AI tools and other apps that nobody registered](mcp.md) |
 | `IDENTITY_CORS_ORIGINS`        | none           | Origins that may read answers in a browser, besides those of the registered clients          |
 
 ## First start
