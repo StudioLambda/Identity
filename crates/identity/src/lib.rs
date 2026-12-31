@@ -17,6 +17,7 @@
 //! - `cors`: which web applications may read answers from a browser.
 //! - `event`: the audit log, which records who did what.
 //! - [`exchange`]: the token endpoint, where a client trades a code for tokens.
+//! - [`forgot`]: the page that has a recovery link sent to someone.
 //! - [`grant`]: what a login grants a client, and the authorization code that carries it.
 //! - [`introspect`]: ending a token, and asking whether one is still good.
 //! - [`key`]: the signing keys, made once and stored sealed.
@@ -24,12 +25,15 @@
 //! - [`link`]: one-time links that let a user set a password.
 //! - [`login`]: signing in with an email address and a password.
 //! - [`logout`]: signing out, started by a client.
+//! - [`mail`]: what is sent by email, and the server that takes it.
+//! - [`mailbox`]: proving that a person reads an address, and moving their account to it.
 //! - [`metric`]: the counts of an instance, as Prometheus text.
 //! - [`oauth`]: the protocol routes: JWKS and the discovery documents.
 //! - [`outbound`]: the one way to call other servers, and which addresses it may reach.
 //! - [`page`]: what the HTML pages share: their policy, CSRF protection and stylesheet.
 //! - [`passkey`]: signing in with a key that a device keeps (WebAuthn).
 //! - [`password`]: the password policy, and Argon2id hashing behind a limit.
+//! - [`quota`]: how often something may be done, counted for the whole cluster.
 //! - [`resource`]: the APIs that accept our tokens, and the scopes they define.
 //! - [`secret`]: random tokens, their digests, and sealing under the master key.
 //! - [`server`]: the HTTP server, its shared [`server::State`] and its routes.
@@ -56,6 +60,7 @@ pub mod console;
 mod cors;
 mod event;
 pub mod exchange;
+pub mod forgot;
 pub mod grant;
 pub mod introspect;
 pub mod key;
@@ -63,12 +68,15 @@ pub mod limiter;
 pub mod link;
 pub mod login;
 pub mod logout;
+pub mod mail;
+pub mod mailbox;
 pub mod metric;
 pub mod oauth;
 pub mod outbound;
 pub mod page;
 pub mod passkey;
 pub mod password;
+pub mod quota;
 pub mod resource;
 pub mod secret;
 pub mod server;

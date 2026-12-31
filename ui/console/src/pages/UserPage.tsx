@@ -21,6 +21,7 @@ export function UserPage({ id }: PageProps) {
 
   get('/users/{user_id}/groups', { path, query: { limit: 200 } })
   get('/users/{user_id}/factors', { path })
+  get('/instance', {})
 
   const user = use(reading)
   const { data: sessions } = use(readingSessions)

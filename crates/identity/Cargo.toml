@@ -22,6 +22,9 @@ chacha20poly1305 = { version = "0.11", default-features = false, features = ["al
 getrandom = { version = "0.4", features = ["sys_rng"] }
 hiqlite = { version = "0.17", default-features = false, features = ["sqlite", "ring", "auto-heal", "backup", "s3", "toml", "macros"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+# It writes a message that nobody can add a header to, and speaks SMTP. TLS is the same as
+# for `reqwest` below.
+lettre = { version = "0.11", default-features = false, features = ["builder", "ring", "rustls-platform-verifier", "smtp-transport", "tokio1-rustls"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
 rsa = { version = "0.10", default-features = false, features = ["std"] }
 # The store already builds these three, with the same features. They call other servers.

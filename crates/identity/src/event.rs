@@ -128,6 +128,12 @@ pub(crate) enum Kind {
 
     /// The primary color or the logo changed.
     BrandUpdated,
+
+    /// A message went out by email.
+    EmailSent,
+
+    /// The mail server did not take a message.
+    EmailFailed,
 }
 
 /// Provides the name of each kind.
@@ -167,6 +173,8 @@ impl Kind {
             Self::KeyPromoted => "key_promoted",
             Self::KeyDropped => "key_dropped",
             Self::BrandUpdated => "brand_updated",
+            Self::EmailSent => "email_sent",
+            Self::EmailFailed => "email_failed",
         }
     }
 }

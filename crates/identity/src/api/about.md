@@ -1,7 +1,7 @@
 Manage the users, groups, clients, APIs, keys and brand of an Identity deployment, and let people
 manage their own account.
 
-**Authentication.** Every route but the contract itself and reading the brand takes an access token in
+**Authentication.** Every route but the contract itself and reading the brand or the instance takes an access token in
 `Authorization: Bearer`, issued by this deployment for itself. A cookie is never read.
 The scope `identity:manage` is granted to members of the group `admins` and to clients
 that act for themselves with `client_credentials`. When anyone else asks for it, the

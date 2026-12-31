@@ -45,6 +45,9 @@ pub struct Profile {
     /// no second factor.
     pub needs_second_factor: bool,
 
+    /// Whether they can move to another address on their own.
+    pub can_change_email: bool,
+
     /// The names of the groups of the user.
     pub groups: Vec<String>,
 
@@ -73,6 +76,17 @@ pub struct PasswordChange {
 
     /// The password it gets.
     pub new_password: String,
+}
+
+/// The body that proves an address, or moves to another one.
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
+pub struct EmailChange {
+    /// The address of the account, to prove that it is theirs, or the one to move to.
+    pub email: String,
+
+    /// The password, or nothing for an account that has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_password: Option<String>,
 }
 
 /// Proof that the person is still there: the current password.
@@ -193,6 +207,14 @@ impl Account<'_> {
     /// Changes the password, and ends every other session.
     pub async fn change_password(&self, change: &PasswordChange) -> Result<(), Error> {
         let call = self.client.call(Method::POST, &["account", "password"])?;
+
+        self.client.run(call.body(change)).await
+    }
+
+    /// Sends a link to an address. It becomes the verified address of the account once the
+    /// person confirms behind the link.
+    pub async fn change_email(&self, change: &EmailChange) -> Result<(), Error> {
+        let call = self.client.call(Method::POST, &["account", "email"])?;
 
         self.client.run(call.body(change)).await
     }

@@ -53,6 +53,7 @@ struct View {
     /// - APIs: `api_created`, `api_updated`, `api_deleted`
     /// - Keys: `key_prepared`, `key_promoted`, `key_dropped`
     /// - Brand: `brand_updated`
+    /// - Email: `email_sent`, `email_failed`
     kind: String,
 
     /// The id of the user or client who did it, or `null` when that is not known or nobody did.

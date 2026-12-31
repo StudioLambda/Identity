@@ -63,6 +63,30 @@ pub enum Login {
     Locked,
 }
 
+/// What became of a message that was sent by email.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Email {
+    /// The mail server took it.
+    Sent,
+
+    /// It was given up.
+    Failed,
+}
+
+/// Provides the label of each outcome.
+impl Email {
+    /// Every outcome, so that one that never happened shows as zero.
+    const ALL: [Self; 2] = [Self::Sent, Self::Failed];
+
+    /// Returns the value of the label.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Sent => "sent",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// Provides the label of an outcome.
 impl Login {
     /// Every outcome, in the order they are rendered.
@@ -139,6 +163,9 @@ struct Counts {
 
     /// The answers of the token endpoint that carried tokens, by grant type.
     tokens: BTreeMap<&'static str, u64>,
+
+    /// The messages by what became of them.
+    emails: BTreeMap<Email, u64>,
 }
 
 /// The counts of one instance. A clone shares them.
@@ -208,6 +235,11 @@ impl Registry {
         *self.lock().tokens.entry(grant.as_str()).or_default() += 1;
     }
 
+    /// Counts what became of a message.
+    pub(crate) fn count_email(&self, outcome: Email) {
+        *self.lock().emails.entry(outcome).or_default() += 1;
+    }
+
     /// Counts one finished request and how long it took.
     fn count_request(&self, request: Request, elapsed: Duration) {
         let mut counts = self.lock();
@@ -254,6 +286,17 @@ impl Registry {
             let labels = format!(r#"{{grant="{grant}"}}"#);
 
             text.sample("identity_tokens_issued_total", &labels, count);
+        }
+
+        let emails = "Messages sent by email.";
+
+        text.family("identity_emails_total", "counter", emails);
+
+        for outcome in Email::ALL {
+            let count = counts.emails.get(&outcome).copied().unwrap_or_default();
+            let labels = format!(r#"{{outcome="{}"}}"#, outcome.as_str());
+
+            text.sample("identity_emails_total", &labels, count);
         }
 
         text.0

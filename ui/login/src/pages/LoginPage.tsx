@@ -1,4 +1,4 @@
-import { Button, Field, Input, Stack } from '@studiolambda/design'
+import { Button, Field, Input, Link, Stack } from '@studiolambda/design'
 import { Page } from 'login:Page'
 import { PasskeyForm } from 'login:PasskeyForm'
 import { Person } from 'login:Person'
@@ -13,12 +13,19 @@ interface LoginPageProps {
   readonly email: string
   readonly return_to: string
   readonly has_passkeys: boolean
+
+  /**
+   * Whether a link to set a new password can be sent by email.
+   */
+  readonly can_recover: boolean
 }
 
 /**
  * Renders the form for the address and the password.
  */
-export function LoginPage({ error, csrf, email, return_to, has_passkeys }: LoginPageProps) {
+export function LoginPage(props: LoginPageProps) {
+  const { error, csrf, email, return_to, has_passkeys, can_recover } = props
+
   return (
     <Page media={<Person />} title="Welcome" description="Sign in to continue." error={error}>
       <Stack gap="medium">
@@ -49,6 +56,11 @@ export function LoginPage({ error, csrf, email, return_to, has_passkeys }: Login
           </Button>
         </PostForm>
         {has_passkeys && <PasskeyForm csrf={csrf} return_to={return_to} />}
+        {can_recover && (
+          <Stack align="center">
+            <Link href="/forgot-password">Forgot your password?</Link>
+          </Stack>
+        )}
       </Stack>
     </Page>
   )

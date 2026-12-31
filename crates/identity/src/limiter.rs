@@ -34,6 +34,7 @@ use axum::response::IntoResponse;
 use governor::clock::Clock;
 
 use crate::config;
+use crate::forgot;
 use crate::login;
 use crate::oauth;
 use crate::page;
@@ -138,7 +139,7 @@ impl Limiter {
             self.shrink(&mut buckets);
         }
 
-        let decision = buckets.check_key(&network_of(address));
+        let decision = buckets.check_key(&network(address));
 
         decision.map_err(|refused| refused.wait_time_from(buckets.clock().now()))
     }
@@ -180,7 +181,7 @@ impl Limiter {
 
 /// Returns the part of an address that stands for one client: all of an IPv4 address, and
 /// the first 64 bits of an IPv6 one.
-fn network_of(address: IpAddr) -> IpAddr {
+pub(crate) fn network(address: IpAddr) -> IpAddr {
     match address {
         IpAddr::V4(_) => address,
         IpAddr::V6(address) => {
@@ -281,9 +282,14 @@ fn is_login(path: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// Tells whether `path` is a page that the limit covers, which answers in words.
+fn is_page(path: &str) -> bool {
+    is_login(path) || path == forgot::PATH
+}
+
 /// Tells whether the limit covers `path`.
 fn covers(path: &str) -> bool {
-    is_login(path) || path == oauth::TOKEN_PATH || path.starts_with("/api/")
+    is_page(path) || path == oauth::TOKEN_PATH || path.starts_with("/api/")
 }
 
 /// Finds out who sent a request, and refuses it when the address has used up its share.
@@ -339,7 +345,7 @@ fn refuse(path: &str, wait: Duration) -> response::Response {
     // Rounded up: a client that waits the whole seconds it is told is let through.
     let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
 
-    let mut response = if is_login(path) {
+    let mut response = if is_page(path) {
         let message = "Too many requests came from your network. Wait a moment and try again.";
 
         page::notice(status, "Try again in a moment", message)

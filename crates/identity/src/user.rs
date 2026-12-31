@@ -748,7 +748,7 @@ pub(crate) async fn upgrade_password_hash(
 }
 
 /// Sets a new password, and together with it ends every session of the user but
-/// `kept_session` and every one-time link that could replace the password again.
+/// `kept_session` and every one-time link that could replace the password or the address.
 pub(crate) async fn change_password(
     store: &store::Store,
     id: &str,
@@ -759,11 +759,13 @@ pub(crate) async fn change_password(
     let set_password = sql!("UPDATE users SET password_hash = ?2, updated_at = ?3 WHERE id = ?1");
     let end_sessions = sql!("DELETE FROM sessions WHERE user_id = ?1 AND id != ?2");
     let end_links = sql!("DELETE FROM links WHERE user_id = ?1 AND used_at IS NULL");
+    let end_moves = sql!("DELETE FROM mailbox_links WHERE user_id = ?1");
     let id = id.to_owned();
     let batch = vec![
         (set_password, params!(id.clone(), hash.to_owned(), now)),
         (end_sessions, params!(id.clone(), kept_session.to_owned())),
-        (end_links, params!(id)),
+        (end_links, params!(id.clone())),
+        (end_moves, params!(id)),
     ];
 
     store

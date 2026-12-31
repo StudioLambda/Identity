@@ -899,6 +899,124 @@ pub async fn listen(router: axum::Router) -> String {
     format!("http://{address}")
 }
 
+/// A mail server on this machine that keeps what it takes. It refuses every recipient whose
+/// address starts with `refused`.
+pub struct MailServer {
+    /// Its address, for the settings.
+    pub address: String,
+
+    /// The recipient and the text of each message.
+    letters: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+}
+
+impl MailServer {
+    /// Starts one that runs until the test ends.
+    pub async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", free_port()))
+            .await
+            .unwrap();
+        let address = format!("smtp://{}", listener.local_addr().unwrap());
+        let letters = std::sync::Arc::<std::sync::Mutex<Vec<_>>>::default();
+        let taken = letters.clone();
+
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(take_mail(stream, taken.clone()));
+            }
+        });
+
+        Self { address, letters }
+    }
+
+    /// Returns the setting that sends through it.
+    pub fn setting(&self) -> identity::mail::Server {
+        identity::mail::Server::new(&self.address, "Example <id@example.com>").unwrap()
+    }
+
+    /// Returns the texts that `to` got so far.
+    pub fn letters_to(&self, to: &str) -> Vec<String> {
+        let letters = self.letters.lock().unwrap();
+        let own = letters.iter().filter(|(recipient, _)| recipient == to);
+
+        own.map(|(_, text)| text.clone()).collect()
+    }
+
+    /// Waits for the message number `count` to `to`, and returns it.
+    pub async fn letter(&self, to: &str, count: usize) -> String {
+        for _ in 0..2_000 {
+            if let Some(letter) = self.letters_to(to).get(count - 1) {
+                return letter.clone();
+            }
+
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        panic!("{to} got no message number {count}");
+    }
+}
+
+/// Returns the path of the link to this deployment in a message, such as `/link/abc`.
+pub fn link_in(letter: &str) -> String {
+    const ISSUER: &str = "http://localhost:8080";
+
+    let start = letter.find(ISSUER).unwrap() + ISSUER.len();
+    let end = letter[start..].find(char::is_whitespace).unwrap();
+
+    letter[start..start + end].to_owned()
+}
+
+/// Speaks SMTP with one client.
+async fn take_mail(
+    stream: tokio::net::TcpStream,
+    letters: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+) {
+    use tokio::io::AsyncBufReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    let (reader, mut writer) = stream.into_split();
+    let mut lines = tokio::io::BufReader::new(reader).lines();
+    let mut to = String::new();
+
+    writer.write_all(b"220 test\r\n").await.unwrap();
+
+    while let Ok(Some(line)) = lines.next_line().await {
+        let recipient = line.strip_prefix("RCPT TO:<");
+        let answer = match line.as_str() {
+            _ if recipient.is_some_and(|to| to.starts_with("refused")) => "550 nobody here",
+            "DATA" => "354 go on",
+            _ => "250 fine",
+        };
+
+        if let Some(recipient) = recipient {
+            to = recipient.split('>').next().unwrap().to_owned();
+        }
+
+        // The client can be gone, after a refusal or when the test ended.
+        let _ = writer.write_all(format!("{answer}\r\n").as_bytes()).await;
+
+        if line != "DATA" {
+            continue;
+        }
+
+        let mut text = String::new();
+
+        while let Ok(Some(line)) = lines.next_line().await {
+            if line == "." {
+                break;
+            }
+
+            // A long line is folded, with `=` at the end of each part.
+            match line.strip_suffix('=') {
+                Some(part) => text.push_str(part),
+                None => text.extend([line.as_str(), "\n"]),
+            }
+        }
+
+        letters.lock().unwrap().push((to.clone(), text));
+        let _ = writer.write_all(b"250 taken\r\n").await;
+    }
+}
+
 /// Returns a loopback port that no other test takes.
 ///
 /// A port the system picks can be handed out again before the store binds it, to any

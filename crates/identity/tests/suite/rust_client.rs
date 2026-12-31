@@ -283,6 +283,7 @@ async fn call_people(identity: &Client) -> Vec<Value> {
         wire(users.end_sessions("1").await),
         wire(users.end_session("1", "2").await),
         wire(users.link("1", users::Purpose::Invite).await),
+        wire(users.send_link("1", users::Purpose::Recovery).await),
         wire(users.factors("1").await),
         wire(users.remove_factor("1", "2").await),
         wire(groups.list(&page).await),
@@ -356,6 +357,7 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
         wire(identity.keys().rotate().await),
         wire(identity.events().list(&filter, &page).await),
         wire(identity.contract().await),
+        wire(identity.instance().await),
         wire(identity.brand().get().await),
         wire(identity.brand().update(&brand).await),
     ]
@@ -377,6 +379,10 @@ async fn call_account(identity: &Client) -> Vec<Value> {
         name: "Phone".to_owned(),
         credential: serde_json::Map::new(),
     };
+    let email = account::EmailChange {
+        email: "ada@example.com".to_owned(),
+        current_password: Some("old".to_owned()),
+    };
     let changes = account::Update {
         name: Some("Ada".to_owned()),
     };
@@ -385,6 +391,7 @@ async fn call_account(identity: &Client) -> Vec<Value> {
         wire(account.get().await),
         wire(account.update(&changes).await),
         wire(account.change_password(&password).await),
+        wire(account.change_email(&email).await),
         wire(account.sessions(&page).await),
         wire(account.end_other_sessions().await),
         wire(account.end_session("1").await),
@@ -585,7 +592,7 @@ async fn manage_people(app: &common::App, identity: &Client) {
     let link = users.link(&user.id, users::Purpose::Invite).await.unwrap();
     let session = common::session_of(&app.store, &user.id).await.session;
 
-    assert!(link.url.contains("/link"), "{}", link.url);
+    assert!(link.url.unwrap().contains("/link"));
     assert_eq!(
         users.sessions(&user.id, &page).await.unwrap().data[0].id,
         session.id
