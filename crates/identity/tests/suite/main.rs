@@ -7,6 +7,7 @@
 mod common;
 
 mod account;
+mod admin_factor;
 mod api;
 mod authorize;
 mod backup;
@@ -56,6 +57,7 @@ fn main() -> std::process::ExitCode {
 
     let cases = [
         account::cases(),
+        admin_factor::cases(),
         api::cases(),
         authorize::cases(),
         backup::cases(),

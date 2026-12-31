@@ -99,7 +99,7 @@ function Shell({ session }: ShellProps) {
             page={String(visit)}
             session={session}
             onRefresh={() => startTransition(() => setPerson(readPerson(session)))}>
-            <CurrentPage page={toPage(page)} id={id} />
+            <CurrentPage page={toPage(page)} id={id} person={person} />
           </ApiProvider>
         </ViewTransition>
       </Reveal>

@@ -89,6 +89,9 @@ pub const BOOTSTRAP_CLIENT_SECRET: &str = "IDENTITY_BOOTSTRAP_CLIENT_SECRET";
 /// The variable that turns the management console on, with `true`.
 pub const CONSOLE: &str = "IDENTITY_CONSOLE";
 
+/// The variable that lets administrators manage without a second factor, with `false`.
+pub const ADMIN_SECOND_FACTOR: &str = "IDENTITY_ADMIN_SECOND_FACTOR";
+
 /// The variable that holds the list of cluster nodes.
 pub const NODES: &str = "IDENTITY_NODES";
 
@@ -151,6 +154,10 @@ pub const DEFAULT_SESSION_TTL: Duration = Duration::from_hours(14 * 24);
 
 /// How long a session may stay unused when [`SESSION_IDLE_TTL`] is not set: one day.
 pub const DEFAULT_SESSION_IDLE_TTL: Duration = Duration::from_hours(24);
+
+/// Whether administrators need a second factor when [`ADMIN_SECOND_FACTOR`] is not set. They
+/// can change everything, so a password alone is not enough unless someone decides it is.
+pub const DEFAULT_ADMIN_SECOND_FACTOR: bool = true;
 
 /// The largest request body when [`REQUEST_BODY_LIMIT`] is not set: 64 KiB. No request of
 /// the protocol or the API comes near it.
@@ -846,6 +853,9 @@ pub struct Settings {
     /// console signs in with, at its start.
     pub console: bool,
 
+    /// Whether an administrator needs a login with a second factor to manage Identity.
+    pub admin_second_factor: bool,
+
     /// How long a signing key signs before a rotation prepares its successor. Zero turns
     /// the schedule off: keys then rotate only when someone starts a rotation.
     pub key_rotation_interval: Duration,
@@ -913,6 +923,7 @@ impl Settings {
             bootstrap_email: None,
             bootstrap_client_secret: None,
             console: false,
+            admin_second_factor: DEFAULT_ADMIN_SECOND_FACTOR,
             key_rotation_interval: DEFAULT_KEY_ROTATION_INTERVAL,
             key_promotion_delay: DEFAULT_KEY_PROMOTION_DELAY,
             key_retirement_delay: DEFAULT_KEY_RETIREMENT_DELAY,
@@ -1045,6 +1056,10 @@ impl Settings {
 
         if let Some(enabled) = variables.parsed(CONSOLE, "must be true or false")? {
             builder = builder.console(enabled);
+        }
+
+        if let Some(required) = variables.parsed(ADMIN_SECOND_FACTOR, "must be true or false")? {
+            builder = builder.admin_second_factor(required);
         }
 
         for network in variables.list(TRUSTED_PROXIES) {
@@ -1278,6 +1293,9 @@ pub struct Builder {
 
     /// See [`Settings::console`].
     console: bool,
+
+    /// See [`Settings::admin_second_factor`].
+    admin_second_factor: bool,
 
     /// See [`Settings::key_rotation_interval`].
     key_rotation_interval: Duration,
@@ -1677,6 +1695,29 @@ impl Builder {
         self
     }
 
+    /// Sets whether an administrator needs a login with a second factor to manage Identity.
+    /// The default is [`DEFAULT_ADMIN_SECOND_FACTOR`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let settings = config::Settings::builder("data", "https://id.example.com")
+    ///     .master_key(config::MasterKey::new([7; 32]))
+    ///     .admin_second_factor(false)
+    ///     .build()?;
+    ///
+    /// assert!(!settings.admin_second_factor);
+    /// # Ok::<(), config::Error>(())
+    /// ```
+    #[must_use]
+    pub fn admin_second_factor(mut self, required: bool) -> Self {
+        self.admin_second_factor = required;
+
+        self
+    }
+
     /// Sets how much work hashing one password is. The default is the OWASP minimum,
     /// [`password::Cost::default`]. Raising it upgrades each user at their next login.
     ///
@@ -1931,6 +1972,7 @@ impl Builder {
                 .as_deref()
                 .map(secret::Digest::of),
             console: self.console,
+            admin_second_factor: self.admin_second_factor,
             key_rotation_interval: self.key_rotation_interval,
             key_promotion_delay: self.key_promotion_delay,
             key_retirement_delay: self.key_retirement_delay,

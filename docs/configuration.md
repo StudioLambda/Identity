@@ -24,6 +24,19 @@ Two are required: `IDENTITY_ISSUER` and `IDENTITY_MASTER_KEY`.
 | `IDENTITY_BOOTSTRAP_CLIENT_SECRET` | none    | Registers a first client of the management API with this secret, of 32 characters or more            |
 | `IDENTITY_CONSOLE`                 | `false` | `true` registers the client of the management console, and serves the console at `/console/` in the image that has it |
 
+## Administrators
+
+| Variable                       | Default | What it is                                                                                   |
+| ------------------------------ | ------- | -------------------------------------------------------------------------------------------- |
+| `IDENTITY_ADMIN_SECOND_FACTOR` | `true`  | Administrators manage only in a login with a passkey, or with a password and a code. `false` lets a password alone do it, for a test or a small install. Set the same on every instance |
+
+An administrator without a second factor can still sign in, and adds the first one on their account page or under
+`/api/v1/account`. It counts at once, with no new login. Clients that act for themselves are never asked for one.
+
+If the only administrator loses their second factor, start with `false`, remove what was lost, and start without it
+again. Someone with an authenticator app also needs one of its recovery codes to sign in, or another administrator or a
+client of the management API to remove the app.
+
 ## Lifetimes
 
 | Variable                          | Default             | What it is                                                             |

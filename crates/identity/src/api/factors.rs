@@ -4,6 +4,10 @@
 //! Adding takes two requests. The first hands out a key or a challenge, the second proves that
 //! the app or the device has what it needs. Adding either, and removing the app, need the
 //! current password: a stolen token must not be enough to stay in the account or to weaken it.
+//!
+//! Adding one proves it, so the session counts as one with a second factor from then on. An
+//! administrator who may manage only with a second factor gets there that way: see
+//! [`check_factor_change`] for why the first one is the only one a password alone can add.
 
 use axum::extract;
 use axum::http;
@@ -21,6 +25,7 @@ use crate::event;
 use crate::passkey;
 use crate::password;
 use crate::server;
+use crate::session;
 use crate::store;
 use crate::totp;
 
@@ -55,6 +60,38 @@ pub(super) fn routes() -> axum::Router<server::State> {
         )
 }
 
+/// Refuses to change the factors of an administrator whose login skipped the ones they have.
+///
+/// A password alone signs in to an account that only has a passkey. Whoever stole it could
+/// otherwise add a factor of their own and manage with that one, which is what the second
+/// factor is there to stop. An account with no factor passes, or nobody could add the first.
+async fn check_factor_change(state: &server::State, person: &Person) -> Result<(), Problem> {
+    if !person.needs_second_factor(state).await? {
+        return Ok(());
+    }
+
+    let (store, user_id) = (state.store(), &person.user.id);
+    let has_app = totp::is_required(store, user_id).await?;
+
+    if has_app || !passkey::list(store, user_id).await?.is_empty() {
+        return Err(Problem::second_factor_required());
+    }
+
+    Ok(())
+}
+
+/// Counts the session as one with a second factor, after its user proved the new one.
+///
+/// A failure is only logged. The factor is stored by then, and its recovery codes are shown
+/// once, so the answer matters more: the next login has the second factor anyway.
+async fn strengthen(state: &server::State, person: &Person, methods: &[&str]) {
+    let strengthened = session::strengthen(state.store(), &person.session.id, methods).await;
+
+    if let Err(error) = strengthened {
+        tracing::warn!(error = %error, "a session did not get its second factor");
+    }
+}
+
 /// The body of a change that needs the current password.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,6 +116,7 @@ async fn start_totp(
     extract::State(state): extract::State<server::State>,
     Body(proof): Body<Reauthentication>,
 ) -> Result<(http::StatusCode, axum::Json<TotpSetup>), Problem> {
+    check_factor_change(&state, &person).await?;
     account::reauthenticate(&state, &person, proof.current_password.as_deref()).await?;
 
     let user = &person.user;
@@ -120,6 +158,8 @@ async fn confirm_totp(
     extract::State(state): extract::State<server::State>,
     Body(proof): Body<TotpConfirm>,
 ) -> Result<axum::Json<RecoveryCodes>, Problem> {
+    check_factor_change(&state, &person).await?;
+
     let settings = state.settings();
     let user_id = &person.user.id;
     let confirmed = totp::confirm(state.store(), settings, user_id, &proof.code, store::now());
@@ -129,6 +169,7 @@ async fn confirm_totp(
             let entry = person.event(event::Kind::FactorAdded);
 
             event::record(state.store(), entry.detail("factor", TOTP)).await;
+            strengthen(&state, &person, &["otp", session::MFA]).await;
 
             let recovery_codes = codes.iter().map(|code| code.expose().to_owned()).collect();
 
@@ -155,6 +196,7 @@ async fn remove_totp(
 ) -> Result<http::StatusCode, Problem> {
     let password = proof.current_password.as_deref();
 
+    check_factor_change(&state, &person).await?;
     account::reauthenticate(&state, &person, password).await?;
 
     let is_weak_alone = password
@@ -237,6 +279,7 @@ async fn start_passkey(
     extract::State(state): extract::State<server::State>,
     Body(proof): Body<Reauthentication>,
 ) -> Result<(http::StatusCode, axum::Json<Registration>), Problem> {
+    check_factor_change(&state, &person).await?;
     account::reauthenticate(&state, &person, proof.current_password.as_deref()).await?;
 
     let settings = state.settings();
@@ -271,6 +314,8 @@ async fn add_passkey(
     extract::State(state): extract::State<server::State>,
     Body(create): Body<PasskeyCreate>,
 ) -> Result<(http::StatusCode, axum::Json<PasskeyView>), Problem> {
+    check_factor_change(&state, &person).await?;
+
     let outcome = passkey::finish_registration(
         state.store(),
         state.settings(),
@@ -285,6 +330,7 @@ async fn add_passkey(
             let entry = person.event(event::Kind::FactorAdded);
 
             event::record(state.store(), entry.detail("factor", PASSKEY)).await;
+            strengthen(&state, &person, &[session::MFA]).await;
 
             Ok((http::StatusCode::CREATED, axum::Json(passkey.into())))
         }
@@ -338,6 +384,8 @@ async fn remove_passkey(
     extract::State(state): extract::State<server::State>,
     extract::Path(id): extract::Path<String>,
 ) -> Result<http::StatusCode, Problem> {
+    check_factor_change(&state, &person).await?;
+
     match passkey::remove(state.store(), &person.user.id, &id).await? {
         passkey::Removal::Removed => {
             let entry = person.event(event::Kind::FactorRemoved);

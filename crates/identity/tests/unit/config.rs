@@ -547,6 +547,17 @@ fn environment_with_an_unclear_console_names_it() {
 }
 
 #[test]
+fn administrators_need_a_second_factor_unless_the_environment_says_no() {
+    let mut variables = variables();
+
+    assert!(read(&variables).unwrap().admin_second_factor);
+
+    variables.insert(config::ADMIN_SECOND_FACTOR, "false".to_owned());
+
+    assert!(!read(&variables).unwrap().admin_second_factor);
+}
+
+#[test]
 fn schedule_takes_five_fields_and_nothing_else() {
     for good in ["30 2 * * *", "*/15 * * * *", "0 0 1,15 * Mon-Fri"] {
         assert!(good.parse::<backup::Schedule>().is_ok(), "{good}");

@@ -7,7 +7,7 @@
       "name": "Apache 2.0",
       "identifier": "Apache-2.0"
     },
-    "description": "Manage the users, groups, clients and keys of an Identity deployment, and let people\nmanage their own account.\n\n**Authentication.** Every route but the contract itself takes an access token in\n`Authorization: Bearer`, issued by this deployment for itself. A cookie is never read.\nThe scope `identity:manage` is granted to members of the group `admins` and to clients\nthat act for themselves with `client_credentials`. When anyone else asks for it, the\nlogin goes on without it, and the `scope` of the token answer says what was granted. The scope `identity:account` is\ngranted to any user, and reaches only that user.\n\n**Names.** Paths use plural nouns. Fields are `snake_case`. Ids are UUIDs, except those\nof clients, which may be chosen. Times are RFC 3339 in UTC, such as\n`2026-12-30T10:00:00Z`.\n\n**Lists.** A list answers with `data` and `next`. To read the next page, send the value\nof `next` as `after`. When `next` is `null`, the list has ended.\n\n**Changes.** `PATCH` changes the fields that are in the body and leaves the others as\nthey are. A field that this contract does not name is refused.\n\n**Errors.** Every error is `application/problem+json` (RFC 9457). Its `type` says what\nwent wrong and never changes for the same cause. When fields of the body are at fault,\n`errors` names each one.\n\n**Secrets.** A secret is in the response that creates it, once, and in no other.\n"
+    "description": "Manage the users, groups, clients and keys of an Identity deployment, and let people\nmanage their own account.\n\n**Authentication.** Every route but the contract itself takes an access token in\n`Authorization: Bearer`, issued by this deployment for itself. A cookie is never read.\nThe scope `identity:manage` is granted to members of the group `admins` and to clients\nthat act for themselves with `client_credentials`. When anyone else asks for it, the\nlogin goes on without it, and the `scope` of the token answer says what was granted. The scope `identity:account` is\ngranted to any user, and reaches only that user.\n\n**Second factor.** Unless the deployment turned it off, an administrator manages only in a\nlogin with a second factor: a passkey, or a password and a code. Without one the routes of\n`identity:manage` answer 403 with the type `urn:identity:problem:second-factor-required`.\nAn administrator who has no second factor adds the first one under `/account`, which counts\nfor that login at once. Clients that act for themselves are not asked for one.\n\n**Names.** Paths use plural nouns. Fields are `snake_case`. Ids are UUIDs, except those\nof clients, which may be chosen. Times are RFC 3339 in UTC, such as\n`2026-12-30T10:00:00Z`.\n\n**Lists.** A list answers with `data` and `next`. To read the next page, send the value\nof `next` as `after`. When `next` is `null`, the list has ended.\n\n**Changes.** `PATCH` changes the fields that are in the body and leaves the others as\nthey are. A field that this contract does not name is refused.\n\n**Errors.** Every error is `application/problem+json` (RFC 9457). Its `type` says what\nwent wrong and never changes for the same cause. When fields of the body are at fault,\n`errors` names each one.\n\n**Secrets.** A secret is in the response that creates it, once, and in no other.\n"
   },
   "servers": [
     {
@@ -2272,7 +2272,7 @@
         }
       },
       "Forbidden": {
-        "description": "The token lacks the scope of this route, or its user may not use the scope any more.\n`type` is `urn:identity:problem:forbidden`.\n",
+        "description": "The token lacks the scope of this route, or its user may not use the scope any more.\n`type` is `urn:identity:problem:forbidden`. For an administrator whose login has no\nsecond factor it is `urn:identity:problem:second-factor-required`, on the routes of\n`identity:manage` and on those that change the factors they already have.\n",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -2374,6 +2374,7 @@
               "urn:identity:problem:malformed",
               "urn:identity:problem:unauthenticated",
               "urn:identity:problem:forbidden",
+              "urn:identity:problem:second-factor-required",
               "urn:identity:problem:not-found",
               "urn:identity:problem:method-not-allowed",
               "urn:identity:problem:conflict",
@@ -3334,6 +3335,7 @@
           "has_password",
           "has_totp",
           "recovery_codes_left",
+          "needs_second_factor",
           "groups",
           "created_at",
           "updated_at"
@@ -3364,6 +3366,10 @@
             "minimum": 0,
             "description": "How many recovery codes are not used yet."
           },
+          "needs_second_factor": {
+            "type": "boolean",
+            "description": "Whether you are an administrator who cannot manage in this login, because it has no second factor."
+          },
           "groups": {
             "type": "array",
             "items": {
@@ -3386,6 +3392,7 @@
           "has_password": true,
           "has_totp": false,
           "recovery_codes_left": 0,
+          "needs_second_factor": false,
           "groups": [
             "admins"
           ],

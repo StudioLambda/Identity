@@ -7,7 +7,8 @@
   the same time.
 - **A password that leaked.** A user can add a passkey, or an authenticator app with ten recovery codes. With an app, a
   password alone no longer signs in. A passkey only answers at the address of the issuer, so a copied login page gets
-  nothing from it. Neither can be made mandatory yet.
+  nothing from it. Administrators need one of the two to manage anything, unless `IDENTITY_ADMIN_SECOND_FACTOR=false`. For
+  everyone else it is their choice.
 - **Stolen codes and tokens.** Every client must use PKCE, confidential ones too. A code works once, and presenting it or a
   refresh token twice ends every refresh token of that login. Access tokens live for five minutes.
 - **Forged requests and embedded pages.** Forms carry a token bound to the browser and check where they were sent from.
@@ -33,6 +34,8 @@ Foundation runs in CI.
   that only the instances are on. The Kubernetes example has a network policy for it.
 - **Someone who locks an account on purpose.** Ten wrong passwords lock the password login of any address for 15 minutes.
   Passkeys still work during that time.
+- **An administrator who has not added a second factor yet.** Until they do, whoever knows their password can add one in
+  their place. Add it at the first login.
 - **An open instance port.** Identity speaks plain HTTP and relies on a proxy for TLS. Never publish its port, nor the two
   ports the instances talk over.
 - **`/metrics` asks for no credentials.** It names no user, client or address, but do not let the proxy pass it on.

@@ -21,6 +21,12 @@ info:
     login goes on without it, and the `scope` of the token answer says what was granted. The scope `identity:account` is
     granted to any user, and reaches only that user.
 
+    **Second factor.** Unless the deployment turned it off, an administrator manages only in a
+    login with a second factor: a passkey, or a password and a code. Without one the routes of
+    `identity:manage` answer 403 with the type `urn:identity:problem:second-factor-required`.
+    An administrator who has no second factor adds the first one under `/account`, which counts
+    for that login at once. Clients that act for themselves are not asked for one.
+
     **Names.** Paths use plural nouns. Fields are `snake_case`. Ids are UUIDs, except those
     of clients, which may be chosen. Times are RFC 3339 in UTC, such as
     `2026-12-30T10:00:00Z`.
@@ -961,7 +967,9 @@ components:
     Forbidden:
       description: |
         The token lacks the scope of this route, or its user may not use the scope any more.
-        `type` is `urn:identity:problem:forbidden`.
+        `type` is `urn:identity:problem:forbidden`. For an administrator whose login has no
+        second factor it is `urn:identity:problem:second-factor-required`, on the routes of
+        `identity:manage` and on those that change the factors they already have.
       content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
     NotFound:
       description: Nothing has this id. `type` is `urn:identity:problem:not-found`.
@@ -1016,6 +1024,7 @@ components:
             - urn:identity:problem:malformed
             - urn:identity:problem:unauthenticated
             - urn:identity:problem:forbidden
+            - urn:identity:problem:second-factor-required
             - urn:identity:problem:not-found
             - urn:identity:problem:method-not-allowed
             - urn:identity:problem:conflict
@@ -1411,7 +1420,7 @@ components:
 
     Account:
       type: object
-      required: [id, email, email_verified, name, has_password, has_totp, recovery_codes_left, groups, created_at, updated_at]
+      required: [id, email, email_verified, name, has_password, has_totp, recovery_codes_left, needs_second_factor, groups, created_at, updated_at]
       properties:
         id: { $ref: '#/components/schemas/Id' }
         email: { type: string, format: email }
@@ -1420,6 +1429,7 @@ components:
         has_password: { type: boolean }
         has_totp: { type: boolean, description: Whether a login asks for a code of an authenticator app. }
         recovery_codes_left: { type: integer, minimum: 0, description: How many recovery codes are not used yet. }
+        needs_second_factor: { type: boolean, description: 'Whether you are an administrator who cannot manage in this login, because it has no second factor.' }
         groups: { type: array, items: { type: string }, description: The names of your groups. }
         created_at: { $ref: '#/components/schemas/Time' }
         updated_at: { $ref: '#/components/schemas/Time' }
@@ -1431,6 +1441,7 @@ components:
         has_password: true
         has_totp: false
         recovery_codes_left: 0
+        needs_second_factor: false
         groups: [admins]
         created_at: '2026-12-30T10:00:00Z'
         updated_at: '2026-12-30T10:00:00Z'

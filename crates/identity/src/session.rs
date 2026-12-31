@@ -32,6 +32,9 @@ pub const INSECURE_COOKIE: &str = "identity";
 /// instance, so a busy session costs one write a minute and not one per request.
 pub const TOUCH_INTERVAL: Duration = Duration::from_mins(1);
 
+/// The method of RFC 8176 that says that a login passed more than one factor.
+pub const MFA: &str = "mfa";
+
 /// The longest user agent kept with a session, in bytes. It is shown to the user to tell
 /// sessions apart and has no other use.
 const MAX_USER_AGENT_LENGTH: usize = 256;
@@ -106,6 +109,24 @@ pub struct Session {
 
     /// The address the login came from.
     pub address: String,
+}
+
+/// Provides what the methods of the login prove.
+impl Session {
+    /// Returns whether the user proved a second factor, at the login or after it.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(session: &identity::session::Session) {
+    /// if !session.has_second_factor() {
+    ///     println!("a password alone opened this session");
+    /// }
+    /// # }
+    /// ```
+    pub fn has_second_factor(&self) -> bool {
+        self.amr.iter().any(|method| method == MFA)
+    }
 }
 
 /// Reads a session from its columns.
@@ -604,6 +625,20 @@ pub(crate) async fn revoke_of(store: &store::Store, user_id: &str, id: &str) -> 
     let deleted = store.client().execute(delete, parameters).await;
 
     Ok(deleted.map_err(Error::Store)? > 0)
+}
+
+/// Adds the methods of a second factor to a session, when its user just proved one that was
+/// added after the login. A session that has a second factor already stays as it is.
+pub(crate) async fn strengthen(store: &store::Store, id: &str, methods: &[&str]) -> Result<()> {
+    let update = sql!(
+        "UPDATE sessions SET amr = amr || ' ' || ?2
+        WHERE id = ?1 AND ' ' || amr || ' ' NOT LIKE '% ' || ?3 || ' %'"
+    );
+
+    let parameters = params!(id.to_owned(), methods.join(" "), MFA);
+    let updated = store.client().execute(update, parameters).await;
+
+    updated.map(|_| ()).map_err(Error::Store)
 }
 
 /// Ends every session of a user but the one with the id `kept`.

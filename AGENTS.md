@@ -47,6 +47,7 @@ say so to change one.
 | Console sign-in   | A public client in the browser, with PKCE                 | Keeps the console a pure API client                                           |
 | Console packaging | A `-console` image built with a Cargo feature             | The default image stays free of it                                            |
 | Second factor     | TOTP in 1.0, passkeys in 1.1                              | TOTP is small and needs no hardware                                           |
+| Administrators    | A second factor to manage, on by default                  | They can change everything. `IDENTITY_ADMIN_SECOND_FACTOR=false` turns it off |
 | Crates            | Never on crates.io: `publish = false` in every crate      | Erik decided it. Identity ships as a container image                          |
 | Email             | None in 1.0. The API returns one-time links               | No outbound dependency and no abuse surface                                   |
 | Migrations        | At start, through the Raft log, once for the cluster      | An embedded store has no database for a separate command to connect to        |

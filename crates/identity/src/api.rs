@@ -24,6 +24,7 @@ use crate::event;
 use crate::limiter;
 use crate::oauth;
 use crate::server;
+use crate::session;
 use crate::store;
 use crate::token;
 use crate::user;
@@ -107,12 +108,12 @@ fn authorize(
     Ok(access)
 }
 
-/// Returns the user a token is about, when its login is still good.
+/// Returns the user and the session a token is about, when its login is still good.
 async fn person_of(
     state: &server::State,
     access: &token::AccessClaims,
     session_id: &str,
-) -> Result<user::User, Problem> {
+) -> Result<userinfo::SignedIn, Problem> {
     let found = userinfo::person(state, session_id, &access.sub, store::now()).await;
 
     found
@@ -125,7 +126,8 @@ async fn person_of(
 ///
 /// A token lives for minutes, and this scope can do everything, so what gave it out is
 /// looked at again: a user must still be signed in and an administrator, and a client
-/// must still exist and have the scope.
+/// must still exist and have the scope. A user needs a login with a second factor too, unless
+/// [`crate::config::ADMIN_SECOND_FACTOR`] turned that off.
 pub(crate) struct Administrator {
     /// The id of the user or the client.
     id: String,
@@ -144,6 +146,44 @@ impl Administrator {
     }
 }
 
+/// Checks that the user of a token is an administrator, whose login has the second factor
+/// that this deployment asks for.
+async fn check_administrator(
+    state: &server::State,
+    access: &token::AccessClaims,
+    session_id: &str,
+) -> Result<(), Problem> {
+    let signed_in = person_of(state, access, session_id).await?;
+
+    if !user::is_member(state.store(), user::ADMINS, &signed_in.user.id).await? {
+        return Err(Problem::insufficient_scope(oauth::MANAGE_SCOPE));
+    }
+
+    if lacks_second_factor(state, &signed_in.session) {
+        return Err(Problem::second_factor_required());
+    }
+
+    Ok(())
+}
+
+/// Checks that a client that acts for itself may still manage the deployment.
+async fn check_client(state: &server::State, client_id: &str) -> Result<(), Problem> {
+    let found = client::find(state.store(), client_id).await?;
+    let is_allowed = found.is_some_and(|client| {
+        client.allows_grant(client::Grant::ClientCredentials)
+            && client.allows_scope(oauth::MANAGE_SCOPE)
+    });
+
+    is_allowed
+        .then_some(())
+        .ok_or_else(|| Problem::insufficient_scope(oauth::MANAGE_SCOPE))
+}
+
+/// Tells whether a session is too weak for an administrator of this deployment.
+fn lacks_second_factor(state: &server::State, session: &session::Session) -> bool {
+    state.settings().admin_second_factor && !session.has_second_factor()
+}
+
 /// Reads the proof from the `Authorization` header.
 impl extract::FromRequestParts<server::State> for Administrator {
     type Rejection = Problem;
@@ -154,22 +194,9 @@ impl extract::FromRequestParts<server::State> for Administrator {
     ) -> Result<Self, Problem> {
         let access = authorize(parts, state, oauth::MANAGE_SCOPE)?;
 
-        let allowed = match access.sid.as_deref() {
-            Some(session_id) => {
-                let user = person_of(state, &access, session_id).await?;
-
-                user::is_member(state.store(), user::ADMINS, &user.id).await?
-            }
-            None => client::find(state.store(), &access.client_id)
-                .await?
-                .is_some_and(|client| {
-                    client.allows_grant(client::Grant::ClientCredentials)
-                        && client.allows_scope(oauth::MANAGE_SCOPE)
-                }),
-        };
-
-        if !allowed {
-            return Err(Problem::insufficient_scope(oauth::MANAGE_SCOPE));
+        match access.sid.as_deref() {
+            Some(session_id) => check_administrator(state, &access, session_id).await?,
+            None => check_client(state, &access.client_id).await?,
         }
 
         Ok(Self {
@@ -187,7 +214,7 @@ pub(crate) struct Person {
     pub(crate) user: user::User,
 
     /// The session the token was issued in.
-    pub(crate) session_id: String,
+    pub(crate) session: session::Session,
 
     /// The address of the request.
     address: String,
@@ -202,6 +229,16 @@ impl Person {
             .subject(self.user.id.as_str())
             .address(self.address.as_str())
     }
+
+    /// Tells whether the user is an administrator who cannot manage in this session, because
+    /// it has no second factor.
+    pub(crate) async fn needs_second_factor(&self, state: &server::State) -> user::Result<bool> {
+        if !lacks_second_factor(state, &self.session) {
+            return Ok(false);
+        }
+
+        user::is_member(state.store(), user::ADMINS, &self.user.id).await
+    }
 }
 
 /// Reads the user from the `Authorization` header.
@@ -215,15 +252,15 @@ impl extract::FromRequestParts<server::State> for Person {
         let access = authorize(parts, state, oauth::ACCOUNT_SCOPE)?;
 
         // A client that acts for itself has no account.
-        let Some(session_id) = access.sid.clone() else {
+        let Some(session_id) = access.sid.as_deref() else {
             return Err(Problem::insufficient_scope(oauth::ACCOUNT_SCOPE));
         };
 
-        let user = person_of(state, &access, &session_id).await?;
+        let signed_in = person_of(state, &access, session_id).await?;
 
         Ok(Self {
-            user,
-            session_id,
+            user: signed_in.user,
+            session: signed_in.session,
             address: limiter::Address::of(parts).0,
         })
     }
