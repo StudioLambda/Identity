@@ -28,5 +28,6 @@ export function readClient(data: FormData) {
     grants: data.getAll('grants') as ClientUpdate['grants'],
     signing_algorithm: data.get('signing_algorithm') as ClientUpdate['signing_algorithm'],
     trusted: data.has('trusted'),
+    requires_second_factor: data.has('requires_second_factor'),
   } satisfies ClientUpdate
 }

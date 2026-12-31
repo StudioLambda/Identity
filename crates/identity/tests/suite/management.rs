@@ -33,6 +33,7 @@ crate::harness![
     client_is_created_read_changed_and_deleted,
     public_client_has_no_secret,
     rotated_secret_works_and_the_old_one_does_not,
+    old_secret_can_be_kept_for_a_while_and_ended,
     broken_client_rules_name_their_field,
     client_id_that_is_taken_is_a_conflict,
     unknown_client_is_not_found_on_every_route,
@@ -456,6 +457,8 @@ async fn client_is_created_read_changed_and_deleted(app: common::App) {
     let mut expected = wiki(&id);
 
     expected["groups"] = Value::Null;
+    expected["requires_second_factor"] = false.into();
+    expected["old_secret_expires_at"] = Value::Null;
     expected["created_at"] = created["client"]["created_at"].clone();
     expected["updated_at"] = created["client"]["updated_at"].clone();
 
@@ -544,6 +547,53 @@ async fn rotated_secret_works_and_the_old_one_does_not(app: common::App) {
     );
 }
 
+async fn old_secret_can_be_kept_for_a_while_and_ended(app: common::App) {
+    let api = common::manager(&app).await;
+    let body = json!({
+        "name": "Machine",
+        "kind": "confidential",
+        "scopes": ["identity:manage"],
+        "grants": ["client_credentials"],
+    });
+    let created = create(&api, "/clients", body).await;
+    let id = created["client"]["id"].as_str().unwrap();
+    let path = format!("/clients/{id}");
+    let secret = format!("{path}/secret");
+    let old = format!("{path}/old-secret");
+
+    for keep in [json!(-1), json!(604_801)] {
+        let (kind, problem) = api
+            .problem("POST", &secret, json!({ "keep_old_for": keep }))
+            .await;
+
+        assert_eq!(kind, "invalid");
+        assert_eq!(problem["errors"][0]["field"], "keep_old_for");
+    }
+
+    assert_eq!(api.get(&path).await["old_secret_expires_at"], Value::Null);
+
+    let keep = json!({ "keep_old_for": 3600 });
+    let rotated = answer(&api, "POST", &secret, keep, http::StatusCode::OK).await;
+
+    assert!(api.get(&path).await["old_secret_expires_at"].is_string());
+
+    for works in [&created["secret"], &rotated["secret"]] {
+        assert_eq!(try_secret(&app, id, works).await, http::StatusCode::OK);
+    }
+
+    for _ in 0..2 {
+        let ended = api.send("DELETE", &old, Value::Null).await;
+
+        assert_eq!(ended.status(), http::StatusCode::NO_CONTENT);
+    }
+
+    assert_eq!(
+        try_secret(&app, id, &created["secret"]).await,
+        http::StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(api.get(&path).await["old_secret_expires_at"], Value::Null);
+}
+
 async fn broken_client_rules_name_their_field(app: common::App) {
     let api = common::manager(&app).await;
     let id = common::unique_client();
@@ -613,6 +663,7 @@ async fn unknown_client_is_not_found_on_every_route(app: common::App) {
         ("PATCH", "/clients/no-such-id", json!({ "name": "None" })),
         ("DELETE", "/clients/no-such-id", Value::Null),
         ("POST", "/clients/no-such-id/secret", Value::Null),
+        ("DELETE", "/clients/no-such-id/old-secret", Value::Null),
     ];
 
     all_not_found(&api, &requests).await;
@@ -638,7 +689,9 @@ async fn answers_never_hold_a_digest_or_a_hash(app: common::App) {
     ];
 
     for path in paths {
+        // This name of a time is the one place where the word may be.
         let text = api.get(&path).await.to_string();
+        let text = text.replace("old_secret_expires_at", "");
 
         for word in ["argon2", "digest", "secret", "hash", "private", "sealed"] {
             assert!(!text.contains(word), "{path} has {word}: {text}");

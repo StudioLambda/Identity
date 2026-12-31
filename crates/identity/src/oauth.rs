@@ -13,6 +13,7 @@ use axum::http;
 use axum::response::IntoResponse;
 use axum::routing;
 
+use crate::client;
 use crate::key;
 use crate::server;
 
@@ -313,7 +314,7 @@ pub fn metadata(issuer: &str) -> serde_json::Value {
         "scopes_supported": SCOPES,
         "response_types_supported": ["code"],
         "response_modes_supported": ["query"],
-        "grant_types_supported": ["authorization_code", "refresh_token", "client_credentials"],
+        "grant_types_supported": client::Grant::ALL.map(client::Grant::as_str),
         "subject_types_supported": ["public"],
         "id_token_signing_alg_values_supported": algorithms,
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],

@@ -8,7 +8,9 @@
 - **A password that leaked.** A user can add a passkey, or an authenticator app with ten recovery codes. With an app, a
   password alone no longer signs in. A passkey only answers at the address of the issuer, so a copied login page gets
   nothing from it. Administrators need one of the two to manage anything, unless `IDENTITY_ADMIN_SECOND_FACTOR=false`. For
-  everyone else it is their choice.
+  everyone else it is their choice, except in a client that is set to require it: nobody gets a code or a refresh for it in
+  a login with a password alone, also when that login is older than the rule. Somebody who has no second factor adds one on
+  the way, within ten minutes of giving their password. Somebody who has one can only use it.
 - **People in apps that are not for them.** A client can be limited to some groups. Everyone else gets no code and no token for
   it, and introspection calls the ones they had inactive. A change counts at the next login and the next refresh, so it is
   complete within five minutes, when the last access token has expired. Members of `admins` always get into the console.
@@ -16,8 +18,12 @@
   refresh token twice ends every refresh token of that login. Access tokens live for five minutes.
 - **A token used at another service.** A token for a registered API names it and has only the scopes of that API, and it opens
   nothing in Identity. The API has to check both, see [Tokens for your own APIs](apis.md).
+  A service can trade its token for one for the next service only when an administrator allowed it, for the same person, and
+  never for a longer time.
 - **Forged requests and embedded pages.** Forms carry a token bound to the browser and check where they were sent from.
   Pages cannot be framed, and they run under a content security policy.
+- **An app somebody no longer trusts.** People see on their account page what they let each app do, and take it back. That ends
+  the refresh tokens of the app for them, and it has to ask again. An administrator can do it for them.
 - **Open redirects.** The browser is only sent to addresses that a client registered, compared exactly.
 - **A copy of the database.** Sessions, codes, tokens and client secrets are stored as digests, and signing keys and
   the secrets of authenticator apps are sealed with the master key. Names, email addresses and the audit log can be read in it.
@@ -47,7 +53,8 @@ Foundation runs in CI.
 - **Someone who locks an account on purpose.** Ten wrong passwords lock the password login of any address for 15 minutes.
   Passkeys still work during that time.
 - **An administrator who has not added a second factor yet.** Until they do, whoever knows their password can add one in
-  their place. Add it at the first login.
+  their place. Add it at the first login. The same goes for everyone in a client that requires one: the first set-up trusts
+  the password.
 - **An open instance port.** Identity speaks plain HTTP and relies on a proxy for TLS. Never publish its port, nor the two
   ports the instances talk over.
 - **`/metrics` asks for no credentials.** It names no user, client or address, but do not let the proxy pass it on.

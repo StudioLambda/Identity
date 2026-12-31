@@ -216,6 +216,131 @@ pub async fn record(
     Ok(())
 }
 
+/// What a user approved for a client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Consent {
+    /// The id of the client.
+    pub client_id: String,
+
+    /// The name of the client.
+    pub client_name: String,
+
+    /// Every scope that was approved, with what it means.
+    pub scopes: Vec<Approved>,
+
+    /// When the user last approved, in Unix seconds.
+    pub granted_at: i64,
+}
+
+/// A scope that a user approved.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Approved {
+    /// The name of the scope.
+    pub name: String,
+
+    /// What it lets the client do, in words for people.
+    pub description: String,
+}
+
+/// Reads an approval from a row, with the scopes of APIs and their descriptions as JSON.
+impl From<&mut hiqlite::Row<'_>> for Consent {
+    fn from(row: &mut hiqlite::Row<'_>) -> Self {
+        let described: String = row.get("described");
+        let described: Vec<Approved> = serde_json::from_str(&described).unwrap_or_default();
+        let explain = |name: String| {
+            let of_api = described.iter().find(|scope| scope.name == name);
+            let description = of_api.map_or_else(
+                || describe(&name).to_owned(),
+                |scope| scope.description.clone(),
+            );
+
+            Approved { name, description }
+        };
+        let scopes = split(&row.get::<String>("scopes"));
+
+        Self {
+            client_id: row.get("client_id"),
+            client_name: row.get("client_name"),
+            scopes: scopes.into_iter().map(explain).collect(),
+            granted_at: row.get("granted_at"),
+        }
+    }
+}
+
+/// Returns a page of what a user approved, in the order of the ids of the clients. The page
+/// goes on after the id in [`store::Page::after`].
+///
+/// Clients that are trusted are not in it: they never ask.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the read fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, user_id: &str) -> Result<(), identity::consent::Error> {
+/// let page = identity::store::Page::first(50);
+///
+/// for consent in identity::consent::list(store, user_id, &page).await? {
+///     println!("{} has {} scopes", consent.client_name, consent.scopes.len());
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub async fn list(store: &store::Store, user_id: &str, page: &store::Page) -> Result<Vec<Consent>> {
+    let query = sql!(
+        "SELECT client_id, clients.name AS client_name, consents.scopes, granted_at, (
+            SELECT json_group_array(json_object('name', name, 'description', description))
+            FROM api_scopes
+            WHERE instr(' ' || consents.scopes || ' ', ' ' || api_scopes.name || ' ') > 0
+        ) AS described
+        FROM consents JOIN clients ON clients.id = client_id
+        WHERE user_id = ?1 AND client_id > ?2 AND trusted = 0
+        ORDER BY client_id LIMIT ?3"
+    );
+    let after = page.after.clone().unwrap_or_default();
+    let parameters = params!(user_id.to_owned(), after, i64::from(page.limit));
+    let found = store.client().query_map(query, parameters).await;
+
+    found.map_err(Error::Store)
+}
+
+/// Takes back what a user approved for a client, and tells whether there was anything.
+///
+/// The refresh tokens and the codes the client has for the user go in the same write. A used
+/// code goes too, so that a request that redeemed it and has not made its refresh token yet
+/// does not make one after this. The next login asks again.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the write fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, user_id: &str) -> Result<(), identity::consent::Error> {
+/// if !identity::consent::revoke(store, user_id, "wiki").await? {
+///     println!("nothing was approved");
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub async fn revoke(store: &store::Store, user_id: &str, client_id: &str) -> Result<bool> {
+    let consent = sql!("DELETE FROM consents WHERE user_id = ?1 AND client_id = ?2");
+    let tokens = sql!("DELETE FROM refresh_tokens WHERE user_id = ?1 AND client_id = ?2");
+    let codes = sql!("DELETE FROM authorization_codes WHERE user_id = ?1 AND client_id = ?2");
+    let of = || params!(user_id.to_owned(), client_id.to_owned());
+    let batch = vec![(consent, of()), (tokens, of()), (codes, of())];
+    let outcomes = store.client().txn(batch).await.map_err(Error::Store)?;
+    let deleted = outcomes
+        .into_iter()
+        .collect::<std::result::Result<Vec<usize>, _>>()
+        .map_err(Error::Store)?;
+
+    Ok(deleted.first() == Some(&1))
+}
+
 /// The page that asks.
 #[derive(serde::Serialize)]
 struct ConsentPage<'a> {

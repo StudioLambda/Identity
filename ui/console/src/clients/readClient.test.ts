@@ -20,6 +20,7 @@ describe.concurrent('readClient', function () {
       grants: [],
       signing_algorithm: 'RS256',
       trusted: true,
+      requires_second_factor: false,
     })
   })
 })

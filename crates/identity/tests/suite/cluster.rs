@@ -757,6 +757,7 @@ fn node_that_knows_a_client_knows_its_api(cluster: &mut common::cluster::Cluster
                 description: "See your orders".to_owned(),
                 groups: None,
             }],
+            client_id: None,
         };
         let created = identity::resource::create(node.store(), "https://id.test", &draft, now);
         let api = node.block_on(created).unwrap();

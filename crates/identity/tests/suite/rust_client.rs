@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use axum::extract;
 use axum::http;
@@ -281,6 +282,8 @@ async fn call_people(identity: &Client) -> Vec<Value> {
         wire(users.groups("1", &page).await),
         wire(users.sessions("1", &page).await),
         wire(users.end_sessions("1").await),
+        wire(users.consents("1", &page).await),
+        wire(users.revoke_consent("1", "2").await),
         wire(users.end_session("1", "2").await),
         wire(users.link("1", users::Purpose::Invite).await),
         wire(users.send_link("1", users::Purpose::Recovery).await),
@@ -303,8 +306,13 @@ async fn call_apis(identity: &Client) -> Vec<Value> {
     let page = Page::first().after("before").limit(10);
     let apis = identity.apis();
     let scope = apis::Scope::new("orders:read", "See your orders").groups(vec!["1".to_owned()]);
-    let new = apis::Create::new("https://orders.example.com", "Orders").scope(scope.clone());
-    let changes = apis::Update::new().name("Orders").scopes(vec![scope]);
+    let new = apis::Create::new("https://orders.example.com", "Orders")
+        .scope(scope.clone())
+        .client_id("orders");
+    let changes = apis::Update::new()
+        .name("Orders")
+        .scopes(vec![scope])
+        .client_id("orders");
 
     vec![
         wire(apis.list(&page).await),
@@ -328,6 +336,7 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
         .grant(clients::Grant::AuthorizationCode)
         .signing_algorithm(clients::Algorithm::Rs256)
         .trusted(true)
+        .requires_second_factor(true)
         .groups(vec!["1".to_owned()]);
     let changes = clients::Update::new()
         .name("Wiki")
@@ -337,6 +346,7 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
         .grants(vec![clients::Grant::RefreshToken])
         .signing_algorithm(clients::Algorithm::Es256)
         .trusted(false)
+        .requires_second_factor(false)
         .groups(vec!["1".to_owned()]);
     let brand = brand::Update::new().primary_color("#4f46e5").logo("data:");
     let filter = events::Filter::new()
@@ -352,7 +362,8 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
         wire(clients.get("1").await),
         wire(clients.update("1", &changes).await),
         wire(clients.delete("1").await),
-        wire(clients.rotate_secret("1").await),
+        wire(clients.rotate_secret("1", Duration::from_secs(3600)).await),
+        wire(clients.end_old_secret("1").await),
         wire(identity.keys().list().await),
         wire(identity.keys().rotate().await),
         wire(identity.events().list(&filter, &page).await),
@@ -395,6 +406,8 @@ async fn call_account(identity: &Client) -> Vec<Value> {
         wire(account.sessions(&page).await),
         wire(account.end_other_sessions().await),
         wire(account.end_session("1").await),
+        wire(account.consents(&page).await),
+        wire(account.revoke_consent("1").await),
         wire(account.start_totp(&proof).await),
         wire(account.confirm_totp("123456").await),
         wire(account.remove_totp(&proof).await),
@@ -652,9 +665,17 @@ async fn manage_applications(identity: &Client) {
     assert_eq!(clients.update(id, &open).await.unwrap().groups, None);
     assert_ne!(clients.list(&Page::first()).await.unwrap().data.len(), 0);
 
-    let rotated = clients.rotate_secret(id).await.unwrap();
+    let rotated = clients
+        .rotate_secret(id, Duration::from_secs(60))
+        .await
+        .unwrap();
 
     assert_ne!(Some(rotated.secret), created.secret);
+    assert_ne!(clients.get(id).await.unwrap().old_secret_expires_at, None);
+
+    clients.end_old_secret(id).await.unwrap();
+
+    assert_eq!(clients.get(id).await.unwrap().old_secret_expires_at, None);
 
     clients.delete(id).await.unwrap();
 
@@ -677,7 +698,7 @@ async fn manage_apis(identity: &Client) {
     let new = apis::Create::new(format!("https://{name}.example.com"), "Orders").scope(scope);
     let created = apis.create(&new).await.unwrap();
     let id = created.id.as_str();
-    let changes = apis::Update::new().scopes(Vec::new());
+    let changes = apis::Update::new().scopes(Vec::new()).without_client();
 
     assert_eq!(apis.get(id).await.unwrap(), created);
     assert_eq!(created.scopes[0].groups, None);

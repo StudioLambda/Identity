@@ -253,8 +253,34 @@ fn operations(item: &mut PathItem) -> impl Iterator<Item = &mut Operation> {
     .flatten()
 }
 
+/// Makes a body that can be left out name its schema alone. Leaving it out is not sending
+/// `null`, which is what utoipa writes for an `Option`.
+fn drop_null(content: &mut RefOr<Content>) {
+    let RefOr::T(content) = content else {
+        return;
+    };
+
+    let Some(RefOr::T(Schema::OneOf(either))) = &content.schema else {
+        return;
+    };
+
+    let named = either
+        .items
+        .iter()
+        .find(|item| matches!(item, RefOr::Ref(_)))
+        .cloned();
+
+    if named.is_some() {
+        content.schema = named;
+    }
+}
+
 /// Adds to an operation what follows from its path and from what it reads.
 fn complete(path: &str, operation: &mut Operation) {
+    if let Some(RefOr::T(body)) = &mut operation.request_body {
+        body.content.values_mut().for_each(drop_null);
+    }
+
     let resource = path.split(['/', '.']).nth(1).unwrap_or_default();
     let parameters = operation.parameters.get_or_insert_default();
     let has_query = !parameters.is_empty();

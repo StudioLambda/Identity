@@ -83,6 +83,29 @@ groups. A token for an API opens nothing in Identity itself, not even UserInfo.
 A service that cannot check signatures sends the token to `/oauth/introspect` with a client of its own. That answer is also
 newer than the token: it leaves out the scopes that the person has lost since.
 
+## When one service calls another
+
+The orders API gets a call from a person's app, and has to call the billing API for the same person. It cannot pass its token
+on, because that one is for the orders API alone. So it trades it ([RFC 8693](https://www.rfc-editor.org/rfc/rfc8693)):
+
+1. Register a client for the orders API: confidential, trusted, with the grant
+   `urn:ietf:params:oauth:grant-type:token-exchange` and the scopes it may use at the billing API.
+2. Set it as the `client_id` of the orders API, which the console calls "its own client". Only that client can trade the
+   tokens of the orders API.
+3. Trade the token that came with the call:
+
+```sh
+curl -u "$CLIENT_ID:$CLIENT_SECRET" https://id.example.com/oauth/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+  -d subject_token="$TOKEN" \
+  -d subject_token_type=urn:ietf:params:oauth:token-type:access_token \
+  -d resource=https://billing.example.com
+```
+
+The new token is about the same person and the same login, has only what both the client and the person may use at the
+billing API, and expires with the one it came from. Its `act` claim names each service it went through, the last one first.
+There is no refresh token: trade the next token the app sends. When no person is involved, use `client_credentials` instead.
+
 ## When something changes
 
 - **Somebody leaves a group.** Their next token, within five minutes, has the scope no more. Joining a group counts from the

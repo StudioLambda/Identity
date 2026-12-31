@@ -3,6 +3,8 @@
 //! [`Registration`] is such an application. [`crate::Client`] is this crate's own client of
 //! the API.
 
+use std::time::Duration;
+
 use reqwest::Method;
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -35,6 +37,10 @@ pub enum Grant {
 
     /// The application acts for itself.
     ClientCredentials,
+
+    /// A service trades the token it was called with for one for another API.
+    #[serde(rename = "urn:ietf:params:oauth:grant-type:token-exchange")]
+    TokenExchange,
 }
 
 /// The algorithm the tokens of an application are signed with.
@@ -79,9 +85,16 @@ pub struct Registration {
     /// Whether its users are not asked for consent.
     pub trusted: bool,
 
+    /// Whether a login for it needs a second factor.
+    pub requires_second_factor: bool,
+
     /// The ids of the groups whose members may use it, or `None` when everyone may. An empty
     /// list lets in nobody.
     pub groups: Option<Vec<String>>,
+
+    /// When the secret before the current one stops working, or `None` when only one works.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub old_secret_expires_at: Option<OffsetDateTime>,
 
     /// When it was registered.
     #[serde(with = "time::serde::rfc3339")]
@@ -144,6 +157,10 @@ pub struct Create {
     #[serde(skip_serializing_if = "Option::is_none")]
     trusted: Option<bool>,
 
+    /// Whether a login for it needs a second factor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requires_second_factor: Option<bool>,
+
     /// The ids of the groups whose members may use it.
     #[serde(skip_serializing_if = "Option::is_none")]
     groups: Option<Vec<String>>,
@@ -163,6 +180,7 @@ impl Create {
             grants: Vec::new(),
             signing_algorithm: None,
             trusted: None,
+            requires_second_factor: None,
             groups: None,
         }
     }
@@ -223,6 +241,14 @@ impl Create {
         self
     }
 
+    /// Says whether a login for it needs a second factor.
+    #[must_use]
+    pub fn requires_second_factor(mut self, required: bool) -> Self {
+        self.requires_second_factor = Some(required);
+
+        self
+    }
+
     /// Lets in only the members of these groups, by their ids. An empty list lets in
     /// nobody. Without it everyone may use the application.
     #[must_use]
@@ -264,6 +290,10 @@ pub struct Update {
     /// Whether its users are not asked for consent.
     #[serde(skip_serializing_if = "Option::is_none")]
     trusted: Option<bool>,
+
+    /// Whether a login for it needs a second factor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requires_second_factor: Option<bool>,
 
     /// The ids of the groups whose members may use it. `Value::Null` lets everyone in.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -333,6 +363,14 @@ impl Update {
         self
     }
 
+    /// Says whether a login for it needs a second factor.
+    #[must_use]
+    pub fn requires_second_factor(mut self, required: bool) -> Self {
+        self.requires_second_factor = Some(required);
+
+        self
+    }
+
     /// Lets in only the members of these groups, by their ids. An empty list lets in
     /// nobody.
     #[must_use]
@@ -360,6 +398,13 @@ pub struct Created {
 
     /// Its secret, or `None` for a public one. No other answer has it.
     pub secret: Option<String>,
+}
+
+/// The body that replaces a secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+struct SecretCreate {
+    /// How many seconds the old secret goes on working.
+    keep_old_for: u64,
 }
 
 /// A new secret.
@@ -419,10 +464,23 @@ impl Clients<'_> {
         self.client.run(call).await
     }
 
-    /// Replaces the secret of an application. The old one stops working at once.
-    pub async fn rotate_secret(&self, id: &str) -> Result<Secret, Error> {
+    /// Replaces the secret of an application. The old one goes on working for `keep_old_for`,
+    /// at most seven days. With [`Duration::ZERO`] it stops at once, which is what a secret
+    /// that leaked needs.
+    pub async fn rotate_secret(&self, id: &str, keep_old_for: Duration) -> Result<Secret, Error> {
         let call = self.client.call(Method::POST, &["clients", id, "secret"])?;
+        let keep_old_for = keep_old_for.as_secs();
 
-        self.client.fetch(call).await
+        self.client
+            .fetch(call.body(&SecretCreate { keep_old_for }))
+            .await
+    }
+
+    /// Ends the secret before the current one, once every copy of a service has the new one.
+    pub async fn end_old_secret(&self, id: &str) -> Result<(), Error> {
+        let path = ["clients", id, "old-secret"];
+        let call = self.client.call(Method::DELETE, &path)?;
+
+        self.client.run(call).await
     }
 }

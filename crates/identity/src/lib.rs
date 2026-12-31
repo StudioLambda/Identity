@@ -42,6 +42,7 @@
 //! - [`throttle`]: failed logins per account, counted for the whole cluster.
 //! - [`token`]: the claims of ID and access tokens, signing them and verifying our own.
 //! - [`totp`]: the second factor: an authenticator app and recovery codes.
+//! - [`factor`]: the pages that get a second factor, for a client that needs one.
 //! - [`user`]: the people who sign in, and their groups.
 //! - [`userinfo`]: what a scope tells a client about a user, and the `UserInfo` endpoint.
 
@@ -60,6 +61,7 @@ pub mod console;
 mod cors;
 mod event;
 pub mod exchange;
+pub mod factor;
 pub mod forgot;
 pub mod grant;
 pub mod introspect;

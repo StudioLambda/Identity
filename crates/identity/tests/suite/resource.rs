@@ -40,6 +40,7 @@ crate::harness![
     introspection_knows_the_api_and_what_still_holds,
     consent_page_describes_the_scopes_of_the_api,
     consent_is_asked_also_when_nothing_is_left_to_grant,
+    api_names_the_client_that_speaks_for_it,
 ];
 
 /// An API with a scope for everyone and one for the members of a group.
@@ -65,6 +66,7 @@ async fn register(app: &common::App, scopes: Vec<resource::Scope>) -> resource::
         identifier: format!("https://{}.example.com", common::unique()),
         name: "Orders".to_owned(),
         scopes,
+        client_id: None,
     };
 
     resource::create(&app.store, "http://localhost:8080", &draft, store::now())
@@ -786,4 +788,34 @@ async fn consent_is_asked_also_when_nothing_is_left_to_grant(app: common::App) {
             .unwrap()
             .starts_with("/consent")
     );
+}
+
+async fn api_names_the_client_that_speaks_for_it(app: common::App) {
+    let api = common::manager(&app).await;
+    let client = machine_with(&app, &[]).await.client.id;
+    let created = register(&app, Vec::new()).await;
+    let path = format!("/apis/{}", created.id);
+
+    assert_eq!(api.get(&path).await["client_id"], Value::Null);
+
+    let (_, problem) = api
+        .problem("PATCH", &path, json!({ "client_id": "nobody" }))
+        .await;
+
+    assert_eq!(problem["errors"][0]["field"], "client_id");
+
+    let named = api
+        .send("PATCH", &path, json!({ "client_id": client }))
+        .await;
+
+    assert_eq!(common::json(named).await["client_id"], client);
+
+    // Another change leaves it, and it goes with the client.
+    let renamed = api.send("PATCH", &path, json!({ "name": "Shop" })).await;
+
+    assert_eq!(common::json(renamed).await["client_id"], client);
+
+    client::delete(&app.store, &client).await.unwrap();
+
+    assert_eq!(api.get(&path).await["client_id"], Value::Null);
 }

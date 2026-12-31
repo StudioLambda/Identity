@@ -1,6 +1,7 @@
 //! The APIs that accept the access tokens of a deployment, and the scopes they define.
 
 use reqwest::Method;
+use serde_json::Value;
 use time::OffsetDateTime;
 
 use crate::client::Client;
@@ -69,6 +70,9 @@ pub struct Api {
     /// The scopes it defines, in the order of their names.
     pub scopes: Vec<Scope>,
 
+    /// The `client_id` that the API calls other APIs with, or `None` when it calls none.
+    pub client_id: Option<String>,
+
     /// When it was registered.
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -100,6 +104,10 @@ pub struct Create {
     /// The scopes it defines.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     scopes: Vec<Scope>,
+
+    /// The client that it calls other APIs with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_id: Option<String>,
 }
 
 /// Provides building an API.
@@ -110,6 +118,7 @@ impl Create {
             identifier: identifier.into(),
             name: name.into(),
             scopes: Vec::new(),
+            client_id: None,
         }
     }
 
@@ -117,6 +126,14 @@ impl Create {
     #[must_use]
     pub fn scope(mut self, scope: Scope) -> Self {
         self.scopes.push(scope);
+
+        self
+    }
+
+    /// Sets the client that the API calls other APIs with, by its `client_id`.
+    #[must_use]
+    pub fn client_id(mut self, id: impl Into<String>) -> Self {
+        self.client_id = Some(id.into());
 
         self
     }
@@ -132,6 +149,10 @@ pub struct Update {
     /// Every scope from now on.
     #[serde(skip_serializing_if = "Option::is_none")]
     scopes: Option<Vec<Scope>>,
+
+    /// The client from now on, or `null` for none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_id: Option<Value>,
 }
 
 /// Provides building a change.
@@ -153,6 +174,22 @@ impl Update {
     #[must_use]
     pub fn scopes(mut self, scopes: Vec<Scope>) -> Self {
         self.scopes = Some(scopes);
+
+        self
+    }
+
+    /// Sets the client that the API calls other APIs with, by its `client_id`.
+    #[must_use]
+    pub fn client_id(mut self, id: impl Into<String>) -> Self {
+        self.client_id = Some(Value::from(id.into()));
+
+        self
+    }
+
+    /// Lets no client call other APIs for it.
+    #[must_use]
+    pub fn without_client(mut self) -> Self {
+        self.client_id = Some(Value::Null);
 
         self
     }

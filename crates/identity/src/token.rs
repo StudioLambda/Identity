@@ -128,6 +128,7 @@ impl fmt::Display for Rejection {
 ///     jti: "a-unique-id".to_owned(),
 ///     sid: None,
 ///     groups: None,
+///     act: None,
 /// };
 ///
 /// assert!(claims.has_scope("profile"));
@@ -170,6 +171,31 @@ pub struct AccessClaims {
     /// `groups` scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub groups: Option<Vec<String>>,
+
+    /// The service that acts for the user, in a token that comes from an exchange (RFC 8693).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<Actor>,
+}
+
+/// A service that acts for a user, and the one before it.
+///
+/// # Examples
+///
+/// ```
+/// use identity::token;
+///
+/// let orders = token::Actor { sub: "orders".to_owned(), act: None };
+/// let billing = token::Actor { sub: "billing".to_owned(), act: Some(Box::new(orders)) };
+/// # let _ = billing;
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Actor {
+    /// The id of the client of the service.
+    pub sub: String,
+
+    /// The service that called this one, when the token went through more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<Box<Self>>,
 }
 
 /// Provides the question a route asks of an access token.
@@ -182,7 +208,7 @@ impl AccessClaims {
     /// # let claims = identity::token::AccessClaims {
     /// #     iss: String::new(), sub: String::new(), aud: String::new(), client_id: String::new(),
     /// #     scope: "openid identity:manage".to_owned(), iat: 0, exp: 0, jti: String::new(), sid: None,
-    /// #     groups: None,
+    /// #     groups: None, act: None,
     /// # };
     /// assert!(claims.has_scope("identity:manage"));
     /// assert!(!claims.has_scope("identity:account"));

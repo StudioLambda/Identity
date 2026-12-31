@@ -12,6 +12,7 @@ import {
   LocalTime,
   Menu,
   MenuItem,
+  Select,
   Stack,
   Text,
   toast,
@@ -24,6 +25,11 @@ import { openDialog } from 'console:components/openDialog'
 import { Panel } from 'console:components/Panel'
 import { ProfileLayout } from 'console:components/ProfileLayout'
 import { type PageProps } from 'console:pages/pages'
+
+/**
+ * The grant of a client that calls other APIs for a person.
+ */
+const exchange = 'urn:ietf:params:oauth:grant-type:token-exchange'
 
 /**
  * Renders an API with its scopes, and the apps that use it.
@@ -40,10 +46,16 @@ export function ApiPage({ id }: PageProps) {
   const api = use(reading)
   const { data: all } = use(readingClients)
   const names = new Set(api.scopes.map((scope) => scope.name))
+  const speaker = all.find((client) => client.id === api.client_id)
   const clients = all.filter((client) => client.scopes.some((scope) => names.has(scope)))
 
-  async function rename(data: FormData) {
-    await send('patch', '/apis/{api_id}', { path, body: { name: String(data.get('name')) } })
+  async function save(data: FormData) {
+    const clientId = String(data.get('client_id'))
+
+    await send('patch', '/apis/{api_id}', {
+      path,
+      body: { name: String(data.get('name')), client_id: clientId === '' ? null : clientId },
+    })
     refresh()
   }
 
@@ -60,6 +72,13 @@ export function ApiPage({ id }: PageProps) {
       facts={
         <>
           <DescriptionItem term="Identifier">{api.identifier}</DescriptionItem>
+          {api.client_id !== null && (
+            <DescriptionItem term="Its own client">
+              <Link href={`#clients/${encodeURIComponent(api.client_id)}`}>
+                {speaker?.name ?? api.client_id}
+              </Link>
+            </DescriptionItem>
+          )}
           <DescriptionItem term="Created">
             <LocalTime value={api.created_at} format={{ dateStyle: 'medium' }} />
           </DescriptionItem>
@@ -67,8 +86,8 @@ export function ApiPage({ id }: PageProps) {
       }
       actions={
         <>
-          <Button variant="solid" command="show-modal" commandFor="rename-api">
-            Rename
+          <Button variant="solid" command="show-modal" commandFor="edit-api">
+            Edit
           </Button>
           <Button popoverTarget="api-actions" aria-haspopup="menu">
             More
@@ -97,9 +116,24 @@ export function ApiPage({ id }: PageProps) {
           ))}
         </Stack>
       </Panel>
-      <FormDialog id="rename-api" title="Rename the API" submitLabel="Rename" action={rename}>
+      <FormDialog id="edit-api" title="Edit the API" submitLabel="Save" action={save}>
         <Field label="Name" name="name" hint="People see it when an app asks to use it." required>
           <Input autoComplete="off" maxLength={64} defaultValue={api.name} />
+        </Field>
+        <Field
+          label="Its own client"
+          name="client_id"
+          hint="What it calls other APIs with, for the person who called it.">
+          <Select defaultValue={api.client_id ?? ''}>
+            <option value="">None</option>
+            {all
+              .filter((client) => client.grants.includes(exchange) || client.id === api.client_id)
+              .map((client) => (
+                <option key={client.id} value={client.id}>
+                  {client.name}
+                </option>
+              ))}
+          </Select>
         </Field>
       </FormDialog>
       <ConfirmDialog

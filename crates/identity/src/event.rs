@@ -72,6 +72,9 @@ pub(crate) enum Kind {
     /// A user set a password.
     PasswordSet,
 
+    /// What a user had approved for a client was taken back.
+    ConsentRevoked,
+
     /// A session of a user was ended by someone, or all of them were.
     SessionRevoked,
 
@@ -154,6 +157,7 @@ impl Kind {
             Self::UserDeleted => "user_deleted",
             Self::LinkIssued => "link_issued",
             Self::PasswordSet => "password_set",
+            Self::ConsentRevoked => "consent_revoked",
             Self::SessionRevoked => "session_revoked",
             Self::FactorAdded => "factor_added",
             Self::FactorRemoved => "factor_removed",

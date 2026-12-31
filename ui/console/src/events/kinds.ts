@@ -10,6 +10,7 @@ export const kinds = [
   'tokens_granted',
   'refresh_reused',
   'consent_granted',
+  'consent_revoked',
   'access_denied',
   'user_created',
   'user_updated',

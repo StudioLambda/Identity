@@ -25,6 +25,7 @@ use crate::config;
 use crate::consent;
 use crate::cors;
 use crate::exchange;
+use crate::factor;
 use crate::forgot;
 use crate::introspect;
 use crate::key;
@@ -380,6 +381,7 @@ pub fn router(state: State) -> axum::Router {
         .merge(forgot::routes())
         .merge(authorize::routes())
         .merge(exchange::routes())
+        .merge(factor::routes())
         .merge(consent::routes())
         .merge(userinfo::routes())
         .merge(introspect::routes())

@@ -104,6 +104,13 @@ working. There is no way back to an older release after that but a backup from b
 They rotate on their own every 90 days, and apps notice nothing: a new key is published ten minutes before it signs, and the
 old one stays for an hour after. To rotate now, call `POST /api/v1/keys/rotate`.
 
+## The secret of an app
+
+Replace it in the console, or with `POST /api/v1/clients/{client_id}/secret`. With `keep_old_for` the old one goes on working
+for up to seven days, so a service that runs in several copies fails no request while they get the new one. End it early with
+`DELETE /api/v1/clients/{client_id}/old-secret`. Leave `keep_old_for` out when the secret may have leaked: the old one then
+stops at once.
+
 ## Moving to another address
 
 Choose the host of `IDENTITY_ISSUER` to last. After a change every app needs the new address, and every passkey stops
