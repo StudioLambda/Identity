@@ -16,6 +16,7 @@ describe.concurrent('readClient', function () {
       name: 'Wiki',
       redirect_uris: ['https://a.example.com/callback', 'https://b.example.com/'],
       post_logout_redirect_uris: [],
+      backchannel_logout_uri: null,
       scopes: ['openid', 'email'],
       grants: [],
       signing_algorithm: 'RS256',

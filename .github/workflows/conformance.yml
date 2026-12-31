@@ -63,7 +63,7 @@ jobs:
           node-version-file: ui/.nvmrc
           cache: npm
           cache-dependency-path: ui/package-lock.json
-      - name: Run the Config OP and Basic OP plans
+      - name: Run the Config OP, Basic OP and Back-Channel OP plans
         # What is tested is behaviour, so the slow link-time optimization is left out.
         env:
           CARGO_PROFILE_RELEASE_LTO: "off"

@@ -442,6 +442,7 @@ fn wiki(id: &str) -> Value {
         "kind": "confidential",
         "redirect_uris": ["https://wiki.example.com/callback"],
         "post_logout_redirect_uris": ["https://wiki.example.com/"],
+        "backchannel_logout_uri": "https://wiki.example.com/logged-out",
         "scopes": ["openid", "email"],
         "grants": ["authorization_code", "refresh_token"],
         "signing_algorithm": "RS256",

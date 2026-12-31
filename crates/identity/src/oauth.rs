@@ -351,6 +351,8 @@ pub fn metadata(issuer: &str) -> serde_json::Value {
         "introspection_endpoint_auth_methods_supported": client_authentication,
         "code_challenge_methods_supported": ["S256"],
         "authorization_response_iss_parameter_supported": true,
+        "backchannel_logout_supported": true,
+        "backchannel_logout_session_supported": true,
         "claims_supported": [
             "sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "amr", "sid",
             "name", "updated_at", "email", "email_verified", "groups",

@@ -24,6 +24,8 @@ export function readClient(data: FormData) {
     name: String(data.get('name')),
     redirect_uris: toLines(data.get('redirect_uris')),
     post_logout_redirect_uris: toLines(data.get('post_logout_redirect_uris')),
+    // An empty one turns it off.
+    backchannel_logout_uri: String(data.get('backchannel_logout_uri') ?? '').trim() || null,
     scopes: data.getAll('scopes') as ClientUpdate['scopes'],
     grants: data.getAll('grants') as ClientUpdate['grants'],
     signing_algorithm: data.get('signing_algorithm') as ClientUpdate['signing_algorithm'],

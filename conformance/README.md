@@ -1,7 +1,7 @@
 # OpenID conformance
 
 This runs the OpenID Foundation's [conformance suite](https://gitlab.com/openid/conformance-suite)
-against Identity: the plans for the Config OP and the Basic OP profiles. CI does it for every change to the
+against Identity: the plans for the Config OP, the Basic OP and the Back-Channel OP profiles. CI does it for every change to the
 server, and keeps the logs of each run as an artifact.
 
 ## Result

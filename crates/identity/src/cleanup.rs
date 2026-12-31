@@ -172,11 +172,6 @@ pub async fn run_once(
             (SELECT token_digest FROM refresh_tokens WHERE expires_at <= ?1 LIMIT ?2)"
     );
 
-    let sessions = sql!(
-        "DELETE FROM sessions WHERE id IN
-            (SELECT id FROM sessions WHERE expires_at <= ?1 OR last_seen_at <= ?3 LIMIT ?2)"
-    );
-
     let throttles = sql!(
         "DELETE FROM throttles WHERE key IN
             (SELECT key FROM throttles WHERE last_failure_at <= ?1 LIMIT ?2)"
@@ -226,7 +221,7 @@ pub async fn run_once(
         // The tokens first: the sessions that go next take theirs along in one statement,
         // and this keeps that statement small.
         refresh_tokens: drain(store, refresh_tokens, || params!(now, batch), batch).await?,
-        sessions: drain(store, sessions, || params!(now, batch, idle_since), batch).await?,
+        sessions: drain_sessions(store, now, idle_since, batch).await?,
         throttles: drain(store, throttles, || params!(forgotten, batch), batch).await?,
         passkey_ceremonies: drain(store, passkey_ceremonies, || params!(now, batch), batch).await?,
         quotas: drain(store, quotas, || params!(now, batch), batch).await?,
@@ -246,6 +241,51 @@ fn oldest_event(settings: &config::Settings, now: i64) -> Option<i64> {
     let retention = i64::try_from(settings.event_retention.as_secs()).unwrap_or(i64::MAX);
 
     (retention > 0).then(|| now.saturating_sub(retention))
+}
+
+/// Removes the sessions that have expired, and tells no client about it: one that was idle here
+/// for a day must not sign the person out of an app that they are using.
+///
+/// The end of a session is told to the clients in `session_clients`, by a trigger. So their rows
+/// go first, for the same sessions and in the same transaction.
+async fn drain_sessions(
+    store: &store::Store,
+    now: i64,
+    idle_since: i64,
+    batch: i64,
+) -> Result<usize> {
+    let quiet = sql!(
+        "DELETE FROM session_clients WHERE session_id IN
+            (SELECT id FROM sessions WHERE expires_at <= ?1 OR last_seen_at <= ?3
+            ORDER BY id LIMIT ?2)"
+    );
+
+    let sessions = sql!(
+        "DELETE FROM sessions WHERE id IN
+            (SELECT id FROM sessions WHERE expires_at <= ?1 OR last_seen_at <= ?3
+            ORDER BY id LIMIT ?2)"
+    );
+
+    let full = usize::try_from(batch).unwrap_or(usize::MAX);
+    let mut total = 0;
+
+    loop {
+        let parameters = || params!(now, batch, idle_since);
+        let statements = vec![(quiet, parameters()), (sessions, parameters())];
+        let outcomes = store.client().txn(statements).await.map_err(Error::Store)?;
+        let removed = outcomes
+            .into_iter()
+            .nth(1)
+            .transpose()
+            .map_err(Error::Store)?
+            .unwrap_or_default();
+
+        total += removed;
+
+        if removed < full {
+            return Ok(total);
+        }
+    }
 }
 
 /// Runs one `DELETE` again and again until it finds less than a full batch, and returns

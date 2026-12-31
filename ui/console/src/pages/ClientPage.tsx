@@ -187,6 +187,12 @@ export function ClientPage({ id }: PageProps) {
       <Panel title="Addresses" description="The only places it may send people to.">
         <AddressList title="After they sign in" addresses={client.redirect_uris} />
         <AddressList title="After they sign out" addresses={client.post_logout_redirect_uris} />
+        {client.backchannel_logout_uri !== null && (
+          <AddressList
+            title="Told when somebody is signed out"
+            addresses={[client.backchannel_logout_uri]}
+          />
+        )}
       </Panel>
       <ClientAccess client={client} />
       <Panel

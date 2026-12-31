@@ -23,6 +23,8 @@ crate::harness![
     started_session_is_found_by_its_cookie_value,
     table_never_holds_the_cookie_value,
     every_login_gets_a_new_id_and_a_new_value,
+    login_of_the_same_user_goes_on_with_the_session,
+    login_of_another_user_does_not_take_a_session_over,
     login_does_not_outrun_a_new_password,
     login_does_not_outrun_a_disabled_account,
     value_that_is_not_a_session_finds_nothing,
@@ -128,6 +130,46 @@ async fn every_login_gets_a_new_id_and_a_new_value(app: common::App) {
     assert_ne!(first.token.expose(), second.token.expose());
     assert!(find(&app, &first, NOW).await.is_some());
     assert!(find(&app, &second, NOW).await.is_some());
+}
+
+async fn login_of_the_same_user_goes_on_with_the_session(app: common::App) {
+    let first = start(&app).await;
+    let user_id = first.session.user_id.as_str();
+    let strong = session::Login::new(user_id, ["pwd", "otp", "mfa"]).continues(&first.session.id);
+    let later = NOW + 60;
+    let second = session::start(&app.store, &settings(), &strong, later).await;
+    let second = second.unwrap();
+
+    assert_eq!(second.session.id, first.session.id);
+    assert_eq!(find(&app, &second, later).await.unwrap(), second.session);
+    assert_eq!(second.session.created_at, later);
+    assert!(find(&app, &first, later).await.is_none());
+
+    // A weaker login does not keep the methods of the one before it.
+    let weak = session::Login::new(user_id, ["pwd"]).continues(&first.session.id);
+    let third = session::start(&app.store, &settings(), &weak, later).await;
+    let third = find(&app, &third.unwrap(), later).await.unwrap();
+
+    assert!(!third.has_second_factor());
+
+    // One that has ended is not brought back.
+    session::revoke(&app.store, &first.session.id)
+        .await
+        .unwrap();
+
+    let fourth = session::start(&app.store, &settings(), &weak, later).await;
+
+    assert_ne!(fourth.unwrap().session.id, first.session.id);
+}
+
+async fn login_of_another_user_does_not_take_a_session_over(app: common::App) {
+    let first = start(&app).await;
+    let other = common::person(&app.store).await;
+    let login = session::Login::new(other.user.id, ["pwd"]).continues(&first.session.id);
+    let second = session::start(&app.store, &settings(), &login, NOW).await;
+
+    assert_ne!(second.unwrap().session.id, first.session.id);
+    assert!(find(&app, &first, NOW).await.is_some());
 }
 
 async fn login_does_not_outrun_a_new_password(app: common::App) {

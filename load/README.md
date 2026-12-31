@@ -36,6 +36,9 @@ MB in another.
   day, or about 7 GB in the 90 days that events are kept, on every instance. Lower `IDENTITY_EVENT_RETENTION` when that is
   too much.
 
+- **Remembering which apps a session was used for costs nothing to notice.** It is one more small row in the transaction of
+  the code. On its own, that transaction took 1.02 ms with it and 1.01 ms without, less than two runs differ.
+
 ## What was decided
 
 - **The allocator stays the one of musl.** mimalloc did 11% more logins and 28% to 36% more token requests on three CPUs. It

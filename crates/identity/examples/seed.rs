@@ -1,8 +1,9 @@
 //! Fills an empty store with one user and two clients, for the tools that drive a real
 //! instance from outside, such as the `OpenID` conformance suite.
 //!
-//! It reads the same `IDENTITY_*` variables as the server, and every argument is a redirect
-//! address both clients register. Run it while the server is stopped, because the store
+//! It reads the same `IDENTITY_*` variables as the server, and every argument is an address
+//! that both clients register: `signed-out=<address>` is where a logout returns to,
+//! `notice=<address>` is told about one, and any other is a redirect address. Run it while the server is stopped, because the store
 //! has one owner at a time. It prints what it created as one JSON object.
 
 use identity::client;
@@ -86,8 +87,12 @@ async fn seed_client(
         }
     }
 
-    for uri in std::env::args().skip(1) {
-        draft = draft.redirect_uri(uri);
+    for argument in std::env::args().skip(1) {
+        draft = match argument.split_once('=') {
+            Some(("signed-out", uri)) => draft.post_logout_redirect_uri(uri),
+            Some(("notice", uri)) => draft.backchannel_logout_uri(uri),
+            _ => draft.redirect_uri(argument),
+        };
     }
 
     let created = client::create(store, &draft, store::now()).await?;

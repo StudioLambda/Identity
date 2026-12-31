@@ -110,6 +110,11 @@ fn sample(contract: &Value, schema: &Value, round: usize) -> Value {
         return values[round % values.len()].clone();
     }
 
+    // A named type that can be missing: the type, or `null`.
+    if let Some(kinds) = schema["oneOf"].as_array() {
+        return sample(contract, &kinds[round % kinds.len()], round);
+    }
+
     let (name, is_null) = match &schema["type"] {
         Value::Array(names) => (names[0].as_str().unwrap(), round % 2 == 1),
         name => (name.as_str().unwrap(), false),
@@ -117,6 +122,7 @@ fn sample(contract: &Value, schema: &Value, round: usize) -> Value {
 
     match name {
         _ if is_null => Value::Null,
+        "null" => Value::Null,
         "string" if schema["format"] == "date-time" => json!("2026-12-30T10:00:00Z"),
         "string" => json!(format!("text {round}")),
         "boolean" => json!(round.is_multiple_of(2)),
@@ -362,6 +368,7 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
         .id("wiki")
         .redirect_uri(address)
         .post_logout_redirect_uri(address)
+        .backchannel_logout_uri(address)
         .scope("openid")
         .grant(clients::Grant::AuthorizationCode)
         .signing_algorithm(clients::Algorithm::Rs256)
@@ -372,6 +379,7 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
         .name("Wiki")
         .redirect_uris(vec![address.to_owned()])
         .post_logout_redirect_uris(vec![address.to_owned()])
+        .backchannel_logout_uri(address)
         .scopes(vec!["openid".to_owned()])
         .grants(vec![clients::Grant::RefreshToken])
         .signing_algorithm(clients::Algorithm::Es256)

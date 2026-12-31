@@ -111,6 +111,23 @@ for up to seven days, so a service that runs in several copies fails no request 
 `DELETE /api/v1/clients/{client_id}/old-secret`. Leave `keep_old_for` out when the secret may have leaked: the old one then
 stops at once.
 
+## Telling apps about a logout
+
+An app that keeps its own session does not notice when somebody signs out here. Give its client a back-channel logout
+address, in the console or as `backchannel_logout_uri`, and Identity posts a signed `logout_token` there, as [OpenID Connect
+Back-Channel Logout](https://openid.net/specs/openid-connect-backchannel-1_0.html) says. Most libraries can read it.
+
+- The app hears of every session it had a login in: when the person signs out, sets a new password or is disabled, and
+  when an administrator or the person ends the session. The token names it as `sid`, like the ID token did.
+- It hears nothing of a session that expired, so a day of rest here signs nobody out of an app they are using.
+- An app that is down is called again for an hour. It can be called twice for the same logout, and has to answer 2xx in ten
+  seconds. A 400 means that it refused the token, and it is not called again.
+- The address is `https`. A server in your own network needs that network in
+  [`IDENTITY_OUTBOUND_NETWORKS`](configuration.md), and may use `http`.
+
+`/metrics` has `identity_calls_waiting` and `identity_calls_oldest_seconds`, to notice an app that does not answer, and
+`identity_calls_total` by outcome. Only the instance that leads makes the calls, so look at the highest value.
+
 ## Moving to another address
 
 Choose the host of `IDENTITY_ISSUER` to last. After a change every app needs the new address, and every passkey stops

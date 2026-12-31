@@ -164,6 +164,12 @@ pub(super) async fn device_code(
         nonce: None,
     };
     let mut tokens = login.tokens(state, client, asked, now).await?;
+    let (remember, parameters) = grant::remember_client(session_id, &client.id);
+
+    // The client hears when this session ends, as it does with an authorization code.
+    let remembered = state.store().client().execute(remember, parameters).await;
+
+    remembered.map_err(|error| Failure::fault(&error))?;
 
     if client.allows_grant(client::Grant::RefreshToken) {
         let origin = grant::Origin {

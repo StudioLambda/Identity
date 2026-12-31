@@ -355,13 +355,30 @@ pub async fn issue_code(
         approval.api_id.clone()
     );
 
-    store
-        .client()
-        .execute(insert, parameters)
-        .await
-        .map_err(Error::Store)?;
+    let batch = vec![
+        (insert, parameters),
+        remember_client(&approval.session_id, &approval.client_id),
+    ];
+
+    for outcome in store.client().txn(batch).await.map_err(Error::Store)? {
+        outcome.map_err(Error::Store)?;
+    }
 
     Ok(code)
+}
+
+/// Returns the statement that notes that a client has a login in a session, so that it hears
+/// when the session ends. It belongs in the transaction that gives the client its login.
+pub(crate) fn remember_client(
+    session_id: &str,
+    client_id: &str,
+) -> (&'static str, hiqlite::Params) {
+    let insert = sql!(
+        "INSERT INTO session_clients (session_id, client_id) VALUES (?1, ?2)
+        ON CONFLICT DO NOTHING"
+    );
+
+    (insert, params!(session_id.to_owned(), client_id.to_owned()))
 }
 
 /// Uses a code up for the client that presents it.

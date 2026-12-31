@@ -5,6 +5,7 @@ mod common;
 
 mod binary;
 mod config;
+mod deliver;
 mod device;
 mod document;
 mod layout;

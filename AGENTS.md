@@ -9,8 +9,8 @@ groups, passwords, sessions, the login page, one-time links, the first administr
 authorization code flow with PKCE, refresh tokens, client credentials, consent, UserInfo, revocation,
 introspection, logout, the cleanup of expired rows, scheduled key rotation, a master key that can be changed, a second factor at login (TOTP and
 recovery codes), passkeys, limits on failed logins and on requests per address, a brand (a primary color and a logo), clients that are limited to
-some groups, tokens for your own APIs, email over SMTP for links and forgotten passwords, open sign-up, and logins with other providers (Google, GitHub or any with OpenID Connect). The management API covers users, groups,
-clients, APIs, keys, the brand, who can sign up, the providers, the audit log and a user's own account, and has a Rust client. The opt-in console is a client of that API. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
+some groups, tokens for your own APIs, attributes of users, logins on devices without a browser, clients that nobody registered, email over SMTP for links and forgotten passwords, open sign-up, logins with other providers (Google, GitHub or any with OpenID Connect), and back-channel logout. The management API covers users, groups,
+clients, APIs, attributes, keys, the brand, who can sign up, the providers, the audit log and a user's own account, and has a Rust client. The opt-in console is a client of that API. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
 the GitHub milestones have the order of the work.
 
 ## Principles
@@ -115,9 +115,23 @@ the root `Cargo.toml`.
   one audience: an API, or Identity itself. `resource::resolve` alone picks it, in every grant, and
   `user::allowed_scopes` alone says which scopes a person gets.
 
+- A login on a device without a browser is in `device.rs`, its page in `device/page.rs` and its grant in
+  `exchange/device.rs`. Waiting never writes to the store. The session it opens has a `client_id`, and no browser ever holds it.
+
+- A client that nobody registered is in `document.rs`: its id is the address of its document, and it is a row of `clients` that the
+  authorization endpoint writes. The view `known_clients` alone says which scopes it has, so read clients from the view.
+  `document::is_accepted` says whether the settings still take it.
+
+- What the deployment keeps about users besides the columns of `users` is in `attribute.rs`. `attribute::released` alone says
+  which values a scope gives an app. The scope of an attribute, of an API and a built-in one never share a name.
+
 - `crates/identity/src/api.rs`: what every API handler shares. A handler takes `Administrator` or `Person` as
   an argument to be allowed in, reads its body with `Body` and answers errors with `Problem`. One file in `api/`
   holds the routes of one resource.
+
+- Every call to another server that has to arrive goes through `deliver.rs`: a row of `deliveries`, written in the transaction
+  of what it is about, and made by the instance that leads. A new kind of call is a `deliver::Kind`. Whatever ends a session only
+  deletes its row: a trigger queues the calls. Whatever gives a client a login in a session writes `session_clients`.
 
 - `conformance/`: runs the OpenID conformance suite against the server. Its README has the result and the
   reason for each accepted warning.
