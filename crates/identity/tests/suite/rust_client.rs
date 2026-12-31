@@ -23,6 +23,7 @@ use identity_client::Client;
 use identity_client::Error;
 use identity_client::Page;
 use identity_client::account;
+use identity_client::brand;
 use identity_client::clients;
 use identity_client::events;
 use identity_client::users;
@@ -315,6 +316,7 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
         .grants(vec![clients::Grant::RefreshToken])
         .signing_algorithm(clients::Algorithm::Es256)
         .trusted(false);
+    let brand = brand::Update::new().primary_color("#4f46e5").logo("data:");
     let filter = events::Filter::new()
         .kind("login")
         .actor("1")
@@ -333,6 +335,8 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
         wire(identity.keys().rotate().await),
         wire(identity.events().list(&filter, &page).await),
         wire(identity.contract().await),
+        wire(identity.brand().get().await),
+        wire(identity.brand().update(&brand).await),
     ]
 }
 

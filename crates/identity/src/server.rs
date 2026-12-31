@@ -19,6 +19,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use crate::api;
 use crate::authorize;
 use crate::bootstrap;
+use crate::brand;
 use crate::cleanup;
 use crate::config;
 use crate::consent;
@@ -330,6 +331,7 @@ pub fn router(state: State) -> axum::Router {
         .merge(metric::routes())
         .merge(oauth::routes())
         .merge(page::routes())
+        .merge(brand::routes())
         .merge(login::routes())
         .merge(link::routes())
         .merge(authorize::routes())

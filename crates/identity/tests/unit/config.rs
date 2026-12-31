@@ -6,6 +6,8 @@ use std::time::Duration;
 use identity::backup;
 use identity::config;
 
+use crate::common;
+
 /// The variables of a valid single node, to change one at a time.
 fn variables() -> HashMap<&'static str, String> {
     HashMap::from([
@@ -614,4 +616,91 @@ fn every_setting_is_documented_and_every_documented_setting_exists() {
     ];
 
     assert_eq!(settings_in(&guides.concat()), settings_in(source));
+}
+
+#[test]
+fn settings_file_holds_every_kind_of_value() {
+    let directory = common::TempDir::new();
+    let logo = directory.path().join("logo.svg");
+
+    std::fs::write(&logo, "<svg/>").unwrap();
+
+    let text = format!(
+        "issuer = 'https://id.example.com'\nmaster_key = '{}'\nsession_ttl = 90000\nconsole = true\n\
+        trusted_proxies = ['10.0.0.0/8', 'fd00::/8']\nprimary_color = '#4F46E5'\nlogo = '{}'\n",
+        "ab".repeat(32),
+        logo.display()
+    );
+    let settings = read(&common::settings_file(&directory, &text)).unwrap();
+
+    assert_eq!(settings.issuer, "https://id.example.com");
+    assert_eq!(settings.session_ttl, Duration::from_hours(25));
+    assert!(settings.console);
+    assert_eq!(settings.trusted_proxies.len(), 2);
+    assert_eq!(settings.primary_color.unwrap().as_str(), "#4f46e5");
+    assert_eq!(settings.logo.unwrap().media_type(), "image/svg+xml");
+}
+
+#[test]
+fn variable_wins_over_the_settings_file() {
+    let directory = common::TempDir::new();
+    let mut given = common::settings_file(&directory, "primary_color = '#000000'\nopenapi = true");
+
+    given.extend(variables());
+    given.insert(config::PRIMARY_COLOR, "#ffffff".to_owned());
+
+    // An empty variable is not set, so it wins over nothing.
+    given.insert(config::OPENAPI, String::new());
+
+    let settings = read(&given).unwrap();
+
+    assert_eq!(settings.primary_color.unwrap().as_str(), "#ffffff");
+    assert!(settings.openapi);
+}
+
+#[test]
+fn settings_file_that_cannot_be_used_says_why_and_shows_no_value() {
+    let directory = common::TempDir::new();
+    let cases = [
+        ("primary_colour = '#000000'", "`primary_colour`"),
+        ("Issuer = 'https://id.example.com'", "`Issuer`"),
+        ("config = 'other.toml'", "`config`"),
+        ("session_ttl = 1.5", "`session_ttl`"),
+        ("console = true\nmaster_key = secret-value", "line 2"),
+    ];
+
+    for (text, words) in cases {
+        let error = read(&common::settings_file(&directory, text)).unwrap_err();
+
+        assert_eq!(error.setting(), config::CONFIG, "{text}");
+        assert!(error.to_string().contains(words), "{error}");
+        assert!(!error.to_string().contains("secret-value"), "{error}");
+    }
+
+    let missing = HashMap::from([(config::CONFIG, "/no/such/file.toml".to_owned())]);
+
+    assert_eq!(read(&missing).unwrap_err().setting(), config::CONFIG);
+}
+
+#[test]
+fn brand_that_cannot_be_used_stops_the_start() {
+    for (name, value) in [
+        (config::PRIMARY_COLOR, "red"),
+        (config::LOGO, "/no/such.svg"),
+    ] {
+        let mut variables = variables();
+
+        variables.insert(name, value.to_owned());
+
+        assert_eq!(read(&variables).unwrap_err().setting(), name);
+    }
+}
+
+#[test]
+fn settings_file_knows_every_setting() {
+    let mut known: std::collections::BTreeSet<&str> = config::NAMES.into();
+
+    known.insert(config::CONFIG);
+
+    assert_eq!(settings_in(include_str!("../../src/config.rs")), known);
 }

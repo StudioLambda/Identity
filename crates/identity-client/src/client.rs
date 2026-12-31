@@ -12,6 +12,7 @@ use std::time::Instant;
 use rustls_platform_verifier::BuilderVerifierExt;
 
 use crate::account::Account;
+use crate::brand::Branding;
 use crate::clients::Clients;
 use crate::events::Events;
 use crate::groups::Groups;
@@ -227,6 +228,11 @@ impl Client {
     /// Leads to the audit log.
     pub fn events(&self) -> Events<'_> {
         Events { client: self }
+    }
+
+    /// Leads to the brand of the pages.
+    pub fn brand(&self) -> Branding<'_> {
+        Branding { client: self }
     }
 
     /// Leads to the account of the user whose token this client sends. A client with

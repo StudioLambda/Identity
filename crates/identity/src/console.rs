@@ -19,13 +19,13 @@ use crate::bootstrap;
 use crate::server;
 
 /// The content security policy of the console: only its own files, and calls only to this
-/// server.
+/// server. A `blob:` image is a file that someone just chose, before it is sent.
 ///
 /// The components set their spacing through `style` attributes, so those are allowed. An
 /// inline script is not, and neither is an inline stylesheet, except for an empty one: the
 /// hash is that of no text. The animation library of the toasts adds one, and fills it
 /// through the CSSOM, which only a script that already runs can do.
-pub const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+pub const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
 
 /// The page of the console.
 const PAGE: &str = "index.html";

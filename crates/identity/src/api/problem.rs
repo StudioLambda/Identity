@@ -7,6 +7,7 @@ use axum::middleware;
 use axum::response;
 use axum::response::IntoResponse;
 
+use crate::brand;
 use crate::client;
 use crate::event;
 use crate::key;
@@ -421,6 +422,13 @@ impl From<user::Error> for Problem {
             user::Error::Store(_) => Self::fault(&error),
             _ => Self::conflict(words),
         }
+    }
+}
+
+/// Hides a failure to read or change the brand.
+impl From<brand::Error> for Problem {
+    fn from(error: brand::Error) -> Self {
+        Self::fault(&error)
     }
 }
 

@@ -63,7 +63,7 @@ three as a StatefulSet.
 ## Running it for others
 
 - [Deployment](docs/deployment.md): one instance, three machines, Kubernetes, the proxy, updates and failures.
-- [Configuration](docs/configuration.md): every setting.
+- [Configuration](docs/configuration.md): every setting, the settings file, and your own color and logo.
 - [Backups and recovery](docs/backup.md): what is taken every night, and how to bring a cluster back.
 - [Security](docs/security.md): what Identity protects against, and what it does not.
 - [Load test](load/README.md): what one instance and three can take.

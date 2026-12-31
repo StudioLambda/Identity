@@ -2,9 +2,10 @@
 
 import { startTransition, Suspense, use, useDeferredValue, useState, ViewTransition } from 'react'
 import { browser } from 'react-dom'
-import { Alert, AppShell, Button, Reveal, Sidebar, Toaster } from '@studiolambda/design'
+import { Alert, AppShell, Button, Reveal, Sidebar, Skeleton, Toaster } from '@studiolambda/design'
 import { ApiProvider } from 'console:api/ApiProvider'
 import { request } from 'console:api/request'
+import { readBrand } from 'console:brand/brand'
 import { CurrentPage } from 'console:components/CurrentPage'
 import { Navigation } from 'console:components/Navigation'
 import { PageSkeleton } from 'console:components/PageSkeleton'
@@ -31,7 +32,7 @@ function getSession() {
  */
 function Waiting() {
   return (
-    <AppShell width="app" gap="huge" sidebar={<Sidebar brand="Identity" />}>
+    <AppShell width="app" gap="huge" sidebar={<Sidebar brand={<Skeleton />} />}>
       <PageSkeleton />
     </AppShell>
   )
@@ -58,6 +59,17 @@ function getFirstPerson(session: Session) {
   return firstPerson
 }
 
+let firstBrand: ReturnType<typeof readBrand> | undefined
+
+/**
+ * Reads the brand once until the shell is on screen, for the same reason.
+ */
+function getFirstBrand(session: Session) {
+  firstBrand ??= readBrand(session)
+
+  return firstBrand
+}
+
 /**
  * Props for the Shell component.
  */
@@ -75,10 +87,18 @@ function Shell({ session }: ShellProps) {
   const route = useRoute()
   const { page, id, visit } = useDeferredValue(route)
   const [person, setPerson] = useState(() => getFirstPerson(session))
+  const [brand, setBrand] = useState(() => getFirstBrand(session))
   const allowed = pages.filter(({ isForAdmins }) => session.isAdmin || !isForAdmins)
 
   function toPage(name: string) {
     return allowed.find((page) => page.name === name) ?? accountPage
+  }
+
+  function refresh() {
+    startTransition(function () {
+      setPerson(readPerson(session))
+      setBrand(readBrand(session))
+    })
   }
 
   return (
@@ -89,16 +109,15 @@ function Shell({ session }: ShellProps) {
         <Navigation
           pages={allowed}
           current={toPage(route.page)}
+          issuer={session.issuer}
+          brand={brand}
           person={person}
           onSignOut={session.signOut}
         />
       }>
       <Reveal fallback={<PageSkeleton />}>
         <ViewTransition key={visit} default="none" enter="auto" exit="auto">
-          <ApiProvider
-            page={String(visit)}
-            session={session}
-            onRefresh={() => startTransition(() => setPerson(readPerson(session)))}>
+          <ApiProvider page={String(visit)} session={session} onRefresh={refresh}>
             <CurrentPage page={toPage(page)} id={id} person={person} />
           </ApiProvider>
         </ViewTransition>

@@ -113,6 +113,9 @@ pub(crate) enum Kind {
 
     /// A signing key was deleted.
     KeyDropped,
+
+    /// The primary color or the logo changed.
+    BrandUpdated,
 }
 
 /// Provides the name of each kind.
@@ -147,6 +150,7 @@ impl Kind {
             Self::KeyPrepared => "key_prepared",
             Self::KeyPromoted => "key_promoted",
             Self::KeyDropped => "key_dropped",
+            Self::BrandUpdated => "brand_updated",
         }
     }
 }

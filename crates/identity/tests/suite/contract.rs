@@ -26,6 +26,7 @@ crate::harness![
     every_example_body_is_read,
     examples_follow_their_own_schemas,
     answers_to_an_administrator_follow_their_schemas,
+    answers_about_the_brand_follow_their_schemas,
     answers_to_a_user_follow_their_schemas,
     answers_about_second_factors_follow_their_schemas,
     problems_follow_their_schema,
@@ -303,9 +304,22 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
         ("delete", "/users/{}", vec![user], nothing.clone()),
     ];
 
-    let covered = |path: &str| !path.starts_with("/account") && !is_about_factors(path);
+    let covered =
+        |path: &str| !path.starts_with("/account") && path != "/brand" && !is_about_factors(path);
 
     follow_all(&api, steps, covered).await;
+}
+
+async fn answers_about_the_brand_follow_their_schemas(app: common::App) {
+    let api = common::manager(&app).await;
+    let change = json!({ "primary_color": "#4f46e5" });
+
+    let steps: Vec<(&str, &str, Vec<&str>, Value)> = vec![
+        ("get", "/brand", vec![], Value::Null),
+        ("patch", "/brand", vec![], change),
+    ];
+
+    follow_all(&api, steps, |path| path == "/brand").await;
 }
 
 async fn answers_to_a_user_follow_their_schemas(app: common::App) {

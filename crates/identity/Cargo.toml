@@ -30,6 +30,8 @@ sha2 = { version = "0.11", default-features = false }
 subtle = { version = "2.6", default-features = false }
 thiserror = "2"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros"] }
+# Hiqlite brings it already.
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tower-http = { version = "0.7", default-features = false, features = ["timeout", "limit"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["json", "fmt"] }

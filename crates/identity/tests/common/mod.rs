@@ -7,6 +7,7 @@
     reason = "each test target uses only part of this file, and helpers panic to fail the test"
 )]
 
+use std::collections::HashMap;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -1160,6 +1161,15 @@ pub async fn json(response: http::Response<Body>) -> serde_json::Value {
 /// Returns an email address no other test uses.
 pub fn unique_email() -> String {
     format!("user-{}@example.com", unique())
+}
+
+/// Writes a settings file, and returns the variables of an instance that reads it.
+pub fn settings_file(directory: &TempDir, text: &str) -> HashMap<&'static str, String> {
+    let path = directory.path().join("identity.toml");
+
+    std::fs::write(&path, text).unwrap();
+
+    HashMap::from([(config::CONFIG, path.to_str().unwrap().to_owned())])
 }
 
 /// Returns a client name no other test uses.

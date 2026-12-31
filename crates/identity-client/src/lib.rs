@@ -8,6 +8,7 @@
 //! - [`Client::clients`]: the applications.
 //! - [`Client::keys`]: the signing keys.
 //! - [`Client::events`]: the audit log.
+//! - [`Client::brand`]: the primary color and the logo.
 //! - [`Client::account`]: what users do for themselves, with a token of their own.
 //!
 //! Whatever goes wrong is an [`Error`], and what the server says about it is a [`Problem`].
@@ -37,6 +38,7 @@
 //! ```
 
 pub mod account;
+pub mod brand;
 pub mod client;
 pub mod clients;
 pub mod events;

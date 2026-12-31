@@ -4,8 +4,8 @@
 //! module reads the environment or keeps global state. There are two ways to get one:
 //!
 //! - [`Settings::builder`] takes typed values and does no I/O. Tests use it.
-//! - [`Settings::from_env`] reads the `IDENTITY_*` variables, parses them and feeds the
-//!   builder. The binary uses it.
+//! - [`Settings::from_env`] reads the `IDENTITY_*` variables and the settings file, parses them
+//!   and feeds the builder. The binary uses it.
 //!
 //! Both end in [`Builder::build`], which checks every rule at once and returns an [`Error`]
 //! that names the offending setting by its environment variable.
@@ -13,14 +13,30 @@
 use std::fmt;
 use std::net::IpAddr;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
 use crate::backup;
+use crate::brand;
 use crate::password;
 use crate::secret;
 use crate::user;
+
+mod file;
+
+/// The variable that names the settings file, which holds any of the other settings. A variable
+/// wins over the file.
+pub const CONFIG: &str = "IDENTITY_CONFIG";
+
+/// The variable that holds the primary color of the pages, as `#rrggbb`. When it is set, nobody
+/// can change the color in the console.
+pub const PRIMARY_COLOR: &str = "IDENTITY_PRIMARY_COLOR";
+
+/// The variable that holds the path of the logo of the pages, an SVG or a PNG. When it is set,
+/// nobody can change the logo in the console.
+pub const LOGO: &str = "IDENTITY_LOGO";
 
 /// The variable that holds the directory of the embedded store.
 pub const DATA_DIR: &str = "IDENTITY_DATA_DIR";
@@ -132,6 +148,48 @@ pub const BACKUP_S3_SECRET_KEY: &str = "IDENTITY_BACKUP_S3_SECRET_KEY";
 
 /// The variable that names the backup to start from. See [`backup::Source`].
 pub const RESTORE: &str = "IDENTITY_RESTORE";
+
+/// Every setting that a variable or the settings file can hold: all but [`CONFIG`], which says
+/// where that file is.
+pub const NAMES: [&str; 37] = [
+    DATA_DIR,
+    ISSUER,
+    LISTEN,
+    MASTER_KEY,
+    ACCESS_TOKEN_TTL,
+    AUTHORIZATION_CODE_TTL,
+    SESSION_TTL,
+    SESSION_IDLE_TTL,
+    TRUSTED_PROXIES,
+    CORS_ORIGINS,
+    REQUEST_BODY_LIMIT,
+    REQUEST_TIMEOUT,
+    ADDRESS_REQUEST_LIMIT,
+    CLEANUP_INTERVAL,
+    CLEANUP_BATCH_SIZE,
+    EVENT_RETENTION,
+    KEY_ROTATION_INTERVAL,
+    NODE_ID,
+    BOOTSTRAP_EMAIL,
+    BOOTSTRAP_CLIENT_SECRET,
+    CONSOLE,
+    OPENAPI,
+    ADMIN_SECOND_FACTOR,
+    NODES,
+    SECRET_RAFT,
+    SECRET_STORE,
+    STORE_DRAIN,
+    BACKUP_SCHEDULE,
+    BACKUP_RETENTION,
+    BACKUP_S3_ENDPOINT,
+    BACKUP_S3_BUCKET,
+    BACKUP_S3_REGION,
+    BACKUP_S3_ACCESS_KEY,
+    BACKUP_S3_SECRET_KEY,
+    RESTORE,
+    PRIMARY_COLOR,
+    LOGO,
+];
 
 /// The variable the operating system or Kubernetes sets to the host name.
 ///
@@ -862,6 +920,12 @@ pub struct Settings {
     /// Whether an administrator needs a login with a second factor to manage Identity.
     pub admin_second_factor: bool,
 
+    /// The primary color of the pages, or `None` when administrators choose it.
+    pub primary_color: Option<brand::Color>,
+
+    /// The logo of the pages, or `None` when administrators choose it.
+    pub logo: Option<brand::Logo>,
+
     /// How long a signing key signs before a rotation prepares its successor. Zero turns
     /// the schedule off: keys then rotate only when someone starts a rotation.
     pub key_rotation_interval: Duration,
@@ -931,6 +995,8 @@ impl Settings {
             console: false,
             openapi: false,
             admin_second_factor: DEFAULT_ADMIN_SECOND_FACTOR,
+            primary_color: None,
+            logo: None,
             key_rotation_interval: DEFAULT_KEY_ROTATION_INTERVAL,
             key_promotion_delay: DEFAULT_KEY_PROMOTION_DELAY,
             key_retirement_delay: DEFAULT_KEY_RETIREMENT_DELAY,
@@ -965,7 +1031,8 @@ impl Settings {
     /// Builds the settings from variables that `lookup` returns by name.
     ///
     /// This is [`Self::from_env`] with the environment passed in, so a test can supply its
-    /// own variables without touching the process. An empty value counts as not set.
+    /// own variables without touching the process. An empty value counts as not set, and what
+    /// is not set is looked up in the file that [`CONFIG`] names.
     ///
     /// # Errors
     ///
@@ -991,6 +1058,14 @@ impl Settings {
     /// # Ok::<(), config::Error>(())
     /// ```
     pub fn from_variables(lookup: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let given = |name: &str| lookup(name).filter(|value| !value.trim().is_empty());
+
+        let file = match given(CONFIG) {
+            Some(path) => file::File::read(Path::new(path.trim()))?,
+            None => file::File::default(),
+        };
+
+        let lookup = |name: &str| given(name).or_else(|| file.get(name));
         let variables = Variables { lookup: &lookup };
         let data_dir = variables
             .text(DATA_DIR)
@@ -1073,6 +1148,16 @@ impl Settings {
             builder = builder.admin_second_factor(required);
         }
 
+        let reason = brand::InvalidColor.to_string();
+
+        if let Some(color) = variables.parsed(PRIMARY_COLOR, &reason)? {
+            builder = builder.primary_color(color);
+        }
+
+        if let Some(logo) = variables.logo()? {
+            builder = builder.logo(logo);
+        }
+
         for network in variables.list(TRUSTED_PROXIES) {
             builder = builder.trusted_proxy(network.parse()?);
         }
@@ -1146,6 +1231,20 @@ impl Variables<'_> {
             .filter(|item| !item.is_empty())
             .map(str::to_owned)
             .collect()
+    }
+
+    /// Reads the file of the logo, or `None` when [`LOGO`] is not set.
+    fn logo(&self) -> Result<Option<brand::Logo>> {
+        let Some(path) = self.text(LOGO) else {
+            return Ok(None);
+        };
+
+        let bytes = std::fs::read(&path)
+            .map_err(|error| InvalidError::new(LOGO, format!("cannot be read: {path}: {error}")))?;
+        let logo =
+            brand::Logo::new(bytes).map_err(|error| InvalidError::new(LOGO, error.to_string()))?;
+
+        Ok(Some(logo))
     }
 
     /// Reads when backups are taken, how long they are kept and where a copy goes.
@@ -1310,6 +1409,12 @@ pub struct Builder {
 
     /// See [`Settings::admin_second_factor`].
     admin_second_factor: bool,
+
+    /// See [`Settings::primary_color`].
+    primary_color: Option<brand::Color>,
+
+    /// See [`Settings::logo`].
+    logo: Option<brand::Logo>,
 
     /// See [`Settings::key_rotation_interval`].
     key_rotation_interval: Duration,
@@ -1754,6 +1859,51 @@ impl Builder {
         self
     }
 
+    /// Fixes the primary color of the pages. The default is to let administrators choose it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let settings = config::Settings::builder("data", "https://id.example.com")
+    ///     .master_key(config::MasterKey::new([7; 32]))
+    ///     .primary_color("#4f46e5".parse()?)
+    ///     .build()?;
+    ///
+    /// assert!(settings.primary_color.is_some());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn primary_color(mut self, color: brand::Color) -> Self {
+        self.primary_color = Some(color);
+
+        self
+    }
+
+    /// Fixes the logo of the pages. The default is to let administrators choose it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::brand;
+    /// use identity::config;
+    ///
+    /// let settings = config::Settings::builder("data", "https://id.example.com")
+    ///     .master_key(config::MasterKey::new([7; 32]))
+    ///     .logo(brand::Logo::new(b"<svg/>".to_vec())?)
+    ///     .build()?;
+    ///
+    /// assert!(settings.logo.is_some());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn logo(mut self, logo: brand::Logo) -> Self {
+        self.logo = Some(logo);
+
+        self
+    }
+
     /// Sets how much work hashing one password is. The default is the OWASP minimum,
     /// [`password::Cost::default`]. Raising it upgrades each user at their next login.
     ///
@@ -2010,6 +2160,8 @@ impl Builder {
             console: self.console,
             openapi: self.openapi,
             admin_second_factor: self.admin_second_factor,
+            primary_color: self.primary_color,
+            logo: self.logo,
             key_rotation_interval: self.key_rotation_interval,
             key_promotion_delay: self.key_promotion_delay,
             key_retirement_delay: self.key_retirement_delay,

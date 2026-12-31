@@ -8,8 +8,8 @@ the HTTP server, the container image, key storage and rotation, JWKS, discovery,
 groups, passwords, sessions, the login page, one-time links, the first administrator, clients, the
 authorization code flow with PKCE, refresh tokens, client credentials, consent, UserInfo, revocation,
 introspection, logout, the cleanup of expired rows, scheduled key rotation, a second factor at login (TOTP and
-recovery codes), passkeys, and limits on failed logins and on requests per address. The management API covers users, groups,
-clients, keys, the audit log and a user's own account, and has a Rust client. The opt-in console is a client of that API. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
+recovery codes), passkeys, and limits on failed logins and on requests per address, and a brand (a primary color and a logo). The management API covers users, groups,
+clients, keys, the brand, the audit log and a user's own account, and has a Rust client. The opt-in console is a client of that API. The [implementation plan](https://claude.ai/artifact/FMWkm3AE839tUh2tbw5Ng7) has the design, and
 the GitHub milestones have the order of the work.
 
 ## Principles
@@ -53,6 +53,8 @@ say so to change one.
 | Migrations        | At start, through the Raft log, once for the cluster      | An embedded store has no database for a separate command to connect to        |
 | TLS               | Terminated by the proxy. Identity listens on plain HTTP   | Fewer dependencies and a smaller image                                        |
 | HTTP client       | reqwest with rustls and ring, in the Rust client only     | The most used, and ring is already built. aws-lc would be a second one        |
+| Settings          | Variables, or one TOML file with the same names           | One list of settings. A variable wins, so secrets can stay out of the file    |
+| Brand             | Fixed when it is in the settings, else in the console     | Simple either way. Fixing it keeps a stolen administrator from changing it   |
 | OpenAPI           | Made from the handlers with utoipa, served with a setting | Erik chose it over a file to keep up. Three small crates                      |
 
 Defaults with no specification behind them, free to change: access tokens of 5 minutes, codes of 60 seconds,
@@ -88,6 +90,11 @@ the root `Cargo.toml`.
   handler and of the fields it reads and answers. `api/contract.rs` adds what they share, and the server serves it
   when `IDENTITY_OPENAPI` is `true`. In `ui`, `npm run typecheck` and `npm run dev` have Cargo write it, check it, and
   write the types of the console from it. Those are never committed.
+
+- The brand is one CSS variable, `--λ-color-primary` of Design, and one logo. `brand.rs` serves both to the public
+  pages as `/assets/brand.css`, which nobody caches, and the console reads them from the API. So a change is on every page
+  at once. Design derives the readable colors from it: never add a second color here.
+- A new setting is a constant in `config.rs`, in its list `NAMES`, and the settings file has it with that.
 
 - `crates/identity/src/api.rs`: what every API handler shares. A handler takes `Administrator` or `Person` as
   an argument to be allowed in, reads its body with `Body` and answers errors with `Problem`. One file in `api/`

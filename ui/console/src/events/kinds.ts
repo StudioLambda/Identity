@@ -30,6 +30,7 @@ export const kinds = [
   'key_prepared',
   'key_promoted',
   'key_dropped',
+  'brand_updated',
 ] as const
 
 /**
