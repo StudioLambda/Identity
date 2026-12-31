@@ -144,6 +144,9 @@ pub(crate) enum Kind {
     /// The primary color or the logo changed.
     BrandUpdated,
 
+    /// An administrator changed who can make an account.
+    SignUpUpdated,
+
     /// A message went out by email.
     EmailSent,
 
@@ -193,6 +196,7 @@ impl Kind {
             Self::KeyDropped => "key_dropped",
             Self::SecretsResealed => "secrets_resealed",
             Self::BrandUpdated => "brand_updated",
+            Self::SignUpUpdated => "sign_up_updated",
             Self::EmailSent => "email_sent",
             Self::EmailFailed => "email_failed",
         }

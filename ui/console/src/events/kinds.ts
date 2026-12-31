@@ -40,6 +40,7 @@ export const kinds = [
   'key_dropped',
   'secrets_resealed',
   'brand_updated',
+  'sign_up_updated',
   'email_sent',
   'email_failed',
 ] as const

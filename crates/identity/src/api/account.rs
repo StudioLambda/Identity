@@ -392,7 +392,7 @@ async fn change_email(
 
     let token = mailbox::issue(state.store(), &person.user, &person.session, &email, now).await?;
     let letter = mail::Letter {
-        user_id: id.clone(),
+        user_id: Some(id.clone()),
         to: email,
         message: mail::Message::Confirm(mailbox::url(state.settings(), &token)),
     };

@@ -18,13 +18,19 @@ interface LoginPageProps {
    * Whether a link to set a new password can be sent by email.
    */
   readonly can_recover: boolean
+
+  /**
+   * Whether people make accounts on their own here.
+   */
+  readonly can_sign_up: boolean
 }
 
 /**
  * Renders the form for the address and the password.
  */
 export function LoginPage(props: LoginPageProps) {
-  const { error, csrf, email, return_to, has_passkeys, can_recover } = props
+  const { error, csrf, email, return_to, has_passkeys, can_recover, can_sign_up } = props
+  const signUp = return_to === '' ? '/sign-up' : `/sign-up?${new URLSearchParams({ return_to })}`
 
   return (
     <Page media={<Person />} title="Welcome" description="Sign in to continue." error={error}>
@@ -60,9 +66,10 @@ export function LoginPage(props: LoginPageProps) {
             Sign in with a passkey
           </PasskeyForm>
         )}
-        {can_recover && (
-          <Stack align="center">
-            <Link href="/forgot-password">Forgot your password?</Link>
+        {(can_recover || can_sign_up) && (
+          <Stack align="center" gap="small">
+            {can_recover && <Link href="/forgot-password">Forgot your password?</Link>}
+            {can_sign_up && <Link href={signUp}>Create an account</Link>}
           </Stack>
         )}
       </Stack>

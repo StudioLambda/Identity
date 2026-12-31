@@ -53,6 +53,7 @@ struct View {
     /// - APIs: `api_created`, `api_updated`, `api_deleted`
     /// - Keys: `key_prepared`, `key_promoted`, `key_dropped`, `secrets_resealed`
     /// - Brand: `brand_updated`
+    /// - Sign-up: `sign_up_updated`
     /// - Email: `email_sent`, `email_failed`
     kind: String,
 

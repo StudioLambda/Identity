@@ -161,7 +161,7 @@ async fn try_recover(state: server::State, email: &str, address: &str) -> Result
 
     let url = link::url(state.settings(), issued.token.expose());
     let letter = mail::Letter {
-        user_id: user.id,
+        user_id: Some(user.id),
         to: user.email,
         message: mail::Message::Recovery(url),
     };

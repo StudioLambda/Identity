@@ -22,6 +22,7 @@ use crate::password;
 use crate::quota;
 use crate::resource;
 use crate::session;
+use crate::sign_up;
 use crate::throttle;
 use crate::totp;
 use crate::user;
@@ -448,6 +449,13 @@ impl From<brand::Error> for Problem {
 /// Hides a failure to make the link of an address.
 impl From<mailbox::Error> for Problem {
     fn from(error: mailbox::Error) -> Self {
+        Self::fault(&error)
+    }
+}
+
+/// Hides a failure to read or change who can make an account.
+impl From<sign_up::Error> for Problem {
+    fn from(error: sign_up::Error) -> Self {
         Self::fault(&error)
     }
 }
