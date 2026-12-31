@@ -45,6 +45,7 @@ pub mod contract;
 mod events;
 mod factors;
 mod groups;
+mod instance;
 mod keys;
 pub(crate) mod problem;
 mod users;
@@ -92,6 +93,7 @@ fn resources() -> OpenApiRouter<server::State> {
         .merge(events::routes())
         .merge(factors::routes())
         .merge(groups::routes())
+        .merge(instance::routes())
         .merge(keys::routes())
         .merge(users::routes())
 }

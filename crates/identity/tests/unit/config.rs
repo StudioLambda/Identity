@@ -704,3 +704,58 @@ fn settings_file_knows_every_setting() {
 
     assert_eq!(settings_in(include_str!("../../src/config.rs")), known);
 }
+
+#[test]
+fn mail_server_needs_its_address_and_its_sender_together() {
+    let mut variables = variables();
+
+    assert!(read(&variables).unwrap().mail_server.is_none());
+
+    variables.insert(config::SMTP_URL, "smtps://mail.example.com".to_owned());
+
+    let error = read(&variables).unwrap_err().to_string();
+
+    assert!(error.contains(config::EMAIL_FROM), "{error}");
+
+    variables.insert(config::EMAIL_FROM, "Example <id@example.com>".to_owned());
+
+    assert!(read(&variables).unwrap().mail_server.is_some());
+
+    variables.insert(config::SMTP_USERNAME, "identity".to_owned());
+
+    let error = read(&variables).unwrap_err().to_string();
+
+    assert!(error.contains(config::SMTP_PASSWORD), "{error}");
+}
+
+#[test]
+fn mail_server_rejects_what_it_cannot_use() {
+    for (url, from, setting) in [
+        ("mail.example.com", "id@example.com", config::SMTP_URL),
+        (
+            "https://mail.example.com",
+            "id@example.com",
+            config::SMTP_URL,
+        ),
+        (
+            "smtp://a:b@mail.example.com",
+            "id@example.com",
+            config::SMTP_URL,
+        ),
+        (
+            "smtps://mail.example.com?tls=none",
+            "id@example.com",
+            config::SMTP_URL,
+        ),
+        ("smtps://mail.example.com", "nobody", config::EMAIL_FROM),
+    ] {
+        let mut variables = variables();
+
+        variables.insert(config::SMTP_URL, url.to_owned());
+        variables.insert(config::EMAIL_FROM, from.to_owned());
+
+        let error = read(&variables).unwrap_err().to_string();
+
+        assert!(error.contains(setting), "{url} {from}: {error}");
+    }
+}

@@ -21,6 +21,9 @@
   the secrets of authenticator apps are sealed with the master key. Names, email addresses and the audit log can be read in it.
 - **Calls to the machines next to it.** Identity calls other servers only at public addresses, checked after the name is
   resolved, and at the networks in `IDENTITY_OUTBOUND_NETWORKS`. It follows no redirect.
+- **Asking who has an account.** The "Forgot your password?" page gives every address the same answer in the same time.
+  One person gets at most three links an hour, whoever asks. A link sets a password and signs nobody in, so a second
+  factor still counts.
 - **A listener between instances.** Their traffic is encrypted with TLS, and no instance joins without two shared secrets.
 
 `crates/identity/tests/suite/security.rs` attacks the server the way RFC 9700 describes, and the conformance suite of the OpenID

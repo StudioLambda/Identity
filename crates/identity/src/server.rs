@@ -25,12 +25,14 @@ use crate::config;
 use crate::consent;
 use crate::cors;
 use crate::exchange;
+use crate::forgot;
 use crate::introspect;
 use crate::key;
 use crate::limiter;
 use crate::link;
 use crate::login;
 use crate::logout;
+use crate::mail;
 use crate::metric;
 use crate::oauth;
 use crate::outbound;
@@ -157,6 +159,9 @@ pub struct State {
     /// The one way to call other servers.
     outbound: outbound::Client,
 
+    /// Sends email, when the settings have a mail server.
+    mailer: mail::Mailer,
+
     /// The requests of each client address, or `None` when they are not limited.
     limiter: Option<limiter::Limiter>,
 
@@ -184,6 +189,7 @@ impl State {
         let passwords = password::Hasher::new(settings.password_cost.clone());
         let per_minute = NonZeroU32::new(settings.address_request_limit);
         let outbound = outbound::Client::new(&settings.outbound_networks);
+        let mailer = mail::Mailer::new(settings.mail_server.clone(), &settings.issuer);
 
         Self {
             settings,
@@ -191,6 +197,7 @@ impl State {
             keys,
             passwords,
             outbound,
+            mailer,
             limiter: per_minute.map(limiter::Limiter::new),
             metrics: metric::Registry::new(),
         }
@@ -282,6 +289,21 @@ impl State {
         &self.passwords
     }
 
+    /// Returns what sends the email of this deployment.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(state: identity::server::State) {
+    /// if state.mailer().is_on() {
+    ///     println!("people can reset their password");
+    /// }
+    /// # }
+    /// ```
+    pub fn mailer(&self) -> &mail::Mailer {
+        &self.mailer
+    }
+
     /// Returns the client that every call to another server goes through.
     ///
     /// # Examples
@@ -353,6 +375,7 @@ pub fn router(state: State) -> axum::Router {
         .merge(brand::routes())
         .merge(login::routes())
         .merge(link::routes())
+        .merge(forgot::routes())
         .merge(authorize::routes())
         .merge(exchange::routes())
         .merge(consent::routes())

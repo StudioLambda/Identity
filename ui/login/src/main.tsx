@@ -1,6 +1,7 @@
 import { type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ConsentPage } from 'login:pages/ConsentPage'
+import { ForgotPasswordPage } from 'login:pages/ForgotPasswordPage'
 import { ForwardPage } from 'login:pages/ForwardPage'
 import { LoginPage } from 'login:pages/LoginPage'
 import { NoAccessPage } from 'login:pages/NoAccessPage'
@@ -16,6 +17,7 @@ import '@studiolambda/design/styles.css'
  */
 const pages = {
   'consent': ConsentPage,
+  'forgot-password': ForgotPasswordPage,
   'forward': ForwardPage,
   'login': LoginPage,
   'no-access': NoAccessPage,

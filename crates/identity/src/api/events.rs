@@ -52,6 +52,7 @@ struct View {
     /// - Clients: `client_created`, `client_updated`, `client_deleted`, `client_secret_rotated`
     /// - Keys: `key_prepared`, `key_promoted`, `key_dropped`
     /// - Brand: `brand_updated`
+    /// - Email: `email_sent`, `email_failed`
     kind: String,
 
     /// The id of the user or client who did it, or `null` when that is not known or nobody did.

@@ -1,7 +1,7 @@
 //! One-time links that let a user set a password.
 //!
-//! Identity sends no email. An administrator asks the API for a link, and delivers it:
-//! an invite for a new user, or a recovery link for one who lost their password.
+//! An administrator asks the API for a link: an invite for a new user, or a recovery link for
+//! one who lost their password. They deliver it, or Identity sends it by email.
 //!
 //! - [`issue`] makes a link for a user, and [`url`] is the address to hand over.
 //! - [`find`] tells whether a link can still be used.
@@ -256,14 +256,47 @@ pub async fn issue(
     purpose: Purpose,
     now: i64,
 ) -> Result<Issued> {
+    insert(store, user_id, purpose, None, now).await
+}
+
+/// Makes a link that Identity sends to the address of the user. Using it proves that the
+/// user reads that address, which a link that somebody else saw does not.
+pub(crate) async fn issue_by_email(
+    store: &store::Store,
+    user: &user::User,
+    purpose: Purpose,
+    now: i64,
+) -> Result<Issued> {
+    insert(store, &user.id, purpose, Some(&user.email), now).await
+}
+
+/// Takes back a link that could not be delivered.
+pub(crate) async fn withdraw(store: &store::Store, token: &secret::Token) -> Result<()> {
+    let delete = sql!("DELETE FROM links WHERE token_digest = ?1");
+    let deleted = store
+        .client()
+        .execute(delete, params!(token.digest().to_hex()))
+        .await;
+
+    deleted.map(|_| ()).map_err(Error::Store)
+}
+
+/// Writes a new link and removes the open ones of the user.
+async fn insert(
+    store: &store::Store,
+    user_id: &str,
+    purpose: Purpose,
+    emailed_to: Option<&str>,
+    now: i64,
+) -> Result<Issued> {
     let token = secret::Token::generate()?;
     let lifetime = i64::try_from(purpose.ttl().as_secs()).unwrap_or(i64::MAX);
     let expires_at = now.saturating_add(lifetime);
     let close = sql!("DELETE FROM links WHERE user_id = ?1 AND used_at IS NULL");
 
     let insert = sql!(
-        "INSERT INTO links (token_digest, user_id, purpose, created_at, expires_at)
-        VALUES (?1, ?2, ?3, ?4, ?5)"
+        "INSERT INTO links (token_digest, user_id, purpose, created_at, expires_at, emailed_to)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
     );
 
     let parameters = params!(
@@ -271,7 +304,8 @@ pub async fn issue(
         user_id.to_owned(),
         purpose.as_str(),
         now,
-        expires_at
+        expires_at,
+        emailed_to.map(str::to_owned)
     );
 
     let batch = vec![(close, params!(user_id.to_owned())), (insert, parameters)];
@@ -385,7 +419,12 @@ pub async fn redeem(
     let digest = secret::Digest::of(token).to_hex();
 
     let set_password = sql!(
-        "UPDATE users SET password_hash = ?3, updated_at = ?1
+        "UPDATE users
+        SET password_hash = ?3, updated_at = ?1,
+            email_verified = CASE
+                WHEN email = (SELECT emailed_to FROM links WHERE token_digest = ?2) THEN 1
+                ELSE email_verified
+            END
         WHERE id = (
             SELECT user_id FROM links
             WHERE token_digest = ?2 AND used_at IS NULL AND expires_at > ?1

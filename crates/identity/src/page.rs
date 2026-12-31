@@ -25,6 +25,7 @@ use crate::grant;
 use crate::link;
 use crate::passkey;
 use crate::password;
+use crate::quota;
 use crate::secret;
 use crate::server;
 use crate::session;
@@ -137,6 +138,10 @@ pub enum Error {
     /// The failed logins of an account could not be read or written.
     #[error(transparent)]
     Throttle(#[from] throttle::Error),
+
+    /// A use could not be counted.
+    #[error(transparent)]
+    Quota(#[from] quota::Error),
 
     /// A second factor could not be read or checked.
     #[error(transparent)]

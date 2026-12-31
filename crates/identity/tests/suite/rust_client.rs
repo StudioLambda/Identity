@@ -282,6 +282,7 @@ async fn call_people(identity: &Client) -> Vec<Value> {
         wire(users.end_sessions("1").await),
         wire(users.end_session("1", "2").await),
         wire(users.link("1", users::Purpose::Invite).await),
+        wire(users.send_link("1", users::Purpose::Recovery).await),
         wire(users.factors("1").await),
         wire(users.remove_factor("1", "2").await),
         wire(groups.list(&page).await),
@@ -338,6 +339,7 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
         wire(identity.keys().rotate().await),
         wire(identity.events().list(&filter, &page).await),
         wire(identity.contract().await),
+        wire(identity.instance().await),
         wire(identity.brand().get().await),
         wire(identity.brand().update(&brand).await),
     ]
@@ -565,7 +567,7 @@ async fn manage_people(app: &common::App, identity: &Client) {
     let link = users.link(&user.id, users::Purpose::Invite).await.unwrap();
     let session = common::session_of(&app.store, &user.id).await.session;
 
-    assert!(link.url.contains("/link"), "{}", link.url);
+    assert!(link.url.unwrap().contains("/link"));
     assert_eq!(
         users.sessions(&user.id, &page).await.unwrap().data[0].id,
         session.id

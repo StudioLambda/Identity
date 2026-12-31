@@ -83,6 +83,9 @@ pub struct Removed {
 
     /// Challenges for a passkey that nobody answered in time.
     pub passkey_ceremonies: usize,
+
+    /// Counts of [`crate::quota`] whose window is over.
+    pub quotas: usize,
 }
 
 /// Provides the sum, for the log.
@@ -97,7 +100,8 @@ impl Removed {
     pub fn total(&self) -> usize {
         let grants = self.authorization_codes + self.refresh_tokens;
 
-        let rows = self.links + self.sessions + self.throttles + self.passkey_ceremonies;
+        let rows =
+            self.links + self.sessions + self.throttles + self.passkey_ceremonies + self.quotas;
 
         grants + rows + self.events
     }
@@ -169,6 +173,11 @@ pub async fn run_once(
             (SELECT id FROM passkey_ceremonies WHERE expires_at <= ?1 LIMIT ?2)"
     );
 
+    let quotas = sql!(
+        "DELETE FROM quotas WHERE key IN
+            (SELECT key FROM quotas WHERE resets_at <= ?1 LIMIT ?2)"
+    );
+
     let forget = i64::try_from(throttle::FORGET_AFTER.as_secs()).unwrap_or(i64::MAX);
     let forgotten = now.saturating_sub(forget);
 
@@ -181,6 +190,7 @@ pub async fn run_once(
         sessions: drain(store, sessions, || params!(now, batch, idle_since), batch).await?,
         throttles: drain(store, throttles, || params!(forgotten, batch), batch).await?,
         passkey_ceremonies: drain(store, passkey_ceremonies, || params!(now, batch), batch).await?,
+        quotas: drain(store, quotas, || params!(now, batch), batch).await?,
         events: match oldest_event(settings, now) {
             Some(oldest) => drain(store, events, || params!(oldest, batch), batch).await?,
             None => 0,

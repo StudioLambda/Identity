@@ -15,6 +15,7 @@ use identity::config;
 use identity::grant;
 use identity::link;
 use identity::passkey;
+use identity::quota;
 use identity::session;
 use identity::store;
 use identity::throttle;
@@ -33,7 +34,8 @@ crate::harness![
     rows_of_now_are_never_removed,
     single_node_leads_and_cleans_in_the_background,
     failed_login_count_is_removed_when_it_is_forgotten_and_not_before,
-    unanswered_passkey_challenges_are_removed
+    unanswered_passkey_challenges_are_removed,
+    a_quota_is_removed_once_its_window_is_over,
 ];
 
 /// A store that one test has to itself.
@@ -503,4 +505,26 @@ async fn unanswered_passkey_challenges_are_removed(_app: common::App) {
 
         assert_eq!(rows, left);
     }
+}
+
+async fn a_quota_is_removed_once_its_window_is_over(_app: common::App) {
+    let app = Private::open().await;
+    let now = store::now();
+    let hourly = quota::Quota {
+        most: 1,
+        window: Duration::from_hours(1),
+    };
+
+    assert!(quota::take(&app.store, "a", hourly, now).await.unwrap());
+    assert!(!quota::take(&app.store, "a", hourly, now).await.unwrap());
+
+    let early = cleanup::run_once(&app.store, &settings(500), now + 3_599)
+        .await
+        .unwrap();
+    let late = cleanup::run_once(&app.store, &settings(500), now + 3_600)
+        .await
+        .unwrap();
+
+    assert_eq!((early.quotas, late.quotas), (0, 1));
+    assert!(quota::take(&app.store, "a", hourly, now).await.unwrap());
 }

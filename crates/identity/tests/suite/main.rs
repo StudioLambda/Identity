@@ -24,6 +24,7 @@ mod contract;
 mod event;
 mod exchange;
 mod factors;
+mod forgot;
 mod grant;
 mod introspect;
 mod key;
@@ -31,6 +32,7 @@ mod limiter;
 mod link;
 mod login;
 mod logout;
+mod mail;
 mod management;
 mod metric;
 mod oauth;
@@ -75,6 +77,7 @@ fn main() -> std::process::ExitCode {
         event::cases(),
         exchange::cases(),
         factors::cases(),
+        forgot::cases(),
         grant::cases(),
         introspect::cases(),
         key::cases(),
@@ -82,6 +85,7 @@ fn main() -> std::process::ExitCode {
         link::cases(),
         login::cases(),
         logout::cases(),
+        mail::cases(),
         management::cases(),
         metric::cases(),
         oauth::cases(),

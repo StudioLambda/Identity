@@ -12,6 +12,7 @@ use crate::client;
 use crate::event;
 use crate::key;
 use crate::link;
+use crate::mail;
 use crate::page;
 use crate::passkey;
 use crate::password;
@@ -47,6 +48,9 @@ pub(crate) enum Kind {
     /// What is stored does not allow the change.
     Conflict,
 
+    /// The mail server did not take a message.
+    EmailFailed,
+
     /// The body is over the limit.
     TooLarge,
 
@@ -69,7 +73,7 @@ pub(crate) enum Kind {
 /// Provides what each kind is on the wire.
 impl Kind {
     /// Every kind, in the order of the contract.
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Malformed,
         Self::Unauthenticated,
         Self::Forbidden,
@@ -77,6 +81,7 @@ impl Kind {
         Self::NotFound,
         Self::MethodNotAllowed,
         Self::Conflict,
+        Self::EmailFailed,
         Self::TooLarge,
         Self::Invalid,
         Self::Throttled,
@@ -100,6 +105,7 @@ impl Kind {
             Self::NotFound => "not-found",
             Self::MethodNotAllowed => "method-not-allowed",
             Self::Conflict => "conflict",
+            Self::EmailFailed => "email-failed",
             Self::TooLarge => "too-large",
             Self::Invalid => "invalid",
             Self::Throttled => "throttled",
@@ -119,6 +125,7 @@ impl Kind {
             Self::NotFound => "There is nothing here",
             Self::MethodNotAllowed => "The method is not allowed here",
             Self::Conflict => "What is stored does not allow this",
+            Self::EmailFailed => "The mail server did not take the message",
             Self::TooLarge => "The body is too large",
             Self::Invalid => "A field is not valid",
             Self::Throttled => "Too many tries, wait a moment",
@@ -137,6 +144,7 @@ impl Kind {
             Self::NotFound => http::StatusCode::NOT_FOUND,
             Self::MethodNotAllowed => http::StatusCode::METHOD_NOT_ALLOWED,
             Self::Conflict => http::StatusCode::CONFLICT,
+            Self::EmailFailed => http::StatusCode::BAD_GATEWAY,
             Self::TooLarge => http::StatusCode::PAYLOAD_TOO_LARGE,
             Self::Invalid => http::StatusCode::UNPROCESSABLE_ENTITY,
             Self::Throttled => http::StatusCode::TOO_MANY_REQUESTS,
@@ -443,6 +451,19 @@ impl From<event::Error> for Problem {
 impl From<link::Error> for Problem {
     fn from(error: link::Error) -> Self {
         Self::fault(&error)
+    }
+}
+
+/// A message that was not sent. The log of the instance has what the mail server said.
+impl From<mail::Error> for Problem {
+    fn from(error: mail::Error) -> Self {
+        let words = error.to_string();
+
+        match error {
+            mail::Error::Off => Self::conflict(words),
+            mail::Error::Address(_) => Self::invalid("email", words),
+            _ => Self::new(Kind::EmailFailed).with_detail(words),
+        }
     }
 }
 

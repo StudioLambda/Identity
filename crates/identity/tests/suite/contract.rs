@@ -185,6 +185,11 @@ fn id_of(value: &Value) -> &str {
     value["id"].as_str().unwrap()
 }
 
+/// Tells whether a path answers about the deployment itself, to anyone.
+fn is_public(path: &str) -> bool {
+    path == "/brand" || path == "/instance"
+}
+
 /// Follows one step after the other, and checks that together they are every operation of the
 /// contract whose path is `covered`. So one that is added there has to be added here too.
 async fn follow_all(
@@ -282,7 +287,7 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
 
     let covered = |path: &str| {
         !path.starts_with("/account")
-            && path != "/brand"
+            && !is_public(path)
             && !is_about_factors(path)
             && !is_about_clients(path)
     };
@@ -341,9 +346,10 @@ async fn answers_about_the_brand_follow_their_schemas(app: common::App) {
     let steps: Vec<(&str, &str, Vec<&str>, Value)> = vec![
         ("get", "/brand", vec![], Value::Null),
         ("patch", "/brand", vec![], change),
+        ("get", "/instance", vec![], Value::Null),
     ];
 
-    follow_all(&api, steps, |path| path == "/brand").await;
+    follow_all(&api, steps, is_public).await;
 }
 
 async fn answers_to_a_user_follow_their_schemas(app: common::App) {
