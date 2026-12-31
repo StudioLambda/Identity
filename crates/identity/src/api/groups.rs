@@ -11,9 +11,11 @@ use super::List;
 use super::Paging;
 use super::Problem;
 use super::Time;
+use super::clients;
 use super::contract::Conflict;
 use super::contract::Id;
 use super::users;
+use crate::client;
 use crate::event;
 use crate::server;
 use crate::store;
@@ -25,6 +27,7 @@ pub(super) fn routes() -> OpenApiRouter<server::State> {
         .routes(routes!(list, create))
         .routes(routes!(show, update, remove))
         .routes(routes!(members))
+        .routes(routes!(limited_clients))
         .routes(routes!(add_member, remove_member))
 }
 
@@ -200,7 +203,7 @@ async fn update(
 
 /// Delete a group
 ///
-/// Its members stay. The group `admins` cannot be deleted.
+/// Its members stay. A client that is limited to it stays closed to everyone else. The group `admins` cannot be deleted.
 #[utoipa::path(
     delete,
     path = "/groups/{group_id}",
@@ -248,6 +251,29 @@ async fn members(
     let group = existing(&state, &id).await?;
     let found = user::members(state.store(), &group.id, &paging.page()).await?;
     let views = found.into_iter().map(users::View::from).collect();
+
+    Ok(axum::Json(paging.list(views, |view| &view.id)))
+}
+
+/// List the clients that are limited to a group
+///
+/// In the order of their ids. A client that lets everyone in is not among them.
+#[utoipa::path(
+    get,
+    path = "/groups/{group_id}/clients",
+    operation_id = "listGroupClients",
+    params(super::PagingQuery),
+    responses((status = 200, description = "A page of clients.", body = List<clients::View>)),
+)]
+async fn limited_clients(
+    _: Administrator,
+    paging: Paging,
+    extract::State(state): extract::State<server::State>,
+    extract::Path(id): extract::Path<String>,
+) -> Result<axum::Json<List<clients::View>>, Problem> {
+    let group = existing(&state, &id).await?;
+    let found = client::list_of_group(state.store(), &group.id, &paging.page()).await?;
+    let views = found.into_iter().map(clients::View::from).collect();
 
     Ok(axum::Json(paging.list(views, |view| &view.id)))
 }

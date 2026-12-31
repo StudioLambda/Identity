@@ -6,6 +6,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod access;
 mod account;
 mod admin_factor;
 mod api;
@@ -57,6 +58,7 @@ fn main() -> std::process::ExitCode {
     unsafe { std::env::set_var("HQL_DISABLE_COLD_RESTART_GUARD", "true") };
 
     let cases = [
+        access::cases(),
         account::cases(),
         admin_factor::cases(),
         api::cases(),

@@ -19,6 +19,7 @@ use hiqlite::macros::params;
 use hiqlite::macros::sql;
 
 use crate::authorize;
+use crate::client;
 use crate::event;
 use crate::limiter;
 use crate::oauth;
@@ -276,8 +277,9 @@ enum Asked {
     /// The request is not one we would ask about: our own error page answers.
     Invalid,
 
-    /// Nobody is signed in any more: the authorization endpoint takes over again.
-    SignedOut,
+    /// Nobody is signed in any more, or the client does not let the person in: the
+    /// authorization endpoint takes over again.
+    Elsewhere,
 
     /// There is a question to ask.
     Ready(Box<Question>),
@@ -307,12 +309,16 @@ async fn asked(
     };
 
     let Some(current) = authorize::signed_in(state, headers, store::now()).await? else {
-        return Ok(Asked::SignedOut);
+        return Ok(Asked::Elsewhere);
     };
 
     let Some(user) = user::find(state.store(), &current.user_id).await? else {
-        return Ok(Asked::SignedOut);
+        return Ok(Asked::Elsewhere);
     };
+
+    if !client::admits(state.store(), pending.client(), &user.id).await? {
+        return Ok(Asked::Elsewhere);
+    }
 
     pending.limit_scopes(state, &user.id).await?;
 
@@ -330,7 +336,7 @@ async fn show(
 ) -> std::result::Result<axum::response::Response, page::Error> {
     let question = match asked(&state, &headers, &query.return_to).await? {
         Asked::Invalid => return Ok(authorize::invalid()),
-        Asked::SignedOut => return Ok(page::see_other(&query.return_to)),
+        Asked::Elsewhere => return Ok(page::see_other(&query.return_to)),
         Asked::Ready(question) => question,
     };
 
@@ -362,7 +368,7 @@ async fn submit(
 
     let question = match asked(&state, &headers, &form.return_to).await? {
         Asked::Invalid => return Ok(authorize::invalid()),
-        Asked::SignedOut => return page::forward(&form.return_to),
+        Asked::Elsewhere => return page::forward(&form.return_to),
         Asked::Ready(question) => question,
     };
 

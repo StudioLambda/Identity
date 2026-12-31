@@ -10,6 +10,7 @@ use super::Problem;
 use super::contract::Conflict;
 use super::contract::Throttled;
 use crate::brand;
+use crate::change;
 use crate::config;
 use crate::event;
 use crate::server;
@@ -88,14 +89,14 @@ struct Update {
     /// The new color, as `#rrggbb`, or `null` to go back to black and white.
     #[schema(value_type = Option<String>, pattern = "^#[0-9A-Fa-f]{6}$")]
     #[serde(default)]
-    primary_color: brand::Field<String>,
+    primary_color: change::Field<String>,
 
     /// The new logo, or `null` to remove it. An SVG or a PNG of at most 40 KB, as a `data:`
     /// address with base64. It shows on a light and on a dark page, and an SVG can tell them
     /// apart with `prefers-color-scheme`.
     #[schema(value_type = Option<String>)]
     #[serde(default)]
-    logo: brand::Field<String>,
+    logo: change::Field<String>,
 }
 
 /// Refuses to change what the settings fix.

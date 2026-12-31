@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { ConsentPage } from 'login:pages/ConsentPage'
 import { ForwardPage } from 'login:pages/ForwardPage'
 import { LoginPage } from 'login:pages/LoginPage'
+import { NoAccessPage } from 'login:pages/NoAccessPage'
 import { NoticePage } from 'login:pages/NoticePage'
 import { SetPasswordPage } from 'login:pages/SetPasswordPage'
 import { SignedInPage } from 'login:pages/SignedInPage'
@@ -17,6 +18,7 @@ const pages = {
   'consent': ConsentPage,
   'forward': ForwardPage,
   'login': LoginPage,
+  'no-access': NoAccessPage,
   'notice': NoticePage,
   'set-password': SetPasswordPage,
   'sign-out': SignOutPage,

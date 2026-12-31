@@ -4,6 +4,7 @@ use reqwest::Method;
 use time::OffsetDateTime;
 
 use crate::client::Client;
+use crate::clients::Registration;
 use crate::page::List;
 use crate::page::Page;
 use crate::problem::Error;
@@ -84,6 +85,13 @@ impl Groups<'_> {
     /// Lists the members of a group, in the order the users were created.
     pub async fn members(&self, id: &str, page: &Page) -> Result<List<User>, Error> {
         let call = self.client.call(Method::GET, &["groups", id, "members"])?;
+
+        self.client.fetch(call.query(page)).await
+    }
+
+    /// Lists the applications that are limited to a group, in the order of their ids.
+    pub async fn clients(&self, id: &str, page: &Page) -> Result<List<Registration>, Error> {
+        let call = self.client.call(Method::GET, &["groups", id, "clients"])?;
 
         self.client.fetch(call.query(page)).await
     }

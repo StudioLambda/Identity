@@ -9,6 +9,9 @@
   password alone no longer signs in. A passkey only answers at the address of the issuer, so a copied login page gets
   nothing from it. Administrators need one of the two to manage anything, unless `IDENTITY_ADMIN_SECOND_FACTOR=false`. For
   everyone else it is their choice.
+- **People in apps that are not for them.** A client can be limited to some groups. Everyone else gets no code and no token for
+  it, and introspection calls the ones they had inactive. A change counts at the next login and the next refresh, so it is
+  complete within five minutes, when the last access token has expired. Members of `admins` always get into the console.
 - **Stolen codes and tokens.** Every client must use PKCE, confidential ones too. A code works once, and presenting it or a
   refresh token twice ends every refresh token of that login. Access tokens live for five minutes.
 - **Forged requests and embedded pages.** Forms carry a token bound to the browser and check where they were sent from.

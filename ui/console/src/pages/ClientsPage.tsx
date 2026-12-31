@@ -17,7 +17,9 @@ import {
 } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
 import { type ClientCreated, type ClientKind } from 'console:api/schema'
+import { AccessFields } from 'console:clients/AccessFields'
 import { ClientFields } from 'console:clients/ClientFields'
+import { readAccess } from 'console:clients/readAccess'
 import { readClient } from 'console:clients/readClient'
 import { kinds } from 'console:clients/terms'
 import { FormDialog } from 'console:components/FormDialog'
@@ -39,6 +41,7 @@ export function ClientsPage() {
     const answer = await send('post', '/clients', {
       body: {
         ...readClient(data),
+        groups: readAccess(data),
         kind: data.get('kind') as ClientKind,
         ...(id !== '' && { id }),
       },
@@ -130,6 +133,8 @@ export function ClientsPage() {
           <Input autoComplete="off" maxLength={64} />
         </Field>
         <ClientFields />
+        {/* The key starts the choice again for the next one. */}
+        <AccessFields key={created?.client.id} />
       </FormDialog>
       <SecretDialog
         title={`${created?.client.name ?? 'The client'} is ready`}

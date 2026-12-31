@@ -26,6 +26,7 @@ crate::harness![
     every_example_body_is_read,
     examples_follow_their_own_schemas,
     answers_to_an_administrator_follow_their_schemas,
+    answers_about_clients_follow_their_schemas,
     answers_about_the_brand_follow_their_schemas,
     answers_to_a_user_follow_their_schemas,
     answers_about_second_factors_follow_their_schemas,
@@ -216,15 +217,6 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
     let group = post(&api, "/groups", new).await;
     let group = id_of(&group);
     let session = common::session_of(&app.store, user).await.session.id;
-    let new = json!({
-        "name": "Wiki",
-        "kind": "confidential",
-        "redirect_uris": ["https://wiki.example.com/callback"],
-        "scopes": ["openid"],
-        "grants": ["authorization_code"],
-    });
-    let client = post(&api, "/clients", new).await;
-    let client = id_of(&client["client"]);
     let member = [group, user];
     let nothing = Value::Null;
 
@@ -240,12 +232,6 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
             "/groups",
             vec![],
             json!({ "name": common::unique() }),
-        ),
-        (
-            "post",
-            "/clients",
-            vec![],
-            json!({ "name": "App", "kind": "confidential", "grants": ["client_credentials"] }),
         ),
         ("get", "/users", vec![], nothing.clone()),
         ("get", "/users/{}", vec![user], nothing.clone()),
@@ -273,15 +259,6 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
         ),
         ("get", "/groups/{}/members", vec![group], nothing.clone()),
         ("get", "/users/{}/groups", vec![user], nothing.clone()),
-        ("get", "/clients", vec![], nothing.clone()),
-        ("get", "/clients/{}", vec![client], nothing.clone()),
-        (
-            "patch",
-            "/clients/{}",
-            vec![client],
-            json!({ "trusted": true }),
-        ),
-        ("post", "/clients/{}/secret", vec![client], nothing.clone()),
         ("get", "/keys", vec![], nothing.clone()),
         ("post", "/keys/rotate", vec![], nothing.clone()),
         ("get", "/events", vec![], nothing.clone()),
@@ -293,7 +270,6 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
             nothing.clone(),
         ),
         ("delete", "/groups/{}", vec![group], nothing.clone()),
-        ("delete", "/clients/{}", vec![client], nothing.clone()),
         (
             "delete",
             "/users/{}/sessions/{}",
@@ -304,10 +280,58 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
         ("delete", "/users/{}", vec![user], nothing.clone()),
     ];
 
-    let covered =
-        |path: &str| !path.starts_with("/account") && path != "/brand" && !is_about_factors(path);
+    let covered = |path: &str| {
+        !path.starts_with("/account")
+            && path != "/brand"
+            && !is_about_factors(path)
+            && !is_about_clients(path)
+    };
 
     follow_all(&api, steps, covered).await;
+}
+
+/// Tells whether a path is about clients.
+fn is_about_clients(path: &str) -> bool {
+    path.contains("/clients")
+}
+
+async fn answers_about_clients_follow_their_schemas(app: common::App) {
+    let api = common::manager(&app).await;
+    let new = json!({ "name": common::unique() });
+    let group = post(&api, "/groups", new).await;
+    let group = id_of(&group);
+    let new = json!({
+        "name": "Wiki",
+        "kind": "confidential",
+        "redirect_uris": ["https://wiki.example.com/callback"],
+        "scopes": ["openid"],
+        "grants": ["authorization_code"],
+    });
+    let client = post(&api, "/clients", new).await;
+    let client = id_of(&client["client"]);
+    let nothing = Value::Null;
+
+    let steps: Vec<(&str, &str, Vec<&str>, Value)> = vec![
+        (
+            "post",
+            "/clients",
+            vec![],
+            json!({ "name": "App", "kind": "confidential", "grants": ["client_credentials"] }),
+        ),
+        ("get", "/clients", vec![], nothing.clone()),
+        ("get", "/clients/{}", vec![client], nothing.clone()),
+        (
+            "patch",
+            "/clients/{}",
+            vec![client],
+            json!({ "trusted": true, "groups": [group] }),
+        ),
+        ("get", "/groups/{}/clients", vec![group], nothing.clone()),
+        ("post", "/clients/{}/secret", vec![client], nothing.clone()),
+        ("delete", "/clients/{}", vec![client], nothing.clone()),
+    ];
+
+    follow_all(&api, steps, is_about_clients).await;
 }
 
 async fn answers_about_the_brand_follow_their_schemas(app: common::App) {

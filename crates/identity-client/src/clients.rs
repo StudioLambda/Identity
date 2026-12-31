@@ -4,6 +4,7 @@
 //! the API.
 
 use reqwest::Method;
+use serde_json::Value;
 use time::OffsetDateTime;
 
 use crate::client::Client;
@@ -78,6 +79,10 @@ pub struct Registration {
     /// Whether its users are not asked for consent.
     pub trusted: bool,
 
+    /// The ids of the groups whose members may use it, or `None` when everyone may. An empty
+    /// list lets in nobody.
+    pub groups: Option<Vec<String>>,
+
     /// When it was registered.
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -138,6 +143,10 @@ pub struct Create {
     /// Whether its users are not asked for consent.
     #[serde(skip_serializing_if = "Option::is_none")]
     trusted: Option<bool>,
+
+    /// The ids of the groups whose members may use it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    groups: Option<Vec<String>>,
 }
 
 /// Provides building an application. A list setting adds one entry for each call.
@@ -154,6 +163,7 @@ impl Create {
             grants: Vec::new(),
             signing_algorithm: None,
             trusted: None,
+            groups: None,
         }
     }
 
@@ -212,6 +222,15 @@ impl Create {
 
         self
     }
+
+    /// Lets in only the members of these groups, by their ids. An empty list lets in
+    /// nobody. Without it everyone may use the application.
+    #[must_use]
+    pub fn groups(mut self, ids: Vec<String>) -> Self {
+        self.groups = Some(ids);
+
+        self
+    }
 }
 
 /// What to change about an application. What is not set stays as it is, and a list takes
@@ -245,6 +264,10 @@ pub struct Update {
     /// Whether its users are not asked for consent.
     #[serde(skip_serializing_if = "Option::is_none")]
     trusted: Option<bool>,
+
+    /// The ids of the groups whose members may use it. `Value::Null` lets everyone in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    groups: Option<Value>,
 }
 
 /// Provides building a change.
@@ -306,6 +329,23 @@ impl Update {
     #[must_use]
     pub fn trusted(mut self, trusted: bool) -> Self {
         self.trusted = Some(trusted);
+
+        self
+    }
+
+    /// Lets in only the members of these groups, by their ids. An empty list lets in
+    /// nobody.
+    #[must_use]
+    pub fn groups(mut self, ids: Vec<String>) -> Self {
+        self.groups = Some(Value::from(ids));
+
+        self
+    }
+
+    /// Lets everyone in.
+    #[must_use]
+    pub fn for_everyone(mut self) -> Self {
+        self.groups = Some(Value::Null);
 
         self
     }

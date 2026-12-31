@@ -18,6 +18,7 @@ import { FormDialog } from 'console:components/FormDialog'
 import { openDialog } from 'console:components/openDialog'
 import { Panel } from 'console:components/Panel'
 import { ProfileLayout } from 'console:components/ProfileLayout'
+import { GroupClients } from 'console:groups/GroupClients'
 import { Members } from 'console:groups/Members'
 import { type PageProps } from 'console:pages/pages'
 
@@ -32,7 +33,12 @@ const admins = 'admins'
 export function GroupPage({ id }: PageProps) {
   const { get, send, refresh } = useApi()
   const path = { group_id: id }
-  const group = use(get('/groups/{group_id}', { path }))
+  // Started together, so that they do not wait for each other.
+  const reading = get('/groups/{group_id}', { path })
+  const readingClients = get('/groups/{group_id}/clients', { path, query: { limit: 200 } })
+  const group = use(reading)
+  const { data: clients } = use(readingClients)
+  const names = clients.map((client) => client.name)
   const isFixed = group.name === admins
 
   async function rename(data: FormData) {
@@ -82,6 +88,7 @@ export function GroupPage({ id }: PageProps) {
       <Panel title="Members">
         <Members groupId={id} groupName={group.name} />
       </Panel>
+      <GroupClients clients={clients} />
       <FormDialog id="rename-group" title="Rename the group" submitLabel="Rename" action={rename}>
         <Field
           label="Name"
@@ -96,7 +103,9 @@ export function GroupPage({ id }: PageProps) {
         title={`Delete ${group.name}?`}
         confirmLabel="Delete"
         action={remove}>
-        Its members stay as users. This cannot be undone.
+        Its members stay as users.{' '}
+        {names.length > 0 && `They can no longer use ${names.join(', ')} through it. `}
+        This cannot be undone.
       </ConfirmDialog>
     </ProfileLayout>
   )

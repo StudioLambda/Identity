@@ -8,6 +8,8 @@
 //! - A confidential client gets a secret that the server makes. [`create`] and
 //!   [`rotate_secret`] return it once, only its digest is stored, and
 //!   [`Client::verify_secret`] compares it in constant time.
+//! - [`admits`] decides which people may use a client: everyone, or the members of some
+//!   groups.
 //! - [`check_redirect_uri`] decides which addresses may be registered, and
 //!   [`Client::allows_redirect`] matches the address of a request against them: the same
 //!   string, with one exception for the port of a loopback address.
@@ -17,10 +19,13 @@ use std::fmt;
 use hiqlite::macros::params;
 use hiqlite::macros::sql;
 
+use crate::bootstrap;
+use crate::change;
 use crate::key;
 use crate::oauth;
 use crate::secret;
 use crate::store;
+use crate::user;
 
 /// The longest id and the longest name a client may have, in characters.
 pub const MAX_NAME_LENGTH: usize = 64;
@@ -58,6 +63,10 @@ pub enum Error {
     /// A scope is not one Identity knows.
     #[error("`{0}` is not a scope")]
     UnknownScope(String),
+
+    /// A group the client is limited to does not exist.
+    #[error("`{0}` is not the id of a group")]
+    UnknownGroup(String),
 
     /// The grant types do not fit the client. The text says how.
     #[error("{0}")]
@@ -307,6 +316,10 @@ pub struct Client {
     /// Whether the consent page is skipped, because the client is the operator's own.
     pub trusted: bool,
 
+    /// The ids of the groups whose members may use the client, in order, or `None` when
+    /// everyone may. An empty list lets in nobody.
+    pub groups: Option<Vec<String>>,
+
     /// When the client was registered, in Unix seconds.
     pub created_at: i64,
 
@@ -410,13 +423,15 @@ impl Client {
     }
 }
 
-/// Reads a client from a row with every column of `clients`.
+/// Reads a client from a row with every column of `clients`, and the groups as `group_ids`.
 impl From<&mut hiqlite::Row<'_>> for Client {
     fn from(row: &mut hiqlite::Row<'_>) -> Self {
         let kind: String = row.get("kind");
         let algorithm: String = row.get("signing_algorithm");
         let digest: Option<String> = row.get("secret_digest");
         let grants: String = row.get("grant_types");
+        let restricted = row.get::<i64>("restricted") != 0;
+        let groups: Option<String> = row.get("group_ids");
 
         Self {
             id: row.get("id"),
@@ -430,6 +445,7 @@ impl From<&mut hiqlite::Row<'_>> for Client {
             grants: grants.split(' ').filter_map(Grant::parse).collect(),
             signing_algorithm: key::Algorithm::parse(&algorithm).unwrap_or(key::Algorithm::Es256),
             trusted: row.get::<i64>("trusted") != 0,
+            groups: restricted.then(|| split(&groups.unwrap_or_default(), ' ')),
             created_at: row.get("created_at"),
             updated_at: row.get("updated_at"),
             secret_digest: digest.as_deref().and_then(secret::Digest::from_hex),
@@ -498,6 +514,9 @@ struct Settings {
 
     /// See [`Client::trusted`].
     trusted: bool,
+
+    /// See [`Client::groups`].
+    groups: Option<Vec<String>>,
 }
 
 /// Provides the settings of a client to register. List settings append one item per call.
@@ -667,6 +686,25 @@ impl Draft {
 
         self
     }
+
+    /// Limits the client to the members of these groups, by their ids. No id lets in
+    /// nobody. The default is to let everyone in.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::client;
+    ///
+    /// let editors = "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c40";
+    /// let draft = client::Draft::new("Wiki", client::Kind::Public).groups([editors.to_owned()]);
+    /// # let _ = draft;
+    /// ```
+    #[must_use]
+    pub fn groups(mut self, ids: impl IntoIterator<Item = String>) -> Self {
+        self.settings.groups = Some(ids.into_iter().collect());
+
+        self
+    }
 }
 
 /// The fields of a client to change. A field left `None` keeps its value, and a list
@@ -703,6 +741,10 @@ pub struct Changes {
 
     /// Whether the consent page is skipped.
     pub trusted: Option<bool>,
+
+    /// The new list of groups whose members may use the client. Removing it lets everyone
+    /// in.
+    pub groups: change::Field<Vec<String>>,
 }
 
 /// A client that was just registered, with its secret. This is the only moment the
@@ -906,8 +948,58 @@ fn unique<T: PartialEq + Clone>(items: &[T]) -> Vec<T> {
     kept
 }
 
-/// Returns settings with no repeats in any list.
+/// Checks that every group a client is limited to exists, as the leader knows them.
+async fn check_groups(store: &store::Store, groups: Option<&[String]>) -> Result<()> {
+    let Some(asked) = groups.filter(|asked| !asked.is_empty()) else {
+        return Ok(());
+    };
+
+    let query = sql!(
+        "SELECT value FROM json_each(?1)
+        WHERE value NOT IN (SELECT id FROM groups) ORDER BY key LIMIT 1"
+    );
+    let parameters = params!(serde_json::Value::from(asked).to_string());
+    let policy = hiqlite::ReadPolicy::ReadIndex;
+    let read = store
+        .client()
+        .query_consistent_map(query, parameters, policy)
+        .await;
+    let unknown: Vec<ValueRow> = read.map_err(Error::Store)?;
+
+    match unknown.into_iter().next() {
+        Some(row) => Err(Error::UnknownGroup(row.value)),
+        None => Ok(()),
+    }
+}
+
+/// One row with a value of a list.
+struct ValueRow {
+    /// The value.
+    value: String,
+}
+
+/// Reads the value from a row with the column `value`.
+impl From<&mut hiqlite::Row<'_>> for ValueRow {
+    fn from(row: &mut hiqlite::Row<'_>) -> Self {
+        Self {
+            value: row.get("value"),
+        }
+    }
+}
+
+/// Returns the groups of a client as the store takes them, a JSON list.
+fn group_text(groups: Option<&Vec<String>>) -> String {
+    serde_json::Value::from(groups.cloned().unwrap_or_default()).to_string()
+}
+
+/// Returns settings with no repeats in any list, and the groups in order.
 fn tidy(settings: &Settings) -> Settings {
+    let mut groups = settings.groups.as_deref().map(unique);
+
+    if let Some(groups) = &mut groups {
+        groups.sort_unstable();
+    }
+
     Settings {
         redirect_uris: unique(&settings.redirect_uris),
         post_logout_redirect_uris: unique(&settings.post_logout_redirect_uris),
@@ -915,6 +1007,7 @@ fn tidy(settings: &Settings) -> Settings {
         grants: unique(&settings.grants),
         signing_algorithm: settings.signing_algorithm,
         trusted: settings.trusted,
+        groups,
     }
 }
 
@@ -931,7 +1024,8 @@ fn grant_text(grants: &[Grant]) -> String {
 /// # Errors
 ///
 /// Returns [`Error::InvalidId`], [`Error::InvalidName`], [`Error::InvalidUri`],
-/// [`Error::UnknownScope`] or [`Error::InvalidGrants`] when the draft breaks a rule,
+/// [`Error::UnknownScope`], [`Error::UnknownGroup`] or [`Error::InvalidGrants`] when the
+/// draft breaks a rule,
 /// [`Error::IdTaken`] when the chosen id is in use, [`Error::Secret`] when the system has
 /// no randomness, and [`Error::Store`] when the write fails.
 ///
@@ -960,6 +1054,7 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Cre
     }
 
     check(draft.kind, &settings)?;
+    check_groups(store, settings.groups.as_deref()).await?;
 
     let id = draft
         .id
@@ -980,8 +1075,8 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Cre
     let insert = sql!(
         "INSERT INTO clients
             (id, name, kind, secret_digest, redirect_uris, post_logout_redirect_uris, scopes,
-            grant_types, signing_algorithm, trusted, created_at, updated_at)
-        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11
+            grant_types, signing_algorithm, trusted, restricted, created_at, updated_at)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12
         WHERE NOT EXISTS (SELECT 1 FROM clients WHERE id = ?1)"
     );
 
@@ -996,16 +1091,26 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Cre
         grant_text(&settings.grants),
         settings.signing_algorithm.as_str(),
         i64::from(settings.trusted),
+        i64::from(settings.groups.is_some()),
         now
     );
 
-    let inserted = store
-        .client()
-        .execute(insert, parameters)
-        .await
-        .map_err(Error::Store)?;
+    // Without a new client nothing is added, so the groups of the one that has the id stay.
+    let limit = sql!(
+        "INSERT INTO client_groups (client_id, group_id)
+        SELECT ?1, id FROM groups
+        WHERE changes() = 1 AND id IN (SELECT value FROM json_each(?2))"
+    );
 
-    if inserted == 0 {
+    let batch = vec![
+        (insert, parameters),
+        (
+            limit,
+            params!(id.clone(), group_text(settings.groups.as_ref())),
+        ),
+    ];
+
+    if write(store, batch).await? == 0 {
         return Err(Error::IdTaken);
     }
 
@@ -1019,12 +1124,80 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Cre
         grants: settings.grants,
         signing_algorithm: settings.signing_algorithm,
         trusted: settings.trusted,
+        groups: settings.groups,
         created_at: now,
         updated_at: now,
         secret_digest: digest,
     };
 
     Ok(Created { client, secret })
+}
+
+/// Runs statements in one transaction, and returns how many rows the first one wrote.
+async fn write(
+    store: &store::Store,
+    batch: Vec<(impl Into<std::borrow::Cow<'static, str>>, hiqlite::Params)>,
+) -> Result<usize> {
+    let outcomes = store.client().txn(batch).await.map_err(Error::Store)?;
+    let written = outcomes
+        .into_iter()
+        .collect::<std::result::Result<Vec<usize>, _>>()
+        .map_err(Error::Store)?;
+
+    Ok(written.first().copied().unwrap_or_default())
+}
+
+/// Tells whether a person may use a client: everyone may use one that is not limited, and
+/// only the members of its groups one that is. Administrators may always use the console,
+/// so that nobody locks them out of it.
+///
+/// It reads the local copy, so a change counts from the next request on.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when a read fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(
+/// #     store: &identity::store::Store,
+/// #     client: &identity::client::Client,
+/// #     user_id: &str,
+/// # ) -> Result<(), identity::client::Error> {
+/// if !identity::client::admits(store, client, user_id).await? {
+///     println!("access_denied");
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub async fn admits(store: &store::Store, client: &Client, user_id: &str) -> Result<bool> {
+    if client.groups.is_none() {
+        return Ok(true);
+    }
+
+    // The group `admins` always lets its members into the console.
+    let query = sql!(
+        "SELECT group_id AS value FROM group_members
+        WHERE user_id = ?2 AND (
+            group_id IN (SELECT group_id FROM client_groups WHERE client_id = ?1)
+            OR (?1 = ?3 AND group_id = (SELECT id FROM groups WHERE name = ?4))
+        )
+        LIMIT 1"
+    );
+    let parameters = params!(
+        client.id.clone(),
+        user_id.to_owned(),
+        bootstrap::CONSOLE_CLIENT_ID,
+        user::ADMINS
+    );
+    let found: Option<ValueRow> = store
+        .client()
+        .query_map_optional(query, parameters)
+        .await
+        .map_err(Error::Store)?;
+
+    Ok(found.is_some())
 }
 
 /// Returns the client with the given id, from the local copy.
@@ -1044,7 +1217,12 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Cre
 /// # }
 /// ```
 pub async fn find(store: &store::Store, id: &str) -> Result<Option<Client>> {
-    let query = sql!("SELECT * FROM clients WHERE id = ?1");
+    let query = sql!(
+        "SELECT *, (
+            SELECT group_concat(group_id, ' ') FROM client_groups WHERE client_id = clients.id
+        ) AS group_ids
+        FROM clients WHERE id = ?1"
+    );
     let found = store
         .client()
         .query_map_optional(query, params!(id.to_owned()))
@@ -1056,7 +1234,12 @@ pub async fn find(store: &store::Store, id: &str) -> Result<Option<Client>> {
 /// Returns the client with the given id as the leader holds it, for a caller that is
 /// about to write, or that just wrote.
 async fn find_fresh(store: &store::Store, id: &str) -> Result<Option<Client>> {
-    let query = sql!("SELECT * FROM clients WHERE id = ?1");
+    let query = sql!(
+        "SELECT *, (
+            SELECT group_concat(group_id, ' ') FROM client_groups WHERE client_id = clients.id
+        ) AS group_ids
+        FROM clients WHERE id = ?1"
+    );
     let policy = hiqlite::ReadPolicy::ReadIndex;
     let read = store
         .client()
@@ -1088,9 +1271,53 @@ async fn find_fresh(store: &store::Store, id: &str) -> Result<Option<Client>> {
 /// # }
 /// ```
 pub async fn list(store: &store::Store, page: &store::Page) -> Result<Vec<Client>> {
-    let query = sql!("SELECT * FROM clients WHERE id > ?1 ORDER BY id LIMIT ?2");
+    let query = sql!(
+        "SELECT *, (
+            SELECT group_concat(group_id, ' ') FROM client_groups WHERE client_id = clients.id
+        ) AS group_ids
+        FROM clients WHERE id > ?1 ORDER BY id LIMIT ?2"
+    );
     let after = page.after.clone().unwrap_or_default();
     let parameters = params!(after, i64::from(page.limit));
+    let found = store.client().query_map(query, parameters).await;
+
+    found.map_err(Error::Store)
+}
+
+/// Returns a page of the clients that are limited to a group, in the order of their ids.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] when the read fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(store: &identity::store::Store, group_id: &str) -> Result<(), identity::client::Error> {
+/// use identity::client;
+/// use identity::store;
+///
+/// let limited = client::list_of_group(store, group_id, &store::Page::first(50)).await?;
+/// # let _ = limited;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn list_of_group(
+    store: &store::Store,
+    group_id: &str,
+    page: &store::Page,
+) -> Result<Vec<Client>> {
+    let query = sql!(
+        "SELECT *, (
+            SELECT group_concat(group_id, ' ') FROM client_groups WHERE client_id = clients.id
+        ) AS group_ids
+        FROM clients
+        WHERE id > ?1 AND restricted = 1
+            AND id IN (SELECT client_id FROM client_groups WHERE group_id = ?3)
+        ORDER BY id LIMIT ?2"
+    );
+    let after = page.after.clone().unwrap_or_default();
+    let parameters = params!(after, i64::from(page.limit), group_id.to_owned());
     let found = store.client().query_map(query, parameters).await;
 
     found.map_err(Error::Store)
@@ -1183,14 +1410,21 @@ pub async fn update(
         grants: lists.grants.unwrap_or(client.grants),
         signing_algorithm: lists.signing_algorithm.unwrap_or(client.signing_algorithm),
         trusted: lists.trusted.unwrap_or(client.trusted),
+        groups: lists.groups.over(client.groups),
     });
 
     check(client.kind, &settings)?;
 
+    // A group that was deleted since is no fault of a change that does not name it.
+    if changes.groups.is_change() {
+        check_groups(store, settings.groups.as_deref()).await?;
+    }
+
     let update = sql!(
         "UPDATE clients
         SET name = ?2, redirect_uris = ?3, post_logout_redirect_uris = ?4, scopes = ?5,
-            grant_types = ?6, signing_algorithm = ?7, trusted = ?8, updated_at = ?9
+            grant_types = ?6, signing_algorithm = ?7, trusted = ?8, restricted = ?9,
+            updated_at = ?10
         WHERE id = ?1"
     );
 
@@ -1205,14 +1439,25 @@ pub async fn update(
         grant_text(&settings.grants),
         settings.signing_algorithm.as_str(),
         i64::from(settings.trusted),
+        i64::from(settings.groups.is_some()),
         now
     );
 
-    let updated = store
-        .client()
-        .execute(update, parameters)
-        .await
-        .map_err(Error::Store)?;
+    let open = sql!("DELETE FROM client_groups WHERE client_id = ?1");
+    let limit = sql!(
+        "INSERT INTO client_groups (client_id, group_id)
+        SELECT clients.id, groups.id FROM clients, groups
+        WHERE clients.id = ?1 AND groups.id IN (SELECT value FROM json_each(?2))"
+    );
+    let groups = group_text(settings.groups.as_ref());
+
+    let batch = vec![
+        (update, parameters),
+        (open, params!(id.to_owned())),
+        (limit, params!(id.to_owned(), groups)),
+    ];
+
+    let updated = write(store, batch).await?;
 
     // The client was deleted between the read and the write.
     if updated == 0 {
@@ -1225,6 +1470,7 @@ pub async fn update(
     client.grants = settings.grants;
     client.signing_algorithm = settings.signing_algorithm;
     client.trusted = settings.trusted;
+    client.groups = settings.groups;
     client.updated_at = now;
 
     Ok(Some(client))

@@ -24,6 +24,7 @@ use base64::Engine;
 use hiqlite::macros::params;
 use hiqlite::macros::sql;
 
+use crate::change;
 use crate::config;
 use crate::secret;
 use crate::server;
@@ -323,70 +324,14 @@ pub(crate) async fn current(
     })
 }
 
-/// What a change does to one value. A field of a body that is left out keeps it, so such a
-/// field has `#[serde(default)]`, and `null` removes it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Field<T> {
-    /// The value stays as it is.
-    #[default]
-    Keep,
-
-    /// The value goes away.
-    Remove,
-
-    /// This is the value from now on.
-    Set(T),
-}
-
-/// Reads and converts what a change does.
-impl<T> Field<T> {
-    /// Returns whether anything changes.
-    pub(crate) fn is_change(&self) -> bool {
-        !matches!(self, Self::Keep)
-    }
-
-    /// Converts a new value, and leaves the rest as it is.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of `convert`.
-    pub(crate) fn try_map<U, E>(
-        self,
-        convert: impl FnOnce(T) -> Result<U, E>,
-    ) -> Result<Field<U>, E> {
-        match self {
-            Self::Keep => Ok(Field::Keep),
-            Self::Remove => Ok(Field::Remove),
-            Self::Set(value) => convert(value).map(Field::Set),
-        }
-    }
-
-    /// Returns the new value, or `None` without one.
-    fn into_value(self) -> Option<T> {
-        match self {
-            Self::Set(value) => Some(value),
-            Self::Keep | Self::Remove => None,
-        }
-    }
-}
-
-/// Reads a field that is there: a value, or `null`.
-impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Field<T> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Option::deserialize(deserializer)?;
-
-        Ok(value.map_or(Self::Remove, Self::Set))
-    }
-}
-
 /// What to change.
 #[derive(Debug, Default)]
 pub(crate) struct Change {
     /// The primary color.
-    pub(crate) color: Field<Color>,
+    pub(crate) color: change::Field<Color>,
 
     /// The logo.
-    pub(crate) logo: Field<Logo>,
+    pub(crate) logo: change::Field<Logo>,
 }
 
 /// Stores a change, and returns the brand after it.
