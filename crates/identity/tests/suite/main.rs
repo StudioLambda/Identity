@@ -51,6 +51,7 @@ mod second_factor;
 mod security;
 mod server;
 mod session;
+mod sign_up;
 mod store;
 mod throttle;
 mod token;
@@ -110,6 +111,7 @@ fn main() -> std::process::ExitCode {
         security::cases(),
         server::cases(),
         session::cases(),
+        sign_up::cases(),
         store::cases(),
         throttle::cases(),
         token::cases(),

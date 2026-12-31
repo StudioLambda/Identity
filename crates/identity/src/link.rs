@@ -590,7 +590,7 @@ async fn submit(
     let has_factor = totp::is_required(state.store(), &user.id).await?;
 
     if let Err(weakness) = password::check(&form.password, has_factor) {
-        let error = sentence(&weakness.to_string());
+        let error = page::sentence(&weakness.to_string());
         let action = format!("{PATH_PREFIX}{token}");
         let page = SetPasswordPage {
             name: &user.name,
@@ -628,12 +628,4 @@ async fn submit(
     let done = page::notice(http::StatusCode::OK, "Your password is set", message);
 
     Ok(done)
-}
-
-/// Turns a hint such as `use at least 15 characters` into a sentence for the page.
-fn sentence(hint: &str) -> String {
-    let mut characters = hint.chars();
-    let first = characters.next().map(|first| first.to_ascii_uppercase());
-
-    first.into_iter().chain(characters).chain(['.']).collect()
 }

@@ -41,6 +41,7 @@ use crate::outbound;
 use crate::page;
 use crate::password;
 use crate::reseal;
+use crate::sign_up;
 use crate::store;
 use crate::userinfo;
 
@@ -379,6 +380,7 @@ pub fn router(state: State) -> axum::Router {
         .merge(login::routes())
         .merge(link::routes())
         .merge(mailbox::routes())
+        .merge(sign_up::routes())
         .merge(forgot::routes())
         .merge(authorize::routes())
         .merge(exchange::routes())

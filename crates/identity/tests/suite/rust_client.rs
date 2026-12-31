@@ -29,6 +29,7 @@ use identity_client::attributes;
 use identity_client::brand;
 use identity_client::clients;
 use identity_client::events;
+use identity_client::sign_up;
 use identity_client::users;
 use serde_json::Value;
 use serde_json::json;
@@ -373,6 +374,9 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
         .requires_second_factor(false)
         .groups(vec!["1".to_owned()]);
     let brand = brand::Update::new().primary_color("#4f46e5").logo("data:");
+    let sign_up = sign_up::Update::new()
+        .mode(sign_up::Mode::Domains)
+        .domains(["example.com"]);
     let filter = events::Filter::new()
         .kind("login")
         .actor("1")
@@ -393,6 +397,8 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
         wire(identity.events().list(&filter, &page).await),
         wire(identity.contract().await),
         wire(identity.instance().await),
+        wire(identity.sign_up().get().await),
+        wire(identity.sign_up().update(&sign_up).await),
         wire(identity.brand().get().await),
         wire(identity.brand().update(&brand).await),
     ]

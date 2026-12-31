@@ -89,6 +89,9 @@ pub struct Removed {
 
     /// Links that prove an address and were not used.
     pub mailbox_links: usize,
+
+    /// Requests for an account that nobody finished.
+    pub sign_ups: usize,
 }
 
 /// Provides the sum, for the log.
@@ -103,7 +106,7 @@ impl Removed {
     pub fn total(&self) -> usize {
         let grants = self.authorization_codes + self.refresh_tokens;
 
-        let links = self.links + self.mailbox_links;
+        let links = self.links + self.mailbox_links + self.sign_ups;
         let counts = self.throttles + self.quotas;
         let rows = links + counts + self.sessions + self.passkey_ceremonies;
 
@@ -182,6 +185,11 @@ pub async fn run_once(
             (SELECT token_digest FROM mailbox_links WHERE expires_at <= ?1 LIMIT ?2)"
     );
 
+    let sign_ups = sql!(
+        "DELETE FROM sign_ups WHERE token_digest IN
+            (SELECT token_digest FROM sign_ups WHERE expires_at <= ?1 LIMIT ?2)"
+    );
+
     let quotas = sql!(
         "DELETE FROM quotas WHERE key IN
             (SELECT key FROM quotas WHERE resets_at <= ?1 LIMIT ?2)"
@@ -201,6 +209,7 @@ pub async fn run_once(
         passkey_ceremonies: drain(store, passkey_ceremonies, || params!(now, batch), batch).await?,
         quotas: drain(store, quotas, || params!(now, batch), batch).await?,
         mailbox_links: drain(store, mailbox_links, || params!(now, batch), batch).await?,
+        sign_ups: drain(store, sign_ups, || params!(now, batch), batch).await?,
         events: match oldest_event(settings, now) {
             Some(oldest) => drain(store, events, || params!(oldest, batch), batch).await?,
             None => 0,

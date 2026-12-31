@@ -40,6 +40,7 @@
 //! - [`secret`]: random tokens, their digests, and sealing under the master key.
 //! - [`server`]: the HTTP server, its shared [`server::State`] and its routes.
 //! - [`session`]: browser sessions, their cookie and their expiry.
+//! - [`sign_up`]: people who make an account on their own, where they can.
 //! - [`store`]: the embedded, replicated SQLite every instance carries.
 //! - [`throttle`]: failed logins per account, counted for the whole cluster.
 //! - [`token`]: the claims of ID and access tokens, signing them and verifying our own.
@@ -87,6 +88,7 @@ pub mod resource;
 pub mod secret;
 pub mod server;
 pub mod session;
+pub mod sign_up;
 pub mod store;
 pub mod throttle;
 pub mod token;

@@ -189,9 +189,9 @@ fn id_of(value: &Value) -> &str {
     value["id"].as_str().unwrap()
 }
 
-/// Tells whether a path answers about the deployment itself, to anyone.
-fn is_public(path: &str) -> bool {
-    path == "/brand" || path == "/instance"
+/// Tells whether a path answers about the deployment itself.
+fn is_about_the_deployment(path: &str) -> bool {
+    ["/brand", "/instance", "/sign-up"].contains(&path)
 }
 
 /// Follows one step after the other, and checks that together they are every operation of the
@@ -291,7 +291,7 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
 
     let covered = |path: &str| {
         !path.starts_with("/account")
-            && !is_public(path)
+            && !is_about_the_deployment(path)
             && !is_about_factors(path)
             && !is_about_clients(path)
             && !path.starts_with("/apis")
@@ -460,9 +460,11 @@ async fn answers_about_the_brand_follow_their_schemas(app: common::App) {
         ("get", "/brand", vec![], Value::Null),
         ("patch", "/brand", vec![], change),
         ("get", "/instance", vec![], Value::Null),
+        ("get", "/sign-up", vec![], Value::Null),
+        ("patch", "/sign-up", vec![], json!({ "mode": "closed" })),
     ];
 
-    follow_all(&api, steps, is_public).await;
+    follow_all(&api, steps, is_about_the_deployment).await;
 }
 
 async fn answers_to_a_user_follow_their_schemas(app: common::App) {

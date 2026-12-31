@@ -22,6 +22,7 @@ use crate::keys::Keys;
 use crate::problem::Error;
 use crate::problem::Problem;
 use crate::problem::TokenError;
+use crate::sign_up::SignUp;
 use crate::users::Users;
 
 /// The path every route of the management API starts with.
@@ -245,6 +246,11 @@ impl Client {
     /// Leads to the brand of the pages.
     pub fn brand(&self) -> Branding<'_> {
         Branding { client: self }
+    }
+
+    /// Leads to who can make an account.
+    pub fn sign_up(&self) -> SignUp<'_> {
+        SignUp { client: self }
     }
 
     /// Leads to the account of the user whose token this client sends. A client with

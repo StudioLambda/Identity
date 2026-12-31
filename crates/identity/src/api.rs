@@ -51,6 +51,7 @@ mod groups;
 mod instance;
 mod keys;
 pub(crate) mod problem;
+mod sign_up;
 mod users;
 
 /// The path every route of the management API starts with.
@@ -100,6 +101,7 @@ fn resources() -> OpenApiRouter<server::State> {
         .merge(instance::routes())
         .merge(apis::routes())
         .merge(attributes::routes())
+        .merge(sign_up::routes())
         .merge(keys::routes())
         .merge(users::routes())
 }

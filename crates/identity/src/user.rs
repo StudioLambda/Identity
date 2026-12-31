@@ -321,7 +321,22 @@ pub fn normalize_email(text: &str) -> Result<String> {
 }
 
 /// Checks a display or group name and returns it trimmed.
-fn normalize_name(text: &str, may_be_empty: bool) -> Result<String> {
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidName`] for a name longer than [`MAX_NAME_LENGTH`], one with control
+/// characters, and an empty one where that is not allowed.
+///
+/// # Examples
+///
+/// ```
+/// use identity::user;
+///
+/// assert_eq!(user::normalize_name(" Ada ", false)?, "Ada");
+/// assert!(user::normalize_name(" ", false).is_err());
+/// # Ok::<(), user::Error>(())
+/// ```
+pub fn normalize_name(text: &str, may_be_empty: bool) -> Result<String> {
     let name = text.trim();
     let too_long = name.chars().count() > MAX_NAME_LENGTH;
 

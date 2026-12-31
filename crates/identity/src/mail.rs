@@ -280,6 +280,12 @@ pub(crate) enum Message {
 
     /// The account moved to another address. It goes to the one before.
     AddressChanged,
+
+    /// Someone asked for an account, and finishes it behind the link.
+    SignUp(String),
+
+    /// Someone asked for an account and has one. The link is the login.
+    HasAccount(String),
 }
 
 /// The words of a message.
@@ -300,6 +306,8 @@ impl Message {
             Self::Recovery(_) => "recovery",
             Self::Confirm(_) => "confirm",
             Self::AddressChanged => "address_changed",
+            Self::SignUp(_) => "sign_up",
+            Self::HasAccount(_) => "has_account",
         }
     }
 
@@ -329,6 +337,23 @@ impl Message {
                     "Someone signed in at {site} says that this is their address.\n\n\
                     If it was you, open this link to confirm it:\n\n{link}\n\n\
                     It works once, in the next hour. If it was not you, ignore this message.\n"
+                ),
+            },
+            Self::SignUp(link) => Words {
+                subject: format!("Finish your account at {site}"),
+                text: format!(
+                    "Someone asked for an account at {site} with this address.\n\n\
+                    If it was you, open this link to finish it:\n\n{link}\n\n\
+                    It works once, in the next hour. If it was not you, ignore this message.\n"
+                ),
+            },
+            Self::HasAccount(link) => Words {
+                subject: format!("Your account at {site}"),
+                text: format!(
+                    "Someone asked for an account at {site} with this address, and you have one \
+                    already.\n\nSign in here:\n\n{link}\n\n\
+                    If you forgot your password, you can set a new one there. If it was not you, \
+                    ignore this message.\n"
                 ),
             },
             Self::AddressChanged => Words {
@@ -439,8 +464,8 @@ impl Mailer {
 
 /// A message, to whom it goes, and what the audit log says about it.
 pub(crate) struct Letter {
-    /// The id of the user it is about.
-    pub(crate) user_id: String,
+    /// The id of the user it is about, when there is one.
+    pub(crate) user_id: Option<String>,
 
     /// The address it goes to.
     pub(crate) to: String,
@@ -490,9 +515,11 @@ async fn record(state: &server::State, letter: &Letter, error: Option<&Error>) {
 
     state.metrics().count_email(outcome);
 
-    let entry = event::Entry::new(kind)
-        .subject(letter.user_id.as_str())
-        .detail("message", letter.message.as_str());
+    let entry = event::Entry::new(kind).detail("message", letter.message.as_str());
+    let entry = match &letter.user_id {
+        Some(id) => entry.subject(id.as_str()),
+        None => entry,
+    };
 
     event::record(state.store(), entry).await;
 }
