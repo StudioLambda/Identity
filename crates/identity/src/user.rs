@@ -521,6 +521,9 @@ pub(crate) async fn find_credentials_by_id(
 /// Changes the fields of a user that `changes` names, and returns the user as it is then.
 /// Returns `None` when no user has this id.
 ///
+/// A new address is not verified unless `changes` says so, and ends the links that were sent to
+/// the one before.
+///
 /// # Errors
 ///
 /// Returns [`Error::InvalidEmail`] or [`Error::InvalidName`] for input that fails its
@@ -558,7 +561,7 @@ pub async fn update(
     // The subquery names the one administrator who can sign in, when there is only one.
     let update = sql!(
         "UPDATE users
-        SET email = coalesce(?2, email), email_verified = coalesce(?3, email_verified),
+        SET email = coalesce(?2, email), email_verified = coalesce(?3, email_verified AND (?2 IS NULL OR email = ?2)),
             name = coalesce(?4, name), updated_at = ?5,
             disabled_at = CASE ?6 WHEN 1 THEN coalesce(disabled_at, ?5) WHEN 0 THEN NULL ELSE disabled_at END
         WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM users WHERE email = ?2 AND id != ?1)
@@ -576,8 +579,19 @@ pub async fn update(
         AND EXISTS (SELECT 1 FROM users WHERE id = ?1 AND disabled_at IS NOT NULL)"
     );
 
+    // A link in the mailbox of an address that was taken away opens the account no more.
+    let end_links = sql!(
+        "DELETE FROM links
+        WHERE user_id = ?1 AND used_at IS NULL
+            AND emailed_to != (SELECT email FROM users WHERE id = ?1)"
+    );
+
     let parameters = params!(id.to_owned(), email.clone(), verified, name, now, disabled);
-    let batch = vec![(update, parameters), (end_sessions, params!(id.to_owned()))];
+    let batch = vec![
+        (update, parameters),
+        (end_sessions, params!(id.to_owned())),
+        (end_links, params!(id.to_owned())),
+    ];
     let outcomes = store.client().txn(batch).await.map_err(Error::Store)?;
     let updated = outcomes
         .into_iter()

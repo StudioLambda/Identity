@@ -44,6 +44,10 @@
 - **Somebody else's account at a provider.** An account at Google, GitHub or another [provider](providers.md) is known by its id
   there. An address only finds a user when an administrator trusts the provider with addresses, both sides have it
   verified, and the user is not an administrator. An answer counts once, in the browser that it was started in, for the provider it was started with.
+- **An account that waits for its owner.** Somebody can get an account under your address from a provider that nobody trusts with
+  addresses. The first emailed link that you use to set a password, or to connect a provider, ends whatever they signed in with.
+- **An app that asks for more than you allowed.** A person approves the scopes and each API that the tokens are for. Another
+  API is a new question.
 - **A listener between instances.** Their traffic is encrypted with TLS, and no instance joins without two shared secrets.
 
 `crates/identity/tests/suite/security.rs` attacks the server the way RFC 9700 describes, and the conformance suite of the OpenID
@@ -55,6 +59,8 @@ Foundation runs in CI.
   [when the master key leaks](#when-the-master-key-leaks).
 - **A stolen access token works until it expires.** An app that verifies tokens on its own accepts one for the five minutes
   it lives, also after the session ended. Introspection does not.
+- **Confirming an address that you did not ask to confirm.** The button behind such a message proves the address for the account
+  that asked. If you did not ask, close the message.
 - **An app that keeps people signed in on its own.** It learns that a session ended here only when it has [an address to
   be told at](deployment.md#telling-apps-about-a-logout), and it has to act on it. A session that expires tells nobody.
 - **A flood of requests.** The limit by address sheds a careless client. It is counted by each instance and is no

@@ -185,6 +185,63 @@ async fn has_administrator(store: &store::Store) -> Result<bool> {
     Ok(row.count > 0)
 }
 
+/// Returns the statements that end every way into a claimed account with this address, while there
+/// is no administrator.
+///
+/// A provider that is not trusted with addresses can have made the account for somebody else,
+/// who must not become the administrator with it.
+fn end_claims(email: &str) -> Vec<(&'static str, hiqlite::Params)> {
+    let end_connections = sql!(
+        "DELETE FROM connections
+        WHERE user_id = (
+            SELECT id FROM users WHERE email = ?1 AND is_claimed = 1 AND email_verified = 0
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM group_members
+            JOIN groups ON groups.id = group_members.group_id
+            WHERE groups.name = ?2
+        )"
+    );
+
+    let end_passkeys = sql!(
+        "DELETE FROM passkeys
+        WHERE user_id = (
+            SELECT id FROM users WHERE email = ?1 AND is_claimed = 1 AND email_verified = 0
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM group_members
+            JOIN groups ON groups.id = group_members.group_id
+            WHERE groups.name = ?2
+        )"
+    );
+
+    let end_sessions = sql!(
+        "DELETE FROM sessions
+        WHERE user_id = (
+            SELECT id FROM users WHERE email = ?1 AND is_claimed = 1 AND email_verified = 0
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM group_members
+            JOIN groups ON groups.id = group_members.group_id
+            WHERE groups.name = ?2
+        )"
+    );
+
+    let clear_password = sql!(
+        "UPDATE users SET password_hash = NULL
+        WHERE email = ?1 AND is_claimed = 1 AND email_verified = 0
+        AND NOT EXISTS (
+            SELECT 1 FROM group_members
+            JOIN groups ON groups.id = group_members.group_id
+            WHERE groups.name = ?2
+        )"
+    );
+
+    [end_connections, end_passkeys, end_sessions, clear_password]
+        .map(|statement| (statement, params!(email.to_owned(), user::ADMINS)))
+        .into()
+}
+
 /// Sends the batch that makes the administrator, and tells whether it was this one that
 /// did.
 async fn create(
@@ -245,7 +302,9 @@ async fn create(
     let digest = token.digest().to_hex();
     let purpose = link::Purpose::Invite.as_str();
 
-    let batch = vec![
+    let mut batch = end_claims(email);
+
+    batch.extend([
         (
             create_user,
             params!(id, email.to_owned(), now, user::ADMINS),
@@ -263,7 +322,7 @@ async fn create(
             ),
         ),
         (join_group, params!(now, user::ADMINS, email.to_owned())),
-    ];
+    ]);
 
     let outcomes = store.client().txn(batch).await.map_err(Error::Store)?;
     let joined = outcomes

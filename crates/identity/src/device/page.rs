@@ -386,7 +386,9 @@ async fn decide(
 
     // It is on the list of what the person allowed, where they can take it back.
     if is_approved && !client.trusted {
-        consent::record(store, &person.user.id, &client.id, &scopes, now).await?;
+        let api_id = code.api.as_ref().map(|api| api.id.as_str());
+
+        consent::record(store, &person.user.id, &client.id, &scopes, api_id, now).await?;
     }
 
     page::show(

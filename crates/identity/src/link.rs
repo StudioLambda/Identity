@@ -393,6 +393,11 @@ async fn read_through_leader(store: &store::Store, digest: String) -> Result<Opt
 /// which all end, then the link.
 /// The link is marked last, so the statements before it still see it open.
 ///
+/// A provider that is not trusted with addresses can have made the account for somebody who does
+/// not own the address. When the link went there, and is the first proof of who does, whatever
+/// that person signs in with ends: the accounts at providers and the passkeys. An authenticator
+/// app stays, because it lets nobody in on its own.
+///
 /// The sessions end for an invite too. A user who gets one has none, and if they do,
 /// whoever holds them should not outlive the new password.
 ///
@@ -420,6 +425,24 @@ pub async fn redeem(
     now: i64,
 ) -> Result<bool> {
     let digest = secret::Digest::of(token).to_hex();
+
+    let end_connections = sql!(
+        "DELETE FROM connections
+        WHERE user_id = (
+            SELECT users.id FROM links JOIN users ON users.id = links.user_id
+            WHERE token_digest = ?2 AND used_at IS NULL AND expires_at > ?1
+                AND email = emailed_to AND email_verified = 0 AND is_claimed = 1
+        )"
+    );
+
+    let end_passkeys = sql!(
+        "DELETE FROM passkeys
+        WHERE user_id = (
+            SELECT users.id FROM links JOIN users ON users.id = links.user_id
+            WHERE token_digest = ?2 AND used_at IS NULL AND expires_at > ?1
+                AND email = emailed_to AND email_verified = 0 AND is_claimed = 1
+        )"
+    );
 
     let set_password = sql!(
         "UPDATE users
@@ -455,7 +478,10 @@ pub async fn redeem(
         WHERE token_digest = ?2 AND used_at IS NULL AND expires_at > ?1"
     );
 
+    // The first two look at the address before the password marks it as proven.
     let batch = vec![
+        (end_connections, params!(now, digest.clone())),
+        (end_passkeys, params!(now, digest.clone())),
         (
             set_password,
             params!(now, digest.clone(), password_hash.to_owned()),

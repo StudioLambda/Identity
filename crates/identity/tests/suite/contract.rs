@@ -326,7 +326,7 @@ async fn answers_about_consents_follow_their_schemas(app: common::App) {
     let client = post(&api, "/clients", new).await;
     let client = id_of(&client["client"]);
     let scopes = ["openid".to_owned()];
-    let approve = || consent::record(&app.store, user, client, &scopes, store::now());
+    let approve = || consent::record(&app.store, user, client, &scopes, None, store::now());
 
     approve().await.unwrap();
 

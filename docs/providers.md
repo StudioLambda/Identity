@@ -64,8 +64,11 @@ personal Google account under the address of a company they have left. Only an I
 - A user with an authenticator app is still asked for a code after they come back.
 - A login with a provider does not count as a second factor, so an administrator needs one here to manage anything.
 - A disabled user stays out.
-- An app can ask for a new login. Identity then has the provider ask again, and checks that it did. Google and GitHub cannot do that:
-  they only ask which account to use.
+- An app can ask for a new login. Identity then tells the provider to ask again. It checks the time of the login when the
+  provider says it, and Microsoft Entra, for one, can leave it out. Google and GitHub only ask which account to use. An app
+  that depends on it should require a second factor here.
+- A provider that you do not trust with addresses can still make accounts. Whoever proves the address with an emailed link
+  gets such an account alone: the connections, passkeys and sessions from before end.
 - Signing out here does not sign anyone out at the provider.
 
 Closing an account at the provider does not end the sessions that the person has here. When somebody leaves, disable
