@@ -1,6 +1,6 @@
 'use client'
 
-import { type ReactNode } from 'react'
+import { type ReactNode, use } from 'react'
 import { Button, DescriptionItem, Field, Input, LocalTime, Switch } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
 import { type User } from 'console:api/schema'
@@ -29,7 +29,8 @@ interface UserProfileProps {
  * to them.
  */
 export function UserProfile({ user, hasSessions, children }: UserProfileProps) {
-  const { send, refresh } = useApi()
+  const { get, send, refresh } = useApi()
+  const { data: attributes } = use(get('/attributes', {}))
 
   async function save(data: FormData) {
     await send('patch', '/users/{user_id}', {
@@ -38,6 +39,12 @@ export function UserProfile({ user, hasSessions, children }: UserProfileProps) {
         name: String(data.get('name')),
         email: String(data.get('email')),
         email_verified: data.has('email_verified'),
+        attributes: Object.fromEntries(
+          attributes.map(({ name }) => [
+            name,
+            String(data.get(`attributes/${name}`)).trim() || null,
+          ])
+        ),
       },
     })
 
@@ -55,6 +62,11 @@ export function UserProfile({ user, hasSessions, children }: UserProfileProps) {
           <DescriptionItem term="Email address">
             {user.email_verified ? 'Verified' : 'Not verified'}
           </DescriptionItem>
+          {Object.entries(user.attributes).map(([name, value]) => (
+            <DescriptionItem key={name} term={name}>
+              {value}
+            </DescriptionItem>
+          ))}
           <DescriptionItem term="Created">
             <LocalTime value={user.created_at} format={{ dateStyle: 'medium' }} />
           </DescriptionItem>
@@ -81,6 +93,11 @@ export function UserProfile({ user, hasSessions, children }: UserProfileProps) {
         <Switch name="email_verified" defaultChecked={user.email_verified}>
           Email verified
         </Switch>
+        {attributes.map(({ name }) => (
+          <Field key={name} label={name} name={`attributes/${name}`}>
+            <Input autoComplete="off" defaultValue={user.attributes[name]} />
+          </Field>
+        ))}
       </FormDialog>
     </ProfileLayout>
   )

@@ -11,6 +11,7 @@
 
 use std::fmt;
 
+use crate::attribute;
 use crate::key;
 use crate::secret;
 
@@ -298,6 +299,11 @@ pub struct IdClaims {
     /// The names of the groups of the user, with the `groups` scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub groups: Option<Vec<String>>,
+
+    /// The attributes of the user whose scope was granted, each one a claim of its own. They
+    /// are not read back.
+    #[serde(flatten, skip_deserializing)]
+    pub attributes: attribute::Values,
 }
 
 /// Returns the `at_hash` of an access token: the left half of its SHA-256, in URL-safe

@@ -52,6 +52,9 @@ pub struct Profile {
     /// The names of the groups of the user.
     pub groups: Vec<String>,
 
+    /// What the deployment keeps about them besides, by name.
+    pub attributes: std::collections::BTreeMap<String, String>,
+
     /// When the user was created.
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,

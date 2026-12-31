@@ -13,6 +13,7 @@ use rustls_platform_verifier::BuilderVerifierExt;
 
 use crate::account::Account;
 use crate::apis::Apis;
+use crate::attributes::Attributes;
 use crate::brand::Branding;
 use crate::clients::Clients;
 use crate::events::Events;
@@ -234,6 +235,11 @@ impl Client {
     /// Leads to the APIs that accept the access tokens of the deployment.
     pub fn apis(&self) -> Apis<'_> {
         Apis { client: self }
+    }
+
+    /// Returns the operations on what the deployment keeps about its users.
+    pub fn attributes(&self) -> Attributes<'_> {
+        Attributes { client: self }
     }
 
     /// Leads to the brand of the pages.

@@ -804,7 +804,7 @@ pub(crate) async fn allowed_scopes(
     Ok(asked.into_iter().filter(is_allowed).collect())
 }
 
-/// Returns the scopes of APIs among `asked` that the user may hold.
+/// Returns the scopes of APIs and of attributes among `asked` that the user may hold.
 async fn held_scopes(store: &store::Store, user_id: &str, asked: &[String]) -> Result<Vec<String>> {
     if asked.iter().all(|scope| oauth::is_scope(scope)) {
         return Ok(Vec::new());
@@ -818,7 +818,10 @@ async fn held_scopes(store: &store::Store, user_id: &str, asked: &[String]) -> R
                 JOIN group_members ON group_members.group_id = api_scope_groups.group_id
                 WHERE scope = api_scopes.name AND user_id = ?2
             )
-        )"
+        )
+        UNION ALL
+        SELECT name FROM attributes
+        WHERE with_profile = 0 AND name IN (SELECT value FROM json_each(?1))"
     );
     let list = serde_json::json!(asked).to_string();
     let rows: Vec<NameRow> = store

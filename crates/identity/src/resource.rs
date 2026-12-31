@@ -13,6 +13,7 @@
 use hiqlite::macros::params;
 use hiqlite::macros::sql;
 
+use crate::attribute;
 use crate::change;
 use crate::client;
 use crate::oauth;
@@ -69,6 +70,10 @@ pub enum Error {
     /// A group that a scope is limited to does not exist.
     #[error(transparent)]
     Group(#[from] client::Error),
+
+    /// The attributes, whose names no scope can have, could not be read.
+    #[error(transparent)]
+    Attribute(#[from] attribute::Error),
 
     /// The store refused a statement or could not be reached.
     #[error("reading or writing an API")]
@@ -397,6 +402,18 @@ async fn check_scopes(
             index: index.unwrap_or_default(),
             field: "name",
             problem: "is a scope of another API",
+        });
+    }
+
+    let names: Vec<&str> = scopes.iter().map(|scope| scope.name.as_str()).collect();
+
+    if let Some(taken) = attribute::first_of(store, &names).await? {
+        let index = given.iter().position(|scope| scope.name == taken);
+
+        return Err(Error::InvalidScope {
+            index: index.unwrap_or_default(),
+            field: "name",
+            problem: "is the name of an attribute",
         });
     }
 

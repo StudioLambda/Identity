@@ -10,6 +10,9 @@
 //! | `email`   | `email`, `email_verified` |
 //! | `groups`  | `groups`                  |
 //!
+//! The attributes of the deployment add to it: see [`attribute`]. Each one is released by the
+//! scope with its name, or by `profile`.
+//!
 //! [`Claims::of`] applies the table. `GET` and `POST /oauth/userinfo` answer with those
 //! claims for the access token in the `Authorization` header (OIDC Core, section 5.3).
 //! The token must carry `openid`, and its login must still be good: a token of a session
@@ -23,6 +26,7 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use axum::routing;
 
+use crate::attribute;
 use crate::oauth;
 use crate::server;
 use crate::session;
@@ -51,6 +55,10 @@ pub enum Error {
     /// The user or their groups could not be read.
     #[error(transparent)]
     User(#[from] user::Error),
+
+    /// The attributes of the user could not be read.
+    #[error(transparent)]
+    Attribute(#[from] attribute::Error),
 
     /// The session of the token could not be read.
     #[error(transparent)]
@@ -102,6 +110,10 @@ pub struct Claims {
     /// The names of the groups of the user, with the `groups` scope.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub groups: Option<Vec<String>>,
+
+    /// The attributes of the user whose scope was granted, each one a claim of its own.
+    #[serde(flatten)]
+    pub attributes: attribute::Values,
 }
 
 /// Provides the mapping from scopes to claims.
@@ -143,6 +155,7 @@ impl Claims {
             email: email.then(|| user.email.clone()),
             email_verified: email.then_some(user.email_verified),
             groups,
+            attributes: attribute::released(store, &user.id, scope).await?,
         })
     }
 }

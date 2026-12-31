@@ -7,6 +7,7 @@ use axum::middleware;
 use axum::response;
 use axum::response::IntoResponse;
 
+use crate::attribute;
 use crate::brand;
 use crate::client;
 use crate::consent;
@@ -489,6 +490,23 @@ impl From<mail::Error> for Problem {
 impl From<client::Error> for Problem {
     fn from(error: client::Error) -> Self {
         Self::fault(&error)
+    }
+}
+
+/// Turns an error of the attributes into the field at fault.
+impl From<attribute::Error> for Problem {
+    fn from(error: attribute::Error) -> Self {
+        let words = error.to_string();
+
+        match &error {
+            attribute::Error::InvalidName(_) => Self::invalid("name", words),
+            attribute::Error::InvalidDescription => Self::invalid("description", words),
+            attribute::Error::Unknown(name) | attribute::Error::InvalidValue(name) => {
+                Self::invalid(format!("attributes/{name}"), words)
+            }
+            attribute::Error::Store(_) => Self::fault(&error),
+            attribute::Error::NameTaken | attribute::Error::TooMany => Self::conflict(words),
+        }
     }
 }
 

@@ -29,6 +29,7 @@ crate::harness![
     answers_to_an_administrator_follow_their_schemas,
     answers_about_clients_follow_their_schemas,
     answers_about_apis_follow_their_schemas,
+    answers_about_attributes_follow_their_schemas,
     answers_about_consents_follow_their_schemas,
     answers_about_the_brand_follow_their_schemas,
     answers_to_a_user_follow_their_schemas,
@@ -294,6 +295,7 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
             && !is_about_factors(path)
             && !is_about_clients(path)
             && !path.starts_with("/apis")
+            && !path.starts_with("/attributes")
             && !is_about_consents(path)
     };
 
@@ -430,6 +432,24 @@ async fn answers_about_apis_follow_their_schemas(app: common::App) {
     ];
 
     follow_all(&api, steps, |path| path.starts_with("/apis")).await;
+}
+
+async fn answers_about_attributes_follow_their_schemas(app: common::App) {
+    let api = common::manager(&app).await;
+    let new = || json!({ "name": format!("a{}", common::unique()), "description": "See it" });
+    let created = post(&api, "/attributes", new()).await;
+    let name = created["name"].as_str().unwrap();
+    let change = json!({ "description": "See more" });
+
+    let steps: Vec<(&str, &str, Vec<&str>, Value)> = vec![
+        ("post", "/attributes", vec![], new()),
+        ("get", "/attributes", vec![], Value::Null),
+        ("get", "/attributes/{}", vec![name], Value::Null),
+        ("patch", "/attributes/{}", vec![name], change),
+        ("delete", "/attributes/{}", vec![name], Value::Null),
+    ];
+
+    follow_all(&api, steps, |path| path.starts_with("/attributes")).await;
 }
 
 async fn answers_about_the_brand_follow_their_schemas(app: common::App) {

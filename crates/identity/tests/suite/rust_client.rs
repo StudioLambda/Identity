@@ -25,6 +25,7 @@ use identity_client::Error;
 use identity_client::Page;
 use identity_client::account;
 use identity_client::apis;
+use identity_client::attributes;
 use identity_client::brand;
 use identity_client::clients;
 use identity_client::events;
@@ -121,6 +122,12 @@ fn sample(contract: &Value, schema: &Value, round: usize) -> Value {
         "array" => json!([sample(contract, &schema["items"], round)]),
         "object" => {
             let Some(properties) = schema["properties"].as_object() else {
+                let values = &schema["additionalProperties"];
+
+                if values["type"].is_string() {
+                    return json!({ "name": sample(contract, values, round) });
+                }
+
                 return json!({ "anything": [round] });
             };
             let fields = properties
@@ -265,12 +272,14 @@ async fn call_people(identity: &Client) -> Vec<Value> {
     let (users, groups) = (identity.users(), identity.groups());
     let new = users::Create::new("ada@example.com")
         .name("Ada")
-        .email_verified(true);
+        .email_verified(true)
+        .attribute("department", "Sales");
     let changes = users::Update::new()
         .email("ada@example.com")
         .name("Ada")
         .email_verified(true)
-        .disabled(false);
+        .disabled(false)
+        .attribute("department", "Sales");
 
     vec![
         wire(users.list(&page).await),
@@ -320,6 +329,21 @@ async fn call_apis(identity: &Client) -> Vec<Value> {
         wire(apis.get("1").await),
         wire(apis.update("1", &changes).await),
         wire(apis.delete("1").await),
+    ]
+}
+
+/// Makes every call to the attributes.
+async fn call_attributes(identity: &Client) -> Vec<Value> {
+    let attributes = identity.attributes();
+    let new = attributes::Create::new("department", "See your department").with_profile(true);
+    let changes = attributes::Update::new().description("See where you work");
+
+    vec![
+        wire(attributes.list().await),
+        wire(attributes.create(&new).await),
+        wire(attributes.get("department").await),
+        wire(attributes.update("department", &changes).await),
+        wire(attributes.delete("department").await),
     ]
 }
 
@@ -448,6 +472,7 @@ async fn every_call_follows_the_contract(_app: common::App) {
 
         results.extend(call_applications(&identity).await);
         results.extend(call_apis(&identity).await);
+        results.extend(call_attributes(&identity).await);
         results.extend(call_account(&identity).await);
 
         let state = stub.state.lock().unwrap();
@@ -540,6 +565,7 @@ async fn a_program_manages_everything(app: common::App) {
     manage_people(&app, &identity).await;
     manage_applications(&identity).await;
     manage_apis(&identity).await;
+    manage_attributes(&identity).await;
 
     let page = Page::first();
     let keys = identity.keys().list().await.unwrap();
@@ -691,6 +717,33 @@ async fn manage_applications(identity: &Client) {
 }
 
 /// Makes every call to the APIs against the server.
+async fn manage_attributes(identity: &Client) {
+    let (attributes, users) = (identity.attributes(), identity.users());
+    let name = format!("a{}", common::unique());
+    let new = attributes::Create::new(&name, "See your department");
+    let created = attributes.create(&new).await.unwrap();
+    let changes = attributes::Update::new().description("See more");
+
+    assert_eq!(attributes.get(&name).await.unwrap(), created);
+    assert!(attributes.list().await.unwrap().data.contains(&created));
+
+    let updated = attributes.update(&name, &changes).await.unwrap();
+
+    assert_eq!(updated.description, "See more");
+
+    let new = users::Create::new(common::unique_email()).attribute(&name, "Sales");
+    let user = users.create(&new).await.unwrap();
+
+    assert_eq!(user.attributes[&name], "Sales");
+
+    let changes = users::Update::new().without_attribute(&name);
+    let user = users.update(&user.id, &changes).await.unwrap();
+
+    assert!(user.attributes.is_empty());
+
+    attributes.delete(&name).await.unwrap();
+}
+
 async fn manage_apis(identity: &Client) {
     let apis = identity.apis();
     let name = common::unique();

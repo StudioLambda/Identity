@@ -1041,7 +1041,11 @@ async fn check_scopes(store: &store::Store, scopes: &[String]) -> Result<()> {
         .collect();
     let query = sql!(
         "SELECT value FROM json_each(?1)
-        WHERE value NOT IN (SELECT name FROM api_scopes) ORDER BY key LIMIT 1"
+        WHERE value NOT IN (
+            SELECT name FROM api_scopes
+            UNION ALL SELECT name FROM attributes WHERE with_profile = 0
+        )
+        ORDER BY key LIMIT 1"
     );
     let parameters = params!(serde_json::json!(defined).to_string());
     let policy = hiqlite::ReadPolicy::ReadIndex;

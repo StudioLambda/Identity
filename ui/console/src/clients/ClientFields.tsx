@@ -23,7 +23,12 @@ interface ClientFieldsProps {
  */
 export function ClientFields({ client }: ClientFieldsProps) {
   const { get } = useApi()
-  const { data: apis } = use(get('/apis', { query: { limit: 200 } }))
+  // Started together, so that they do not wait for each other.
+  const readingApis = get('/apis', { query: { limit: 200 } })
+  const readingAttributes = get('/attributes', {})
+  const { data: apis } = use(readingApis)
+  const { data: attributes } = use(readingAttributes)
+  const alone = attributes.filter((attribute) => !attribute.with_profile)
   const asked = client?.scopes ?? ['openid', 'profile', 'email']
 
   return (
@@ -50,6 +55,14 @@ export function ClientFields({ client }: ClientFieldsProps) {
         defaultValue={client?.grants ?? ['authorization_code', 'refresh_token']}
       />
       <Choices label="What it may ask for" name="scopes" choices={scopes} defaultValue={asked} />
+      {alone.length > 0 && (
+        <Choices
+          label="What else it may know about people"
+          name="scopes"
+          choices={Object.fromEntries(alone.map(({ name, description }) => [name, description]))}
+          defaultValue={asked}
+        />
+      )}
       {apis
         .filter((api) => api.scopes.length > 0)
         .map(({ id, name, scopes }) => (

@@ -5,6 +5,7 @@
 //! `Error` together:
 //!
 //! - [`api`]: the management API and its contract.
+//! - [`attribute`]: what the deployment keeps about its users, such as a department.
 //! - [`authorize`]: the authorization endpoint, where a client sends a browser to sign in.
 //! - [`bootstrap`]: the first administrator, made at the first start.
 //! - [`brand`]: the primary color and the logo of the public pages and the console.
@@ -47,6 +48,7 @@
 //! - [`userinfo`]: what a scope tells a client about a user, and the `UserInfo` endpoint.
 
 pub mod api;
+pub mod attribute;
 pub mod authorize;
 pub mod backup;
 pub mod bootstrap;

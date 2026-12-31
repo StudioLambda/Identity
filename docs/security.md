@@ -55,6 +55,8 @@ Foundation runs in CI.
 - **An administrator who has not added a second factor yet.** Until they do, whoever knows their password can add one in
   their place. Add it at the first login. The same goes for everyone in a client that requires one: the first set-up trusts
   the password.
+- **An attribute shared with the name.** Every app that already sees the names of people sees it from then on, and nobody is
+  asked again. Give an attribute a scope of its own when that is too much: see [Attributes](attributes.md).
 - **An open instance port.** Identity speaks plain HTTP and relies on a proxy for TLS. Never publish its port, nor the two
   ports the instances talk over.
 - **`/metrics` asks for no credentials.** It names no user, client or address, but do not let the proxy pass it on.

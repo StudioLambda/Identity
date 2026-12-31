@@ -1,5 +1,7 @@
 //! The people who sign in: their data, sessions, links and factors.
 
+use std::collections::BTreeMap;
+
 use reqwest::Method;
 use time::OffsetDateTime;
 
@@ -36,6 +38,9 @@ pub struct User {
     #[serde(with = "time::serde::rfc3339::option")]
     pub disabled_at: Option<OffsetDateTime>,
 
+    /// The values of the attributes that the user has one for, by name.
+    pub attributes: BTreeMap<String, String>,
+
     /// When the user was created.
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -58,6 +63,10 @@ pub struct Create {
     /// Whether the address is known to be theirs.
     #[serde(skip_serializing_if = "Option::is_none")]
     email_verified: Option<bool>,
+
+    /// The values of attributes, by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    attributes: BTreeMap<String, String>,
 }
 
 /// Provides building a user.
@@ -68,6 +77,7 @@ impl Create {
             email: email.into(),
             name: None,
             email_verified: None,
+            attributes: BTreeMap::new(),
         }
     }
 
@@ -83,6 +93,14 @@ impl Create {
     #[must_use]
     pub fn email_verified(mut self, verified: bool) -> Self {
         self.email_verified = Some(verified);
+
+        self
+    }
+
+    /// Gives an attribute of the deployment a value.
+    #[must_use]
+    pub fn attribute(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.attributes.insert(name.into(), value.into());
 
         self
     }
@@ -106,6 +124,10 @@ pub struct Update {
     /// Whether the user is kept from signing in.
     #[serde(skip_serializing_if = "Option::is_none")]
     disabled: Option<bool>,
+
+    /// New values of attributes, by name, or `None` to remove the one there is.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    attributes: BTreeMap<String, Option<String>>,
 }
 
 /// Provides building a change.
@@ -143,6 +165,22 @@ impl Update {
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = Some(disabled);
+
+        self
+    }
+
+    /// Gives an attribute of the deployment a value.
+    #[must_use]
+    pub fn attribute(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.attributes.insert(name.into(), Some(value.into()));
+
+        self
+    }
+
+    /// Removes the value of an attribute.
+    #[must_use]
+    pub fn without_attribute(mut self, name: impl Into<String>) -> Self {
+        self.attributes.insert(name.into(), None);
 
         self
     }
