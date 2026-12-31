@@ -48,6 +48,11 @@ export const kinds = [
   'secrets_resealed',
   'brand_updated',
   'sign_up_updated',
+  'webhook_created',
+  'webhook_updated',
+  'webhook_deleted',
+  'webhook_secret_rotated',
+  'webhook_disabled',
   'email_sent',
   'email_failed',
 ] as const
@@ -65,4 +70,17 @@ export function toWords(kind: string) {
   const words = kind.replaceAll('_', ' ')
 
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`
+}
+
+/**
+ * Reads the words of a kind, as `toWords` writes them.
+ *
+ * @param words - Such as `Login failed`, or a kind as it is.
+ * @returns Such as `login_failed`.
+ *
+ * @example
+ * toKind('Login failed')
+ */
+export function toKind(words: string) {
+  return words.trim().toLowerCase().replaceAll(' ', '_')
 }

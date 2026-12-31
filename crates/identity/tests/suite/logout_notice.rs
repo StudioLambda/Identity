@@ -17,7 +17,6 @@ use axum::routing;
 use identity::change;
 use identity::cleanup;
 use identity::client;
-use identity::deliver;
 use identity::grant;
 use identity::session;
 use identity::store;
@@ -43,38 +42,6 @@ crate::harness![
     discovery_says_that_clients_are_told,
     an_address_that_cannot_be_called_is_refused,
 ];
-
-/// How long a test waits for a call.
-const DEADLINE: Duration = Duration::from_secs(20);
-
-/// Polls until `$check`, which may wait, is true.
-macro_rules! wait_until {
-    ($what:literal, $check:expr) => {
-        let started = std::time::Instant::now();
-
-        while !$check {
-            assert!(
-                started.elapsed() < DEADLINE,
-                "gave up waiting for {}",
-                $what
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-}
-
-/// Starts the sender of the program once. It is never stopped, because it can hold a call of
-/// any other test.
-fn start_sender(app: &common::App) {
-    static STARTED: std::sync::Once = std::sync::Once::new();
-
-    STARTED.call_once(|| {
-        let settings = common::settings("unused").outbound_network("127.0.0.0/8".parse().unwrap());
-        let state = app.state(settings.build().unwrap());
-
-        tokio::spawn(async move { deliver::keep_delivering(&state).await });
-    });
-}
 
 /// A client's own server, which keeps the tokens it gets.
 #[derive(Clone)]
@@ -136,7 +103,7 @@ impl Receiver {
 
     /// Waits until there are `count` of them.
     async fn wait_for(&self, count: usize) -> Vec<Value> {
-        wait_until!("a call to arrive", self.claims().len() >= count);
+        crate::wait_until!("a call to arrive", self.claims().len() >= count);
 
         self.claims()
     }
@@ -157,7 +124,7 @@ async fn listen_with(app: &common::App, client_id: &str, address: &str) {
 
 /// Signs a user in to a client that is told at a receiver, and returns the session too.
 async fn told(app: &common::App, receiver: &Receiver) -> (common::Scene, session::Session) {
-    start_sender(app);
+    common::start_sender(app);
 
     let scene = common::scene_with(app, &[]).await;
     let session = common::session_in(app, &scene.browser).await;
@@ -165,23 +132,6 @@ async fn told(app: &common::App, receiver: &Receiver) -> (common::Scene, session
     listen_with(app, &scene.client.id, &receiver.address).await;
 
     (scene, session)
-}
-
-/// Returns how many calls wait for a receiver.
-async fn waiting(app: &common::App, client_id: &str) -> usize {
-    let query = "SELECT id FROM deliveries WHERE receiver = ?1";
-    let rows = app
-        .store
-        .client()
-        .query_raw(query, hiqlite::params!(client_id.to_owned()))
-        .await;
-
-    rows.unwrap().len()
-}
-
-/// Waits until nothing waits for a receiver.
-async fn wait_until_done(app: &common::App, client_id: &str) {
-    wait_until!("the call to be over", waiting(app, client_id).await == 0);
 }
 
 async fn a_logout_is_told_with_a_signed_token(app: common::App) {
@@ -223,7 +173,7 @@ async fn a_logout_is_told_with_a_signed_token(app: common::App) {
     validation.set_audience(&[&scene.client.id]);
     jsonwebtoken::decode::<Value>(&token, &key, &validation).unwrap();
 
-    wait_until_done(&app, &scene.client.id).await;
+    common::wait_until_done(&app, &scene.client.id).await;
 }
 
 async fn every_way_to_end_a_session_tells_its_clients(app: common::App) {
@@ -275,7 +225,7 @@ async fn a_client_hears_only_of_the_sessions_it_was_in(app: common::App) {
 
     let claims = receiver.wait_for(1).await;
 
-    wait_until_done(&app, &scene.client.id).await;
+    common::wait_until_done(&app, &scene.client.id).await;
 
     assert_eq!(claims[0]["sid"], session.id);
     assert_eq!(receiver.claims().len(), 1);
@@ -301,7 +251,7 @@ async fn a_device_hears_of_its_session(_app: common::App) {
         .await
         .unwrap();
 
-    assert_eq!(waiting(&app, &client.id).await, 1);
+    assert_eq!(common::waiting(&app, &client.id).await, 1);
 }
 
 async fn signing_in_again_tells_nobody(app: common::App) {
@@ -322,7 +272,7 @@ async fn signing_in_again_tells_nobody(app: common::App) {
     let after = common::session_in(&app, &scene.browser).await;
 
     assert_eq!(after.id, before.id);
-    assert_eq!(waiting(&app, &scene.client.id).await, 0);
+    assert_eq!(common::waiting(&app, &scene.client.id).await, 0);
 
     // The app goes on with the login it has.
     let refresh = tokens["refresh_token"].as_str().unwrap();
@@ -344,38 +294,7 @@ async fn a_session_that_expired_tells_nobody(_: common::App) {
     let removed = cleanup::run_once(&app.store, &settings, much_later).await;
 
     assert_eq!(removed.unwrap().sessions, 1);
-    assert_eq!(waiting(&app, &scene.client.id).await, 0);
-}
-
-/// Makes the next try of the calls to a client due now, as if the wait were over.
-async fn skip_the_wait(app: &common::App, client_id: &str) {
-    let update = "UPDATE deliveries SET next_try_at = 0 WHERE receiver = ?1 AND tries > 0";
-
-    app.store
-        .client()
-        .execute(update, hiqlite::params!(client_id.to_owned()))
-        .await
-        .unwrap();
-}
-
-/// Waits until a failed try was written down, so that skipping the wait is not undone.
-async fn wait_until_noted(app: &common::App, client_id: &str) {
-    // The lease of a try that is under way ends in a minute, and the first wait is shorter.
-    let soon = store::now() + 30;
-
-    wait_until!(
-        "the failure to be noted",
-        due_before(app, client_id, soon).await == 1
-    );
-}
-
-/// Returns how many calls to a client are tried again before a time.
-async fn due_before(app: &common::App, client_id: &str, end: i64) -> usize {
-    let query = "SELECT id FROM deliveries WHERE receiver = ?1 AND next_try_at < ?2 AND tries > 0";
-    let parameters = hiqlite::params!(client_id.to_owned(), end);
-    let rows = app.store.client().query_raw(query, parameters).await;
-
-    rows.unwrap().len()
+    assert_eq!(common::waiting(&app, &scene.client.id).await, 0);
 }
 
 async fn a_call_that_failed_is_made_again(app: common::App) {
@@ -384,8 +303,8 @@ async fn a_call_that_failed_is_made_again(app: common::App) {
 
     session::revoke(&app.store, &session.id).await.unwrap();
     receiver.wait_for(1).await;
-    wait_until_noted(&app, &scene.client.id).await;
-    skip_the_wait(&app, &scene.client.id).await;
+    common::wait_until_noted(&app, &scene.client.id).await;
+    common::skip_the_wait(&app, &scene.client.id).await;
 
     let claims = receiver.wait_for(2).await;
 
@@ -393,7 +312,7 @@ async fn a_call_that_failed_is_made_again(app: common::App) {
     assert_eq!(claims[0]["sid"], claims[1]["sid"]);
     assert_ne!(claims[0]["jti"], claims[1]["jti"]);
 
-    wait_until_done(&app, &scene.client.id).await;
+    common::wait_until_done(&app, &scene.client.id).await;
 }
 
 async fn a_call_that_was_refused_is_not_made_again(app: common::App) {
@@ -402,7 +321,7 @@ async fn a_call_that_was_refused_is_not_made_again(app: common::App) {
 
     session::revoke(&app.store, &session.id).await.unwrap();
     receiver.wait_for(1).await;
-    wait_until_done(&app, &scene.client.id).await;
+    common::wait_until_done(&app, &scene.client.id).await;
 
     assert_eq!(receiver.claims().len(), 1);
 }
@@ -414,17 +333,17 @@ async fn a_call_that_never_succeeds_is_given_up(app: common::App) {
 
     session::revoke(&app.store, &session.id).await.unwrap();
     receiver.wait_for(1).await;
-    wait_until_noted(&app, &scene.client.id).await;
+    common::wait_until_noted(&app, &scene.client.id).await;
 
     app.store
         .client()
         .execute(age, hiqlite::params!(scene.client.id.clone()))
         .await
         .unwrap();
-    skip_the_wait(&app, &scene.client.id).await;
+    common::skip_the_wait(&app, &scene.client.id).await;
 
     receiver.wait_for(2).await;
-    wait_until_done(&app, &scene.client.id).await;
+    common::wait_until_done(&app, &scene.client.id).await;
 }
 
 async fn a_receiver_that_never_answers_does_not_hold_up_another(app: common::App) {
@@ -475,11 +394,11 @@ async fn a_call_for_a_client_that_left_is_dropped(app: common::App) {
 
     session::revoke(&app.store, &session.id).await.unwrap();
     receiver.wait_for(1).await;
-    wait_until_noted(&app, &scene.client.id).await;
+    common::wait_until_noted(&app, &scene.client.id).await;
 
     client::delete(&app.store, &scene.client.id).await.unwrap();
-    skip_the_wait(&app, &scene.client.id).await;
-    wait_until_done(&app, &scene.client.id).await;
+    common::skip_the_wait(&app, &scene.client.id).await;
+    common::wait_until_done(&app, &scene.client.id).await;
 
     assert_eq!(receiver.claims().len(), 1);
 }
@@ -497,9 +416,9 @@ async fn a_kind_from_a_newer_version_is_left_alone(app: common::App) {
         .unwrap();
 
     session::revoke(&app.store, &session.id).await.unwrap();
-    wait_until_done(&app, &scene.client.id).await;
+    common::wait_until_done(&app, &scene.client.id).await;
 
-    assert_eq!(waiting(&app, &id).await, 1);
+    assert_eq!(common::waiting(&app, &id).await, 1);
 }
 
 async fn discovery_says_that_clients_are_told(app: common::App) {

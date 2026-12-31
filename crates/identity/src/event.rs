@@ -17,6 +17,7 @@ use hiqlite::macros::params;
 use hiqlite::macros::sql;
 
 use crate::store;
+use crate::webhook;
 
 /// Why the events could not be read or written.
 #[derive(Debug, thiserror::Error)]
@@ -168,6 +169,21 @@ pub(crate) enum Kind {
     /// An administrator changed who can make an account.
     SignUpUpdated,
 
+    /// A receiver of events was added.
+    WebhookCreated,
+
+    /// A receiver of events changed.
+    WebhookUpdated,
+
+    /// A receiver of events was deleted.
+    WebhookDeleted,
+
+    /// A receiver of events got a new secret.
+    WebhookSecretRotated,
+
+    /// A receiver said that it is gone, so it is called no more.
+    WebhookDisabled,
+
     /// A message went out by email.
     EmailSent,
 
@@ -177,6 +193,67 @@ pub(crate) enum Kind {
 
 /// Provides the name of each kind.
 impl Kind {
+    /// Every kind.
+    pub(crate) const ALL: [Self; 52] = [
+        Self::LoginSucceeded,
+        Self::LoginFailed,
+        Self::AccountLocked,
+        Self::LoggedOut,
+        Self::TokensGranted,
+        Self::RefreshReused,
+        Self::ConsentGranted,
+        Self::AccessDenied,
+        Self::DeviceApproved,
+        Self::DeviceRefused,
+        Self::UserCreated,
+        Self::UserUpdated,
+        Self::UserDeleted,
+        Self::LinkIssued,
+        Self::PasswordSet,
+        Self::ConsentRevoked,
+        Self::SessionRevoked,
+        Self::FactorAdded,
+        Self::FactorRemoved,
+        Self::GroupCreated,
+        Self::GroupUpdated,
+        Self::GroupDeleted,
+        Self::MemberAdded,
+        Self::MemberRemoved,
+        Self::ClientCreated,
+        Self::ClientUpdated,
+        Self::ClientDeleted,
+        Self::ClientSecretRotated,
+        Self::ApiCreated,
+        Self::ApiUpdated,
+        Self::ApiDeleted,
+        Self::AttributeCreated,
+        Self::AttributeUpdated,
+        Self::AttributeDeleted,
+        Self::KeyPrepared,
+        Self::KeyPromoted,
+        Self::KeyDropped,
+        Self::ProviderCreated,
+        Self::ProviderUpdated,
+        Self::ProviderDeleted,
+        Self::ConnectionAdded,
+        Self::ConnectionRemoved,
+        Self::SecretsResealed,
+        Self::BrandUpdated,
+        Self::SignUpUpdated,
+        Self::WebhookCreated,
+        Self::WebhookUpdated,
+        Self::WebhookDeleted,
+        Self::WebhookSecretRotated,
+        Self::WebhookDisabled,
+        Self::EmailSent,
+        Self::EmailFailed,
+    ];
+
+    /// Tells whether an event can have this name.
+    pub(crate) fn exists(name: &str) -> bool {
+        Self::ALL.iter().any(|kind| kind.as_str() == name)
+    }
+
     /// Returns the name in the store and in the API.
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -225,6 +302,11 @@ impl Kind {
             Self::SecretsResealed => "secrets_resealed",
             Self::BrandUpdated => "brand_updated",
             Self::SignUpUpdated => "sign_up_updated",
+            Self::WebhookCreated => "webhook_created",
+            Self::WebhookUpdated => "webhook_updated",
+            Self::WebhookDeleted => "webhook_deleted",
+            Self::WebhookSecretRotated => "webhook_secret_rotated",
+            Self::WebhookDisabled => "webhook_disabled",
             Self::EmailSent => "email_sent",
             Self::EmailFailed => "email_failed",
         }
@@ -296,9 +378,12 @@ impl Entry {
     }
 }
 
-/// Writes an event. A failure is logged and changes nothing for the caller.
+/// Writes an event and a call to every webhook that asked for it, in one transaction. So an event
+/// that is in the log is told, and one that the log missed is not. A failure is logged and changes
+/// nothing for the caller.
 pub(crate) async fn record(store: &store::Store, entry: Entry) {
     let kind = entry.kind.as_str();
+    let id = uuid::Uuid::now_v7().to_string();
 
     let insert = sql!(
         "INSERT INTO events (id, kind, actor, subject, address, details, created_at)
@@ -306,7 +391,7 @@ pub(crate) async fn record(store: &store::Store, entry: Entry) {
     );
 
     let parameters = params!(
-        uuid::Uuid::now_v7().to_string(),
+        id.clone(),
         kind,
         entry.actor,
         entry.subject,
@@ -315,7 +400,18 @@ pub(crate) async fn record(store: &store::Store, entry: Entry) {
         store::now()
     );
 
-    if let Err(error) = store.client().execute(insert, parameters).await {
+    let statements = [
+        (insert, parameters),
+        (webhook::QUEUE_EVENT, params!(id, kind)),
+    ];
+    let written = store.client().txn(statements).await;
+    let failure = written.and_then(|results| {
+        results
+            .into_iter()
+            .collect::<std::result::Result<Vec<_>, _>>()
+    });
+
+    if let Err(error) = failure {
         tracing::error!(error = %error, kind, "writing an event failed");
     }
 }
@@ -406,7 +502,8 @@ pub(crate) async fn list(
                 (SELECT email FROM users WHERE users.id = subject),
                 (SELECT name FROM clients WHERE clients.id = subject),
                 (SELECT name FROM groups WHERE groups.id = subject),
-                (SELECT name FROM providers WHERE providers.id = subject)
+                (SELECT name FROM providers WHERE providers.id = subject),
+                (SELECT name FROM webhooks WHERE webhooks.id = subject)
             ) AS subject_name
         FROM events
         WHERE (?1 IS NULL OR id < ?1)
@@ -430,4 +527,18 @@ pub(crate) async fn list(
     let found = store.client().query_map(query, parameters).await;
 
     found.map_err(Error::Store)
+}
+
+/// Returns an event without the names, or `None` when the cleanup removed it.
+pub(crate) async fn find(store: &store::Store, id: &str) -> Result<Option<Event>> {
+    let query = sql!(
+        "SELECT id, kind, actor, subject, address, details, created_at,
+            NULL AS actor_name, NULL AS subject_name
+        FROM events WHERE id = ?1"
+    );
+    let found = store
+        .client()
+        .query_map_optional(query, params!(id.to_owned()));
+
+    found.await.map_err(Error::Store)
 }

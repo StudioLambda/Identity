@@ -10,7 +10,7 @@
 //! - [`bootstrap`]: the first administrator, made at the first start.
 //! - [`brand`]: the primary color and the logo of the public pages and the console.
 //! - [`cleanup`]: removing the rows that have expired.
-//! - [`change`]: what a change does to a value that can also be absent.
+//! - [`change`]: what a change does to a value that can also be absent, and why it is refused.
 //! - [`client`]: the registered applications, their secrets and their redirect rules.
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
 //! - `console`: the management console, only with the Cargo feature `console`.
@@ -53,6 +53,7 @@
 //! - [`factor`]: the pages that get a second factor, for a client that needs one.
 //! - [`user`]: the people who sign in, and their groups.
 //! - [`userinfo`]: what a scope tells a client about a user, and the `UserInfo` endpoint.
+//! - [`webhook`]: the servers that hear what happens here.
 
 pub mod api;
 pub mod attribute;
@@ -106,3 +107,4 @@ pub mod token;
 pub mod totp;
 pub mod user;
 pub mod userinfo;
+pub mod webhook;

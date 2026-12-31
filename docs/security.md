@@ -32,6 +32,8 @@
 - **Apps that nobody registered.** There are none unless you name their hosts. Then they are public, always ask for consent, and
   get only the name, the address and the APIs you opened. Their document is read from a public address, without a redirect,
   and a request with a wrong one sends nobody anywhere. See [the guide](mcp.md).
+- **Forged calls to your webhooks.** Each is signed with a secret that only the receiver has, over its time as well, so an old
+  one is of no use. They carry ids and no addresses. See [Webhooks](webhooks.md).
 - **Asking who has an account.** The "Forgot your password?" page gives every address the same answer in the same time.
   One person gets at most three links an hour, whoever asks. A link sets a password and signs nobody in, so a second
   factor still counts.

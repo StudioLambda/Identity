@@ -32,6 +32,7 @@ use identity_client::events;
 use identity_client::providers;
 use identity_client::sign_up;
 use identity_client::users;
+use identity_client::webhooks;
 use serde_json::Value;
 use serde_json::json;
 
@@ -418,6 +419,30 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
     ]
 }
 
+/// Makes every call to the webhooks.
+async fn call_webhooks(identity: &Client) -> Vec<Value> {
+    let webhooks = identity.webhooks();
+    let address = "https://chat.example.com/";
+    let new = webhooks::Create::new("Chat", address)
+        .events(["user_created"])
+        .enabled(true);
+    let changes = webhooks::Update::new()
+        .name("Chat")
+        .address(address)
+        .events(["user_created"])
+        .enabled(false);
+
+    vec![
+        wire(webhooks.list().await),
+        wire(webhooks.create(&new).await),
+        wire(webhooks.get("1").await),
+        wire(webhooks.update("1", &changes).await),
+        wire(webhooks.rotate_secret("1").await),
+        wire(webhooks.test("1").await),
+        wire(webhooks.delete("1").await),
+    ]
+}
+
 /// Makes every call to the providers.
 async fn call_providers(identity: &Client) -> Vec<Value> {
     let providers = identity.providers();
@@ -532,6 +557,7 @@ async fn every_call_follows_the_contract(_app: common::App) {
         results.extend(call_attributes(&identity).await);
         results.extend(call_account(&identity).await);
         results.extend(call_providers(&identity).await);
+        results.extend(call_webhooks(&identity).await);
 
         let state = stub.state.lock().unwrap();
 

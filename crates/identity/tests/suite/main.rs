@@ -62,6 +62,7 @@ mod token;
 mod totp;
 mod user;
 mod userinfo;
+mod webhook;
 
 fn main() -> std::process::ExitCode {
     // SAFETY: no other thread exists yet, so none can read the environment meanwhile.
@@ -126,6 +127,7 @@ fn main() -> std::process::ExitCode {
         totp::cases(),
         user::cases(),
         userinfo::cases(),
+        webhook::cases(),
     ];
 
     let clusters = [cluster::trials(), backup::trials(), reseal::trials()];

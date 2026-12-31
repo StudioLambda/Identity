@@ -11,6 +11,7 @@ import {
   User,
   UserPlus,
   Users,
+  Webhook,
 } from 'lucide-react'
 import { AccountPage } from 'console:pages/AccountPage'
 import { ApiPage } from 'console:pages/ApiPage'
@@ -28,6 +29,8 @@ import { ProvidersPage } from 'console:pages/ProvidersPage'
 import { SignUpPage } from 'console:pages/SignUpPage'
 import { UserPage } from 'console:pages/UserPage'
 import { UsersPage } from 'console:pages/UsersPage'
+import { WebhookPage } from 'console:pages/WebhookPage'
+import { WebhooksPage } from 'console:pages/WebhooksPage'
 
 /**
  * Props that every page takes.
@@ -141,6 +144,14 @@ export const pages: readonly Page[] = [
     icon: <ScrollText size={18} />,
     isForAdmins: true,
     List: EventsPage,
+  },
+  {
+    name: 'webhooks',
+    title: 'Webhooks',
+    icon: <Webhook size={18} />,
+    isForAdmins: true,
+    List: WebhooksPage,
+    Details: WebhookPage,
   },
   {
     name: 'providers',

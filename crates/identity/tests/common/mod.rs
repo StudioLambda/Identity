@@ -923,6 +923,88 @@ macro_rules! harness {
     };
 }
 
+/// Polls until `$check`, which may wait for something itself, is true. It is a macro because a
+/// closure that borrows and waits cannot be sent between threads.
+#[macro_export]
+macro_rules! wait_until {
+    ($what:literal, $check:expr) => {
+        let started = std::time::Instant::now();
+
+        while !$check {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(20),
+                "gave up waiting for {}",
+                $what
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+}
+
+/// Starts making the calls of `deliveries` in the shared store, once. It is never stopped, because
+/// it can hold a call of any other test.
+pub fn start_sender(app: &App) {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+
+    STARTED.call_once(|| send_calls(app));
+}
+
+/// Makes the calls of `deliveries` in a store, to servers on this machine.
+pub fn send_calls(app: &App) {
+    let settings = settings("unused").outbound_network("127.0.0.0/8".parse().unwrap());
+    let state = app.state(settings.build().unwrap());
+
+    tokio::spawn(async move { identity::deliver::keep_delivering(&state).await });
+}
+
+/// Returns how many calls wait for a receiver.
+pub async fn waiting(app: &App, receiver: &str) -> usize {
+    let query = "SELECT id FROM deliveries WHERE receiver = ?1";
+    let rows = app
+        .store
+        .client()
+        .query_raw(query, hiqlite::params!(receiver.to_owned()))
+        .await;
+
+    rows.unwrap().len()
+}
+
+/// Waits until nothing waits for a receiver.
+pub async fn wait_until_done(app: &App, receiver: &str) {
+    wait_until!("the call to be over", waiting(app, receiver).await == 0);
+}
+
+/// Makes the next try of the calls to a client due now, as if the wait were over.
+pub async fn skip_the_wait(app: &App, receiver: &str) {
+    let update = "UPDATE deliveries SET next_try_at = 0 WHERE receiver = ?1 AND tries > 0";
+
+    app.store
+        .client()
+        .execute(update, hiqlite::params!(receiver.to_owned()))
+        .await
+        .unwrap();
+}
+
+/// Waits until a failed try was written down, so that skipping the wait is not undone.
+pub async fn wait_until_noted(app: &App, receiver: &str) {
+    // The lease of a try that is under way ends in a minute, and the first wait is shorter.
+    let soon = store::now() + 30;
+
+    wait_until!(
+        "the failure to be noted",
+        due_before(app, receiver, soon).await == 1
+    );
+}
+
+/// Returns how many calls to a client are tried again before a time.
+async fn due_before(app: &App, receiver: &str, end: i64) -> usize {
+    let query = "SELECT id FROM deliveries WHERE receiver = ?1 AND next_try_at < ?2 AND tries > 0";
+    let parameters = hiqlite::params!(receiver.to_owned(), end);
+    let rows = app.store.client().query_raw(query, parameters).await;
+
+    rows.unwrap().len()
+}
+
 /// Creates the first signing keys of `store` and returns a cache that holds them.
 pub async fn load_keys(store: &store::Store) -> key::Cache {
     let master_key = config::MasterKey::new([7; 32]);

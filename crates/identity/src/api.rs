@@ -54,6 +54,7 @@ pub(crate) mod problem;
 mod providers;
 mod sign_up;
 mod users;
+mod webhooks;
 
 /// The path every route of the management API starts with.
 pub const PREFIX: &str = "/api/v1";
@@ -106,6 +107,7 @@ fn resources() -> OpenApiRouter<server::State> {
         .merge(sign_up::routes())
         .merge(keys::routes())
         .merge(users::routes())
+        .merge(webhooks::routes())
 }
 
 /// Checks the access token of a request: signed here, for this deployment, not expired,

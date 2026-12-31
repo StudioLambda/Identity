@@ -35,6 +35,7 @@ crate::harness![
     answers_to_a_user_follow_their_schemas,
     answers_about_second_factors_follow_their_schemas,
     answers_about_providers_follow_their_schemas,
+    answers_about_webhooks_follow_their_schemas,
     problems_follow_their_schema,
 ];
 
@@ -92,7 +93,9 @@ async fn every_route_of_the_contract_is_on_the_server(app: common::App) {
     }
 }
 
-async fn every_example_body_is_read(app: common::App) {
+async fn every_example_body_is_read(_app: common::App) {
+    // The example of a webhook asks for the events of every other test, at a server that is not ours.
+    let (app, _directory) = common::App::private().await;
     let contract = contract::contract();
     let manager = common::manager(&app).await;
     let mut read = 0;
@@ -295,6 +298,7 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
             && !is_about_the_deployment(path)
             && !is_about_factors(path)
             && !is_about_providers(path)
+            && !path.starts_with("/webhooks")
             && !is_about_clients(path)
             && !path.starts_with("/apis")
             && !path.starts_with("/attributes")
@@ -501,6 +505,7 @@ async fn answers_to_a_user_follow_their_schemas(app: common::App) {
             && !is_about_factors(path)
             && !is_about_consents(path)
             && !is_about_providers(path)
+            && !path.starts_with("/webhooks")
     };
 
     follow_all(&person, steps, covered).await;
@@ -684,4 +689,34 @@ async fn answers_about_providers_follow_their_schemas(app: common::App) {
         is_about_providers(path) && !is_own(path)
     })
     .await;
+}
+
+async fn answers_about_webhooks_follow_their_schemas(app: common::App) {
+    let api = common::manager(&app).await;
+    // Turned off, and at a name that no server ever has, so nobody is called.
+    let new = json!({
+        "name": "Chat",
+        "address": "https://hooks.invalid/identity",
+        "events": ["key_dropped"],
+        "enabled": false,
+    });
+    let created = post(&api, "/webhooks", new.clone()).await;
+    let webhook = id_of(&created["webhook"]);
+
+    let steps: Vec<(&str, &str, Vec<&str>, Value)> = vec![
+        ("get", "/webhooks", vec![], Value::Null),
+        ("post", "/webhooks", vec![], new),
+        ("get", "/webhooks/{}", vec![webhook], Value::Null),
+        (
+            "patch",
+            "/webhooks/{}",
+            vec![webhook],
+            json!({ "name": "Log" }),
+        ),
+        ("post", "/webhooks/{}/secret", vec![webhook], Value::Null),
+        ("post", "/webhooks/{}/test", vec![webhook], Value::Null),
+        ("delete", "/webhooks/{}", vec![webhook], Value::Null),
+    ];
+
+    follow_all(&api, steps, |path| path.starts_with("/webhooks")).await;
 }

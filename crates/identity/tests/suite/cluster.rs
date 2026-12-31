@@ -12,7 +12,9 @@
 
 use std::time::Duration;
 
+use axum::http;
 use hiqlite::macros::params;
+use serde_json::json;
 
 use crate::common;
 
@@ -64,7 +66,8 @@ pub fn trials() -> Vec<libtest_mimic::Trial> {
             token_signed_at_any_point_of_a_rotation_verifies_on_every_node,
             promotions_started_on_two_nodes_leave_one_active_key,
             expired_rows_are_removed_also_when_the_leader_stops_halfway,
-            calls_to_other_servers_are_made_also_when_the_leader_stops_halfway
+            calls_to_other_servers_are_made_also_when_the_leader_stops_halfway,
+            every_event_is_told_after_a_receiver_was_down_and_the_leader_stopped
         ],
         // The rotation goes on after its test, so no other test here looks at a key.
         group![
@@ -1331,6 +1334,101 @@ fn calls_to_other_servers_are_made_also_when_the_leader_stops_halfway(
     assert_eq!(told, ended.into_iter().collect());
 
     // The node that led comes back for the tests after this one.
+    cluster.nodes[leader].start();
+    cluster.nodes[leader].wait_until_ready();
+}
+
+fn every_event_is_told_after_a_receiver_was_down_and_the_leader_stopped(
+    cluster: &mut common::cluster::Cluster,
+) {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    let is_up = std::sync::Arc::new(AtomicBool::new(false));
+    let was_called = is_up.clone();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel::<(bool, String)>();
+    let router = axum::Router::new().route(
+        "/hook",
+        axum::routing::post(async move |headers: http::HeaderMap| {
+            let is_up = was_called.load(Ordering::SeqCst);
+            let id = headers["webhook-id"].to_str().unwrap().to_owned();
+
+            sender.send((is_up, id)).unwrap();
+
+            if is_up {
+                http::StatusCode::NO_CONTENT
+            } else {
+                http::StatusCode::SERVICE_UNAVAILABLE
+            }
+        }),
+    );
+    let address = format!("{}/hook", runtime.block_on(common::listen(router)));
+    let setup = cluster.node(1);
+
+    // The administrator makes the events through the API, as anyone would.
+    let (id, events) = setup.block_on(async {
+        let app = common::App {
+            store: setup.store().clone(),
+            keys: common::load_keys(setup.store()).await,
+        };
+        let network = "127.0.0.0/8".parse().unwrap();
+        let api = common::Api {
+            router: app.router_with(|settings| settings.outbound_network(network)),
+            ..common::manager(&app).await
+        };
+        let new = json!({ "name": "Chat", "address": address, "events": ["webhook_updated"] });
+        let created = common::json(api.send("POST", "/webhooks", new).await).await;
+        let id = created["webhook"]["id"].as_str().unwrap().to_owned();
+        let path = format!("/webhooks/{id}");
+
+        for number in 0..20 {
+            let name = json!({ "name": format!("Chat {number}") });
+
+            api.send("PATCH", &path, name).await;
+        }
+
+        let query = format!("/events?kind=webhook_updated&subject={id}&limit=100");
+        let events = api.get(&query).await;
+        let ids = events["data"].as_array().unwrap().iter();
+        let ids: std::collections::HashSet<String> = ids
+            .map(|event| event["id"].as_str().unwrap().to_owned())
+            .collect();
+
+        (id, ids)
+    });
+
+    assert_eq!(events.len(), 20);
+
+    cluster.nodes.iter().for_each(start_calls);
+
+    let leader = leader_of(cluster);
+
+    // It was called while it was down, and then the leader stops.
+    receiver.recv_timeout(REPLICATION_DEADLINE).unwrap();
+    cluster.nodes[leader].stop();
+    is_up.store(true, Ordering::SeqCst);
+
+    let survivor = &cluster.nodes[(leader + 1) % cluster.nodes.len()];
+    let mut told = std::collections::HashSet::new();
+    let hurry = "UPDATE deliveries SET next_try_at = 0 WHERE receiver = ?1 AND next_try_at > 0";
+
+    common::poll("every event to be told", REPLICATION_DEADLINE, || {
+        let arrived = receiver.try_iter().filter(|(is_up, _)| *is_up);
+
+        told.extend(arrived.map(|(_, id)| id));
+
+        // Nobody waits for the pauses and the lease of the stopped leader.
+        let update = survivor
+            .store()
+            .client()
+            .execute(hurry, params!(id.clone()));
+
+        let _ = survivor.block_on(update);
+
+        (told == events).then_some(())
+    });
+
     cluster.nodes[leader].start();
     cluster.nodes[leader].wait_until_ready();
 }

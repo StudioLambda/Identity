@@ -2019,6 +2019,7 @@ dependencies = [
  "getrandom 0.4.4",
  "governor",
  "hiqlite",
+ "hmac",
  "jsonwebtoken",
  "lettre",
  "libtest-mimic",
