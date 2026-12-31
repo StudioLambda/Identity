@@ -21,8 +21,7 @@ The suite signs in with HtmlUnit, a browser that cannot parse the script of the 
 
 ## Run it
 
-It needs the pages built (`npm ci && npm run build` in `ui`), Docker, cargo, Node 26, jq, openssl, Java 21,
-Maven and Python 3.
+It needs Docker, cargo, Node 26, jq, openssl, Java 21, Maven and Python 3.
 
 ```sh
 git clone https://gitlab.com/openid/conformance-suite.git suite

@@ -4,8 +4,7 @@
 # usage: load/run.sh
 #
 # Every instance runs on one CPU of its own and the client on another, so the machine needs
-# four. The three instances share one disk, which a real cluster does not. It needs the pages built
-# (`npm ci && npm run build` in `ui`), Linux,
+# four. The three instances share one disk, which a real cluster does not. It needs Linux,
 # for `taskset` and `/proc`.
 set -euo pipefail
 

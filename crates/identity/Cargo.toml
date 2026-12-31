@@ -12,7 +12,7 @@ workspace = true
 
 [features]
 # Embeds the built console from `ui/console/dist/client` and serves it at `/console/` when
-# IDENTITY_CONSOLE is `true`. Build it first: `npm ci && npm run build` in `ui`.
+# IDENTITY_CONSOLE is `true`. `build.rs` builds them.
 console = ["dep:rust-embed"]
 
 [dependencies]

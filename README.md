@@ -17,10 +17,10 @@ a passkey or an authenticator app. Users, groups and apps are managed through an
 
 ## Development
 
-It needs a stable [Rust](https://rustup.rs) toolchain, and Node 26 to build the pages that go in the binary.
+It needs a stable [Rust](https://rustup.rs) toolchain, and Node 26, with
+which Cargo builds the pages that go in the binary.
 
 ```sh
-(cd ui && npm ci && npm run build)
 IDENTITY_ISSUER=http://localhost:8080 IDENTITY_MASTER_KEY=$(openssl rand -hex 32) cargo run -- serve
 ```
 
@@ -35,7 +35,7 @@ The setting also registers `identity-console`, the client the console signs in w
 with a console served as static files: put `ui/console/dist/client` at `/console/` of the same address.
 
 To work on the console, run Identity with `IDENTITY_ISSUER=http://localhost:5173`, and
-then `npm run dev` in `ui/`. It opens at `http://localhost:5173/console/`.
+then `npm ci && npm run dev` in `ui/`. It opens at `http://localhost:5173/console/`.
 
 ## Container
 

@@ -6,7 +6,7 @@ const source = fileURLToPath(new URL('./src', import.meta.url))
 
 /**
  * Writes one script and one stylesheet into `dist`, under fixed names. The
- * server puts both in its binary, so this build comes before `cargo build`.
+ * server puts both in its binary, and `cargo build` runs this build.
  */
 export default defineConfig({
   resolve: {

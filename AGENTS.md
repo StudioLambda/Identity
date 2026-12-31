@@ -76,9 +76,10 @@ the root `Cargo.toml`.
 - People without a picture have their initials, from the `Avatar` of Design. Pictures are milestone M9.
 - `ui/login`: the public pages, a React app of Design components in the browser. The server answers with a
   document that holds the name and the data of the page as JSON, see `page::show`, and the forms post back to it, so
-  every check stays in Rust. The props of a page are the fields of its struct. `npm ci && npm run build` in `ui` writes
-  them to `ui/login/dist`, and the server puts them in its binary, so run it before the first `cargo build` and after
-  a change to a page.
+  every check stays in Rust. The props of a page are the fields of its struct. `crates/identity/build.rs`
+  has npm build them into `ui/login/dist` whenever their source changed, and the console with its feature, and the
+  server puts them in its binary. With `IDENTITY_PAGES_BUILT` set it takes the built files as they are, as the
+  `Dockerfile` does.
 - Nothing generated is committed, and we write no JavaScript, only Rust and TypeScript. The `Dockerfile` and CI build
   the frontend, so a pull request never has a local build to keep up. The scripts of
   the `impeccable` skill are the only exception, because they are not ours.
@@ -129,7 +130,7 @@ pull request.
 
 ## Commands
 
-Cargo needs the pages, so run `npm ci && npm run build` in `ui` first.
+Cargo builds the pages, so it needs Node 26 too.
 
 - `cargo run -- serve`, with `IDENTITY_ISSUER` and `IDENTITY_MASTER_KEY` set
 - `cargo test --workspace`, or `cargo test -p identity --test suite consent::` for one file of the suite
