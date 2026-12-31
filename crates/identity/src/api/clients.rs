@@ -2,7 +2,8 @@
 
 use axum::extract;
 use axum::http;
-use axum::routing;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 use super::Administrator;
 use super::Body;
@@ -10,6 +11,9 @@ use super::List;
 use super::Paging;
 use super::Problem;
 use super::Time;
+use super::contract::Conflict;
+use super::contract::Scope;
+use super::contract::Uri;
 use crate::client;
 use crate::event;
 use crate::key;
@@ -17,44 +21,66 @@ use crate::server;
 use crate::store;
 
 /// Returns the routes of the clients.
-pub(super) fn routes() -> axum::Router<server::State> {
-    axum::Router::new()
-        .route("/clients", routing::get(list).post(create))
-        .route(
-            "/clients/{id}",
-            routing::get(show).patch(update).delete(remove),
-        )
-        .route("/clients/{id}/secret", routing::post(rotate_secret))
+pub(super) fn routes() -> OpenApiRouter<server::State> {
+    OpenApiRouter::new()
+        .routes(routes!(list, create))
+        .routes(routes!(show, update, remove))
+        .routes(routes!(rotate_secret))
 }
 
 /// A client, without its secret or a trace of it.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(
+    as = Client,
+    example = json!({
+        "id": "wiki",
+        "name": "Wiki",
+        "kind": "confidential",
+        "redirect_uris": ["https://wiki.example.com/callback"],
+        "post_logout_redirect_uris": ["https://wiki.example.com/"],
+        "scopes": ["openid", "profile", "email"],
+        "grants": ["authorization_code", "refresh_token"],
+        "signing_algorithm": "ES256",
+        "trusted": true,
+        "created_at": "2026-12-30T10:00:00Z",
+        "updated_at": "2026-12-30T10:00:00Z"
+    }),
+)]
 struct View {
-    /// The `client_id`.
+    /// 1 to 64 letters, digits, `-`, `_` or `.`.
+    #[schema(pattern = r"^[A-Za-z0-9._-]{1,64}$", examples("wiki"))]
     id: String,
 
     /// What the consent page shows.
     name: String,
 
-    /// Whether it can keep a secret.
+    /// `confidential` keeps a secret on a server. `public` runs where users can read it, such
+    /// as a browser or a phone.
+    #[schema(value_type = client::Kind)]
     kind: &'static str,
 
-    /// Where a login may send its answer.
+    /// Compared character by character. `https` only, except for a loopback address, whose
+    /// port may then differ.
+    #[schema(value_type = Vec<Uri>)]
     redirect_uris: Vec<String>,
 
-    /// Where a logout may send the browser.
+    /// Where a logout may send the browser, under the rules of `redirect_uris`.
+    #[schema(value_type = Vec<Uri>)]
     post_logout_redirect_uris: Vec<String>,
 
-    /// The scopes it may ask for.
+    /// The scopes the client may ask for.
+    #[schema(value_type = Vec<Scope>)]
     scopes: Vec<String>,
 
     /// How it may get tokens.
+    #[schema(value_type = Vec<client::Grant>)]
     grants: Vec<&'static str>,
 
     /// The JOSE name of the algorithm its tokens are signed with.
+    #[schema(value_type = key::Algorithm)]
     signing_algorithm: &'static str,
 
-    /// Whether its users are not asked for consent.
+    /// Whether users are signed in without being asked for consent.
     trusted: bool,
 
     /// When it was registered.
@@ -160,7 +186,16 @@ async fn existing(state: &server::State, id: &str) -> Result<client::Client, Pro
     found.ok_or_else(Problem::not_found)
 }
 
-/// Answers `GET /clients`.
+/// List the clients
+///
+/// In the order of their ids.
+#[utoipa::path(
+    get,
+    path = "/clients",
+    operation_id = "listClients",
+    params(super::PagingQuery),
+    responses((status = 200, description = "A page of clients.", body = List<View>)),
+)]
 async fn list(
     _: Administrator,
     paging: Paging,
@@ -173,51 +208,94 @@ async fn list(
 }
 
 /// The body that registers a client.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(
+    as = ClientCreate,
+    example = json!({
+        "id": "wiki",
+        "name": "Wiki",
+        "kind": "confidential",
+        "redirect_uris": ["https://wiki.example.com/callback"],
+        "scopes": ["openid", "profile", "email"],
+        "grants": ["authorization_code", "refresh_token"],
+        "trusted": true
+    }),
+)]
 struct Create {
-    /// The `client_id`, or nothing to have one made.
+    /// Made by the server when it is left out.
+    #[schema(value_type = String, pattern = r"^[A-Za-z0-9._-]{1,64}$", examples("wiki"))]
     #[serde(default, deserialize_with = "super::present")]
     id: Option<String>,
 
     /// What the consent page shows.
+    #[schema(min_length = 1, max_length = 64)]
     name: String,
 
-    /// `confidential` or `public`.
+    /// `confidential` keeps a secret on a server. `public` runs where users can read it, such
+    /// as a browser or a phone.
+    #[schema(value_type = client::Kind)]
     kind: String,
 
-    /// Where a login may send its answer.
+    /// Compared character by character. `https` only, except for a loopback address, whose
+    /// port may then differ.
+    #[schema(value_type = Vec<Uri>)]
     #[serde(default)]
     redirect_uris: Vec<String>,
 
-    /// Where a logout may send the browser.
+    /// Where a logout may send the browser, under the rules of `redirect_uris`.
+    #[schema(value_type = Vec<Uri>)]
     #[serde(default)]
     post_logout_redirect_uris: Vec<String>,
 
-    /// The scopes it may ask for.
+    /// The scopes the client may ask for.
+    #[schema(value_type = Vec<Scope>)]
     #[serde(default)]
     scopes: Vec<String>,
 
     /// How it may get tokens.
+    #[schema(value_type = Vec<client::Grant>)]
     #[serde(default)]
     grants: Vec<String>,
 
     /// The JOSE name of the algorithm of its tokens.
+    #[schema(value_type = key::Algorithm, default = "ES256")]
     #[serde(default, deserialize_with = "super::present")]
     signing_algorithm: Option<String>,
 
     /// Whether its users are not asked for consent.
+    #[schema(default = false)]
     #[serde(default)]
     trusted: bool,
 }
 
 /// A client that was just registered, with its secret.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(
+    as = ClientCreated,
+    example = json!({
+        "client": {
+            "id": "wiki",
+            "name": "Wiki",
+            "kind": "confidential",
+            "redirect_uris": ["https://wiki.example.com/callback"],
+            "post_logout_redirect_uris": [],
+            "scopes": ["openid", "profile", "email"],
+            "grants": ["authorization_code", "refresh_token"],
+            "signing_algorithm": "ES256",
+            "trusted": true,
+            "created_at": "2026-12-30T10:00:00Z",
+            "updated_at": "2026-12-30T10:00:00Z"
+        },
+        "secret": "q2Xv0c5l3m8Yb1Zt7Rk4Nw9Js6Pd2Hf5Gg8Vx1Cz3Bn"
+    }),
+)]
 struct CreatedView {
     /// The client.
     client: View,
 
-    /// The secret, or `null` for a public client. No other answer has it.
+    /// The secret, or `null` for a public client. It is not shown again.
+    #[schema(required)]
     secret: Option<String>,
 }
 
@@ -257,7 +335,20 @@ fn draft_of(body: Create) -> Result<(client::Draft, Lists), Problem> {
     Ok((draft, lists))
 }
 
-/// Answers `POST /clients`.
+/// Register a client
+///
+/// A confidential client gets a secret, which is in this response and nowhere else. A
+/// public client has none.
+#[utoipa::path(
+    post,
+    path = "/clients",
+    operation_id = "createClient",
+    request_body = Create,
+    responses(
+        (status = 201, description = "The client that was registered, with its secret.", body = CreatedView),
+        (status = 409, response = Conflict),
+    ),
+)]
 async fn create(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,
@@ -282,7 +373,13 @@ async fn create(
     Ok((http::StatusCode::CREATED, axum::Json(view)))
 }
 
-/// Answers `GET /clients/{id}`.
+/// Read a client
+#[utoipa::path(
+    get,
+    path = "/clients/{client_id}",
+    operation_id = "getClient",
+    responses((status = 200, description = "The client, without its secret.", body = View)),
+)]
 async fn show(
     _: Administrator,
     extract::State(state): extract::State<server::State>,
@@ -295,39 +392,65 @@ async fn show(
 
 /// The body that changes a client. A field that is left out stays as it is, and a list
 /// replaces the one before it.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(
+    as = ClientUpdate,
+    example = json!({
+        "redirect_uris": [
+            "https://wiki.example.com/callback",
+            "https://wiki.example.com/callback2"
+        ]
+    }),
+)]
 struct Update {
     /// What the consent page shows.
+    #[schema(value_type = String, min_length = 1, max_length = 64)]
     #[serde(default, deserialize_with = "super::present")]
     name: Option<String>,
 
-    /// Where a login may send its answer.
+    /// Compared character by character. `https` only, except for a loopback address, whose
+    /// port may then differ.
+    #[schema(value_type = Vec<Uri>)]
     #[serde(default, deserialize_with = "super::present")]
     redirect_uris: Option<Vec<String>>,
 
-    /// Where a logout may send the browser.
+    /// Where a logout may send the browser, under the rules of `redirect_uris`.
+    #[schema(value_type = Vec<Uri>)]
     #[serde(default, deserialize_with = "super::present")]
     post_logout_redirect_uris: Option<Vec<String>>,
 
-    /// The scopes it may ask for.
+    /// The scopes the client may ask for.
+    #[schema(value_type = Vec<Scope>)]
     #[serde(default, deserialize_with = "super::present")]
     scopes: Option<Vec<String>>,
 
     /// How it may get tokens.
+    #[schema(value_type = Vec<client::Grant>)]
     #[serde(default, deserialize_with = "super::present")]
     grants: Option<Vec<String>>,
 
     /// The JOSE name of the algorithm of its tokens.
+    #[schema(value_type = key::Algorithm)]
     #[serde(default, deserialize_with = "super::present")]
     signing_algorithm: Option<String>,
 
     /// Whether its users are not asked for consent.
+    #[schema(value_type = bool)]
     #[serde(default, deserialize_with = "super::present")]
     trusted: Option<bool>,
 }
 
-/// Answers `PATCH /clients/{id}`.
+/// Change a client
+///
+/// The id and the kind never change. A list replaces the one before it.
+#[utoipa::path(
+    patch,
+    path = "/clients/{client_id}",
+    operation_id = "updateClient",
+    request_body = Update,
+    responses((status = 200, description = "The client as it is now.", body = View)),
+)]
 async fn update(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,
@@ -376,7 +499,15 @@ async fn update(
     Ok(axum::Json(client.into()))
 }
 
-/// Answers `DELETE /clients/{id}`.
+/// Delete a client
+///
+/// Its codes, refresh tokens and consents go with it. It cannot be undone.
+#[utoipa::path(
+    delete,
+    path = "/clients/{client_id}",
+    operation_id = "deleteClient",
+    responses((status = 204, description = "The client is gone.")),
+)]
 async fn remove(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,
@@ -394,13 +525,29 @@ async fn remove(
 }
 
 /// A secret, in the one answer that has it.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(
+    as = ClientSecret,
+    example = json!({"secret": "q2Xv0c5l3m8Yb1Zt7Rk4Nw9Js6Pd2Hf5Gg8Vx1Cz3Bn"}),
+)]
 struct SecretView {
-    /// The secret.
+    /// It is not shown again.
     secret: String,
 }
 
-/// Answers `POST /clients/{id}/secret`.
+/// Replace the secret of a client
+///
+/// The old secret stops working at once. The new one is in this response and nowhere
+/// else. A public client has no secret to replace.
+#[utoipa::path(
+    post,
+    path = "/clients/{client_id}/secret",
+    operation_id = "rotateClientSecret",
+    responses(
+        (status = 200, description = "The new secret.", body = SecretView),
+        (status = 409, response = Conflict),
+    ),
+)]
 async fn rotate_secret(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,

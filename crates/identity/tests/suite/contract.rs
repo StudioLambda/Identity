@@ -31,39 +31,20 @@ crate::harness![
     problems_follow_their_schema,
 ];
 
-/// Returns the paths the handlers are registered under, read from the source: a router does
-/// not tell its routes.
-fn paths_in_the_source() -> BTreeSet<String> {
+async fn every_route_of_the_server_is_in_the_contract(_app: common::App) {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let children = std::fs::read_dir(source.join("api")).unwrap();
     let files = children
         .map(|entry| entry.unwrap().path())
         .chain([source.join("api.rs")]);
-    let mut paths = BTreeSet::new();
 
+    // `.routes(routes!(..))` puts a handler in both. A router does not tell its routes, so
+    // this looks for the way around it.
     for file in files {
-        let text = std::fs::read_to_string(file).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
 
-        for call in text.split(".route(").skip(1) {
-            let literal = call.trim_start().strip_prefix('"');
-            let path = literal.and_then(|rest| rest.split('"').next());
-
-            paths.insert(contract::anonymous(
-                path.expect("a route is registered under a literal"),
-            ));
-        }
+        assert!(!text.contains(".route("), "{}", file.display());
     }
-
-    paths
-}
-
-async fn every_route_of_the_server_is_in_the_contract(_app: common::App) {
-    let contract = contract::contract();
-    let described = contract["paths"].as_object().unwrap().keys();
-    let described: BTreeSet<String> = described.map(|path| contract::anonymous(path)).collect();
-    let built = paths_in_the_source();
-
-    assert_eq!(built, described);
 }
 
 async fn every_route_of_the_contract_is_on_the_server(app: common::App) {
@@ -303,6 +284,7 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
         ("get", "/keys", vec![], nothing.clone()),
         ("post", "/keys/rotate", vec![], nothing.clone()),
         ("get", "/events", vec![], nothing.clone()),
+        ("get", "/openapi.json", vec![], nothing.clone()),
         (
             "delete",
             "/groups/{}/members/{}",
@@ -321,10 +303,7 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
         ("delete", "/users/{}", vec![user], nothing.clone()),
     ];
 
-    // The contract is not JSON, so it has a test of its own.
-    let covered = |path: &str| {
-        !path.starts_with("/account") && !is_about_factors(path) && path != "/openapi.yaml"
-    };
+    let covered = |path: &str| !path.starts_with("/account") && !is_about_factors(path);
 
     follow_all(&api, steps, covered).await;
 }

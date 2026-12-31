@@ -1,9 +1,9 @@
-import { type ClientKind, type GrantType, type Scopes } from 'console:api/schema'
+import { type Client, type ClientKind, type GrantType } from 'console:api/schema'
 
 /**
  * A scope of the API.
  */
-type Scope = Scopes[number]
+type Scope = Client['scopes'][number]
 
 /**
  * What each kind of client is, in words.

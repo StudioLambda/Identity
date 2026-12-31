@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use axum::extract;
-use axum::routing;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 use super::Administrator;
 use super::List;
@@ -21,31 +22,47 @@ const POLL: Duration = Duration::from_millis(20);
 const POLLS: u32 = 50;
 
 /// Returns the routes of the keys.
-pub(super) fn routes() -> axum::Router<server::State> {
-    axum::Router::new()
-        .route("/keys", routing::get(list))
-        .route("/keys/rotate", routing::post(rotate))
+pub(super) fn routes() -> OpenApiRouter<server::State> {
+    OpenApiRouter::new()
+        .routes(routes!(list))
+        .routes(routes!(rotate))
 }
 
 /// A signing key, without anything that could sign.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(
+    as = Key,
+    example = json!({
+        "id": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c41",
+        "algorithm": "ES256",
+        "state": "active",
+        "created_at": "2026-12-30T10:00:00Z",
+        "activated_at": "2026-12-30T10:00:00Z",
+        "retired_at": null
+    }),
+)]
 struct View {
-    /// The `kid` of the tokens it signs.
+    /// The `kid` of the tokens it signed.
     id: String,
 
     /// The JOSE name of its algorithm.
+    #[schema(value_type = key::Algorithm)]
     algorithm: &'static str,
 
-    /// Where it is in its life.
+    /// `next` is published and does not sign yet. `active` signs. `retired` only verifies,
+    /// until its last token has expired.
+    #[schema(value_type = key::State)]
     state: &'static str,
 
     /// When it was made.
     created_at: Time,
 
     /// When it started to sign.
+    #[schema(required, value_type = Option<String>, format = "date-time")]
     activated_at: Option<Time>,
 
     /// When it stopped signing.
+    #[schema(required, value_type = Option<String>, format = "date-time")]
     retired_at: Option<Time>,
 }
 
@@ -65,7 +82,16 @@ fn views(state: &server::State) -> List<View> {
     List::whole(keys.collect())
 }
 
-/// Answers `GET /keys`.
+/// List the signing keys
+///
+/// The same keys as `/oauth/jwks`, with their state. The oldest is first. The list is
+/// short and has one page.
+#[utoipa::path(
+    get,
+    path = "/keys",
+    operation_id = "listKeys",
+    responses((status = 200, description = "Every signing key.", body = List<View>)),
+)]
 async fn list(
     _: Administrator,
     extract::State(state): extract::State<server::State>,
@@ -73,11 +99,23 @@ async fn list(
     axum::Json(views(&state))
 }
 
-/// Answers `POST /keys/rotate`: takes the steps that are due, and starts a rotation where
-/// none is going on.
+/// Rotate the signing keys
 ///
-/// The other instances learn a change at their next read, within a minute. This one reads
-/// again now, so that the answer shows what the call did.
+/// Starts a rotation, or takes the next step of one when it is due. The first call
+/// publishes a successor of every active key. Identity makes it the active key on its
+/// own once every client had time to see it, a few minutes later. Calling again before
+/// that changes nothing.
+#[utoipa::path(
+    post,
+    path = "/keys/rotate",
+    operation_id = "rotateKeys",
+    responses(
+        (status = 200, description = "Every signing key as it is now.", body = List<View>),
+    ),
+)]
+// takes the steps that are due, and starts a rotation where none is going on.
+// The other instances learn a change at their next read, within a minute. This one reads again
+// now, so that the answer shows what the call did.
 async fn rotate(
     admin: Administrator,
     extract::State(state): extract::State<server::State>,

@@ -1,8 +1,8 @@
 //! The management API under `/api/v1`, and the contract that describes it.
 //!
-//! The contract is written by hand in `api/openapi.yaml`, before any handler. The server
-//! carries that file, and serves it when [`crate::config::OPENAPI`] is `true`, so a
-//! deployment can only show the contract of its own version.
+//! The contract is made from the handlers. The documentation of a handler and of the fields it
+//! reads and answers is what the contract says, so write it for the people who call the API,
+//! and what only concerns the code as a `//` comment. [`contract`] adds what they share.
 //!
 //! This file holds what every handler shares, and each child holds the routes of one
 //! resource:
@@ -16,9 +16,13 @@
 
 use axum::extract;
 use axum::http;
-use axum::http::header;
-use axum::response::IntoResponse;
-use axum::routing;
+use utoipa::openapi::KnownFormat;
+use utoipa::openapi::ObjectBuilder;
+use utoipa::openapi::RefOr;
+use utoipa::openapi::Schema;
+use utoipa::openapi::SchemaFormat;
+use utoipa::openapi::Type;
+use utoipa_axum::router::OpenApiRouter;
 
 use crate::client;
 use crate::config;
@@ -36,6 +40,7 @@ pub(crate) use problem::Problem;
 
 pub(crate) mod account;
 mod clients;
+pub mod contract;
 mod events;
 mod factors;
 mod groups;
@@ -45,9 +50,6 @@ mod users;
 
 /// The path every route of the management API starts with.
 pub const PREFIX: &str = "/api/v1";
-
-/// The contract, as it is written.
-const CONTRACT: &str = include_str!("../../../api/openapi.yaml");
 
 /// How many entries a page has when the request does not say.
 const DEFAULT_LIMIT: u32 = 50;
@@ -71,34 +73,25 @@ const MAX_LIMIT: u32 = 200;
 /// # Ok::<(), config::Error>(())
 /// ```
 pub fn routes(settings: &config::Settings) -> axum::Router<server::State> {
-    let routes = axum::Router::new()
-        .merge(contract_routes(settings))
+    let mut routes = resources();
+
+    if settings.openapi {
+        routes = routes.merge(contract::routes());
+    }
+
+    axum::Router::new().nest(PREFIX, routes.into())
+}
+
+/// Returns the routes of every resource, with what the contract says about them.
+fn resources() -> OpenApiRouter<server::State> {
+    OpenApiRouter::new()
         .merge(account::routes())
         .merge(clients::routes())
         .merge(events::routes())
         .merge(factors::routes())
         .merge(groups::routes())
         .merge(keys::routes())
-        .merge(users::routes());
-
-    axum::Router::new().nest(PREFIX, routes)
-}
-
-/// Returns the route of the contract, or none when the settings leave it off.
-fn contract_routes(settings: &config::Settings) -> axum::Router<server::State> {
-    if !settings.openapi {
-        return axum::Router::new();
-    }
-
-    axum::Router::new().route("/openapi.yaml", routing::get(contract))
-}
-
-/// Answers `GET /api/v1/openapi.yaml`. It needs no token: the contract is the same for
-/// every deployment of a version, and says nothing about this one.
-async fn contract() -> impl IntoResponse {
-    let headers = [(header::CONTENT_TYPE, "application/yaml")];
-
-    (headers, CONTRACT)
+        .merge(users::routes())
 }
 
 /// Checks the access token of a request: signed here, for this deployment, not expired,
@@ -306,12 +299,14 @@ impl<T: serde::de::DeserializeOwned> extract::FromRequest<server::State> for Bod
 }
 
 /// The query parameters of a list.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 struct PagingQuery {
-    /// The `next` of the page before.
+    /// Where to go on. The `next` of the page before this one.
     after: Option<String>,
 
-    /// How many entries the page has at most.
+    /// How many entries a page has at most.
+    #[param(minimum = 1, maximum = 200, default = 50)]
     limit: Option<u32>,
 }
 
@@ -384,12 +379,13 @@ impl Paging {
 }
 
 /// A page of a list.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, utoipa::ToSchema)]
 pub(crate) struct List<T> {
     /// The entries of the page.
     data: Vec<T>,
 
     /// What to send as `after` for the next page, or `null` at the end.
+    #[schema(required, examples("019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c3d"))]
     next: Option<String>,
 }
 
@@ -427,6 +423,21 @@ impl serde::Serialize for Time {
         serializer.serialize_str(&text)
     }
 }
+
+/// Describes the text a time is written as.
+impl utoipa::PartialSchema for Time {
+    fn schema() -> RefOr<Schema> {
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .format(Some(SchemaFormat::KnownFormat(KnownFormat::DateTime)))
+            .description(Some("A time in UTC, as RFC 3339, to the second."))
+            .examples(["2026-12-30T10:00:00Z"])
+            .into()
+    }
+}
+
+/// Names the schema of a time.
+impl utoipa::ToSchema for Time {}
 
 /// Returns the names of the fields a change has, for the audit log.
 pub(crate) fn fields(candidates: &[(&str, bool)]) -> Vec<String> {

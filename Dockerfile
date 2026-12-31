@@ -35,7 +35,8 @@ RUN mkdir -p crates/identity/src crates/identity/tests/suite crates/identity-cli
 
 # Compiles our own code to /identity, with the arguments it gets. Both images use it.
 #
-# Cargo compares times, and the sources can be older than the empty ones they replace.
+# Cargo compares times, and the sources can be older than the empty ones they replace. The
+# pages come from the stage with Node, so Cargo does not build them here.
 #
 # The data directory is made here because `scratch` has no `mkdir`. A new volume mounted
 # on it takes its owner, so the non-root user can write to it.
@@ -43,6 +44,7 @@ COPY --chmod=755 <<'SCRIPT' /compile
 #!/bin/sh
 set -eu
 touch crates/identity/src/lib.rs crates/identity/src/main.rs
+export IDENTITY_PAGES_BUILT=true
 xx-cargo build --release --locked --bin identity "$@"
 cp "target/$(xx-cargo --print-target-triple)/release/identity" /identity
 xx-verify --static /identity
@@ -71,7 +73,6 @@ RUN npm run build --workspace console
 
 FROM toolchain AS build
 
-COPY api api
 COPY crates crates
 COPY --from=ui /ui/login/dist ui/login/dist
 
@@ -79,7 +80,6 @@ RUN /compile
 
 FROM toolchain AS build-console
 
-COPY api api
 COPY crates crates
 COPY --from=ui /ui/login/dist ui/login/dist
 COPY --from=ui-console /ui/console/dist/client ui/console/dist/client

@@ -33,7 +33,7 @@ const PAGE: &str = "index.html";
 /// The folder of the files whose names carry a hash of their content.
 const HASHED: &str = "assets/";
 
-/// The files that `npm run build` in `ui` wrote.
+/// The files, which `build.rs` had npm write.
 #[derive(rust_embed::Embed)]
 #[folder = "../../ui/console/dist/client"]
 struct Files;

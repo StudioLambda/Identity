@@ -5,7 +5,8 @@
 
 use axum::extract;
 use axum::http;
-use axum::routing;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 use super::Body;
 use super::List;
@@ -13,6 +14,7 @@ use super::Paging;
 use super::Person;
 use super::Problem;
 use super::Time;
+use super::contract::Id;
 use crate::event;
 use crate::login;
 use crate::password;
@@ -24,28 +26,43 @@ use crate::totp;
 use crate::user;
 
 /// Returns the routes of the account.
-pub(super) fn routes() -> axum::Router<server::State> {
-    axum::Router::new()
-        .route("/account", routing::get(show).patch(update))
-        .route("/account/password", routing::post(change_password))
-        .route(
-            "/account/sessions",
-            routing::get(sessions).delete(end_other_sessions),
-        )
-        .route("/account/sessions/{id}", routing::delete(end_session))
+pub(super) fn routes() -> OpenApiRouter<server::State> {
+    OpenApiRouter::new()
+        .routes(routes!(show, update))
+        .routes(routes!(change_password))
+        .routes(routes!(sessions, end_other_sessions))
+        .routes(routes!(end_session))
 }
 
 /// The account, as its user sees it.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, utoipa::ToSchema)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each one is a field of the contract, and none excludes another"
 )]
+#[schema(
+    as = Account,
+    example = json!({
+        "id": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c3d",
+        "email": "ada@example.com",
+        "email_verified": true,
+        "name": "Ada Lovelace",
+        "has_password": true,
+        "has_totp": false,
+        "recovery_codes_left": 0,
+        "needs_second_factor": false,
+        "groups": ["admins"],
+        "created_at": "2026-12-30T10:00:00Z",
+        "updated_at": "2026-12-30T10:00:00Z"
+    }),
+)]
 struct View {
     /// The id of the user.
+    #[schema(value_type = Id)]
     id: String,
 
     /// What the user signs in with.
+    #[schema(format = "email")]
     email: String,
 
     /// Whether the address is proven to be theirs.
@@ -61,12 +78,14 @@ struct View {
     has_totp: bool,
 
     /// How many recovery codes are not used yet.
+    #[schema(minimum = 0)]
     recovery_codes_left: i64,
 
-    /// Whether the user is an administrator who can manage only after a second factor.
+    /// Whether you are an administrator who cannot manage in this login, because it has no
+    /// second factor.
     needs_second_factor: bool,
 
-    /// The names of the groups of the user.
+    /// The names of your groups.
     groups: Vec<String>,
 
     /// When the user was created.
@@ -103,7 +122,15 @@ impl View {
     }
 }
 
-/// Answers `GET /account`.
+/// Read your account
+#[utoipa::path(
+    get,
+    path = "/account",
+    operation_id = "getAccount",
+    responses(
+        (status = 200, description = "The account of the user the token is about.", body = View),
+    ),
+)]
 async fn show(
     person: Person,
     extract::State(state): extract::State<server::State>,
@@ -115,15 +142,26 @@ async fn show(
 
 /// What a user may change about themselves. The email address is not here: it is what they
 /// sign in with, and nothing proves that a new one is theirs.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = AccountUpdate, example = json!({"name": "Ada King"}))]
 struct Update {
     /// The new display name.
+    #[schema(value_type = String, max_length = 200)]
     #[serde(default, deserialize_with = "super::present")]
     name: Option<String>,
 }
 
-/// Answers `PATCH /account`.
+/// Change your account
+///
+/// Only an administrator changes an email address, because it is what a user signs in with.
+#[utoipa::path(
+    patch,
+    path = "/account",
+    operation_id = "updateAccount",
+    request_body = Update,
+    responses((status = 200, description = "The account as it is now.", body = View)),
+)]
 async fn update(
     person: Person,
     extract::State(state): extract::State<server::State>,
@@ -189,18 +227,36 @@ pub(crate) async fn reauthenticate(
 }
 
 /// The body of a password change.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(
+    example = json!({
+        "current_password": "correct horse battery",
+        "new_password": "a much longer passphrase"
+    }),
+)]
 struct PasswordChange {
     /// The password the account has now.
+    #[schema(format = "password")]
     current_password: String,
 
-    /// The password it gets.
+    /// At least 15 characters, or 8 when the account has an authenticator app.
+    #[schema(format = "password")]
     new_password: String,
 }
 
-/// Answers `POST /account/password`. The other sessions end: whoever made the user want a
-/// new password may be in one of them.
+/// Change your password
+///
+/// Ends every other session of the account. A wrong current password counts as a failed
+/// login.
+#[utoipa::path(
+    post,
+    path = "/account/password",
+    operation_id = "changePassword",
+    request_body = PasswordChange,
+    responses((status = 204, description = "The new password is set.")),
+)]
+// The other sessions end: whoever made the user want a new password may be in one of them.
 async fn change_password(
     person: Person,
     extract::State(state): extract::State<server::State>,
@@ -230,19 +286,33 @@ async fn change_password(
     Ok(http::StatusCode::NO_CONTENT)
 }
 
-/// A session, for its user and for an administrator.
-#[derive(serde::Serialize)]
+/// A browser that is signed in.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(
+    as = Session,
+    example = json!({
+        "id": "019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c3e",
+        "amr": ["pwd"],
+        "user_agent": "Mozilla/5.0",
+        "address": "203.0.113.7",
+        "created_at": "2026-12-30T10:00:00Z",
+        "last_seen_at": "2026-12-30T11:00:00Z",
+        "expires_at": "2027-01-13T10:00:00Z",
+        "current": false
+    }),
+)]
 pub(super) struct SessionView {
     /// The id of the session.
+    #[schema(value_type = Id)]
     id: String,
 
-    /// How the user signed in.
+    /// How the user signed in (RFC 8176): `pwd`, `otp`, `hwk` or `mfa`.
     amr: Vec<String>,
 
-    /// What the browser says it is.
+    /// What the browser says it is, or an empty text.
     user_agent: String,
 
-    /// The address the login came from.
+    /// The IP address of the login, or an empty text when it is not known.
     address: String,
 
     /// When the user signed in.
@@ -254,7 +324,7 @@ pub(super) struct SessionView {
     /// When the session ends at the latest.
     expires_at: Time,
 
-    /// Whether the token of the request belongs to the session.
+    /// Whether the token of this request belongs to it.
     current: bool,
 }
 
@@ -288,7 +358,16 @@ pub(super) async fn session_list(
     Ok(paging.list(views.collect(), |view| &view.id))
 }
 
-/// Answers `GET /account/sessions`.
+/// List your sessions
+///
+/// Only sessions that are still good, the newest first.
+#[utoipa::path(
+    get,
+    path = "/account/sessions",
+    operation_id = "listAccountSessions",
+    params(super::PagingQuery),
+    responses((status = 200, description = "A page of sessions.", body = List<SessionView>)),
+)]
 async fn sessions(
     person: Person,
     paging: Paging,
@@ -300,7 +379,16 @@ async fn sessions(
     Ok(axum::Json(list))
 }
 
-/// Answers `DELETE /account/sessions`: only the session of the token stays.
+/// End your other sessions
+///
+/// The session this token belongs to stays.
+#[utoipa::path(
+    delete,
+    path = "/account/sessions",
+    operation_id = "revokeOtherAccountSessions",
+    responses((status = 204, description = "Only the session of this token is left.")),
+)]
+// only the session of the token stays.
 async fn end_other_sessions(
     person: Person,
     extract::State(state): extract::State<server::State>,
@@ -311,7 +399,13 @@ async fn end_other_sessions(
     Ok(http::StatusCode::NO_CONTENT)
 }
 
-/// Answers `DELETE /account/sessions/{id}`.
+/// End one of your sessions
+#[utoipa::path(
+    delete,
+    path = "/account/sessions/{session_id}",
+    operation_id = "revokeAccountSession",
+    responses((status = 204, description = "The session has ended.")),
+)]
 async fn end_session(
     person: Person,
     extract::State(state): extract::State<server::State>,

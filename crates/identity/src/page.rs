@@ -42,10 +42,10 @@ pub const SCRIPT_PATH: &str = "/assets/login.js";
 /// The path of the stylesheet of the pages.
 pub const STYLESHEET_PATH: &str = "/assets/login.css";
 
-/// The script, which `npm run build` in `ui` wrote.
+/// The script, which `build.rs` had npm write.
 const SCRIPT: &str = include_str!("../../../ui/login/dist/login.js");
 
-/// The stylesheet, which `npm run build` in `ui` wrote.
+/// The stylesheet, which `build.rs` had npm write.
 const STYLESHEET: &str = include_str!("../../../ui/login/dist/login.css");
 
 /// The document of every page up to its data. The addresses carry a digest of the content,

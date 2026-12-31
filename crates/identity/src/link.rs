@@ -76,8 +76,16 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// assert_eq!(link::Purpose::parse("recovery"), Some(link::Purpose::Recovery));
 /// assert_eq!(link::Purpose::parse("other"), None);
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
 #[serde(rename_all = "snake_case")]
+#[schema(
+    as = LinkPurpose,
+    rename_all = "snake_case",
+    description = "`invite` for a new user, good for seven days. `recovery` for one who forgot the \
+        password, good for an hour."
+)]
 pub enum Purpose {
     /// The first password of a new user.
     Invite,

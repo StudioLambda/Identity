@@ -63,9 +63,6 @@ jobs:
           node-version-file: ui/.nvmrc
           cache: npm
           cache-dependency-path: ui/package-lock.json
-      - name: Build the pages
-        working-directory: ui
-        run: npm ci && npm run build --workspace login
       - name: Run the Config OP and Basic OP plans
         # What is tested is behaviour, so the slow link-time optimization is left out.
         env:

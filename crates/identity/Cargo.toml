@@ -12,7 +12,7 @@ workspace = true
 
 [features]
 # Embeds the built console from `ui/console/dist/client` and serves it at `/console/` when
-# IDENTITY_CONSOLE is `true`. Build it first: `npm ci && npm run build` in `ui`.
+# IDENTITY_CONSOLE is `true`. `build.rs` builds them.
 console = ["dep:rust-embed"]
 
 [dependencies]
@@ -44,6 +44,8 @@ argon2 = { version = "0.6", default-features = false, features = ["alloc", "pass
 time = { version = "0.3", default-features = false, features = ["formatting", "parsing", "std"] }
 rust-embed = { version = "8", default-features = false, features = ["debug-embed"], optional = true }
 governor = { version = "0.10.4", default-features = false, features = ["std"] }
+utoipa = "6"
+utoipa-axum = "0.3"
 totp-rs = { version = "6", default-features = false, features = ["otpauth", "zeroize"] }
 
 [dev-dependencies]
@@ -53,7 +55,6 @@ libtest-mimic = "0.8"
 studiolambda-identity-client = { path = "../identity-client" }
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
-yaml_serde = "0.10.7"
 
 # The tests are three programs, because every program links the whole server and runs after
 # the one before it. `suite` brings its own `main`, which opens one store for all its tests.

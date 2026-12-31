@@ -119,7 +119,12 @@ pub struct CorruptError {
 /// assert_eq!(key::Algorithm::parse("RS256"), Some(key::Algorithm::Rs256));
 /// assert_eq!(key::Algorithm::parse("none"), None);
 /// ```
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, utoipa::ToSchema)]
+#[schema(
+    as = SigningAlgorithm,
+    rename_all = "UPPERCASE",
+    description = "The JOSE name of an algorithm.",
+)]
 pub enum Algorithm {
     /// ECDSA with P-256 and SHA-256. The default: small keys and fast signing.
     #[default]
@@ -179,7 +184,13 @@ impl fmt::Display for Algorithm {
 /// assert_eq!(key::State::Active.as_str(), "active");
 /// assert_eq!(key::State::parse("retired"), Some(key::State::Retired));
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, utoipa::ToSchema)]
+#[schema(
+    as = KeyState,
+    rename_all = "snake_case",
+    description = "`next` is published and does not sign yet. `active` signs. `retired` only verifies, \
+        until its last token has expired."
+)]
 pub enum State {
     /// Published so that clients learn it, and not signing yet.
     Next,

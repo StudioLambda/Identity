@@ -194,11 +194,12 @@ async fn answer(
         .iter()
         .find(|(status, _)| status.starts_with('2'))
         .unwrap();
-    let content = response["content"].as_object();
-    let content = content.and_then(|content| content.iter().next());
-    let answer = content.map_or(Value::Null, |(_, media)| {
-        sample(&stub.contract, &media["schema"], state.round)
-    });
+    let schema = &response["content"]["application/json"]["schema"];
+    let answer = if schema.is_null() {
+        Value::Null
+    } else {
+        sample(&stub.contract, schema, state.round)
+    };
     let query = uri.query().unwrap_or_default().split('&');
     let names = query.filter_map(|pair| pair.split_once('='));
 
@@ -211,13 +212,11 @@ async fn answer(
 
     let status = http::StatusCode::from_bytes(status.as_bytes()).unwrap();
 
-    match content {
-        None => status.into_response(),
-        Some((kind, _)) if kind == "application/json" => {
-            (status, axum::Json(answer)).into_response()
-        }
-        Some(_) => (status, answer.as_str().unwrap().to_owned()).into_response(),
+    if answer.is_null() {
+        return status.into_response();
     }
+
+    (status, axum::Json(answer)).into_response()
 }
 
 /// Serves a router on a free port for as long as the tests run, and returns its address.
@@ -506,7 +505,7 @@ async fn a_program_manages_everything(app: common::App) {
 
     assert!(events.data.iter().all(|event| event.kind == "user_created"));
     assert_ne!(events.data.len(), 0);
-    assert_eq!(identity.contract().await.unwrap(), contract::CONTRACT);
+    assert_eq!(identity.contract().await.unwrap(), contract::contract());
 }
 
 /// Makes every call to the users and the groups against the server.

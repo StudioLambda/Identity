@@ -33,14 +33,12 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      # The binary holds the built pages, and the console with its feature, so they come first.
+      # Cargo builds the pages that go in the binary, with npm.
       - uses: actions/setup-node@v4
         with:
           node-version-file: ui/.nvmrc
           cache: npm
           cache-dependency-path: ui/package-lock.json
-      - run: npm ci && npm run build
-        working-directory: ui
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo clippy --package identity --all-targets --features console --locked -- -D warnings
@@ -60,8 +58,6 @@ jobs:
     name: Console and login pages
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      REDOCLY_TELEMETRY: "off"
     defaults:
       run:
         working-directory: ui
@@ -75,15 +71,14 @@ jobs:
       - run: npm ci
       - run: npm run format:check
       - run: npm run lint
-      - run: npm run typecheck
       - run: npm test
       - run: npm run build
 
-  # The branch rules of `main` ask for this job by its name.
+  # The types of the console come from the contract, and the contract from the handlers.
   contract:
     name: The API contract is valid and built
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: ui
@@ -91,11 +86,13 @@ jobs:
       REDOCLY_TELEMETRY: "off"
     steps:
       - uses: actions/checkout@v4
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
           node-version-file: ui/.nvmrc
           cache: npm
           cache-dependency-path: ui/package-lock.json
-      - run: npm ci --workspace contract
-      - run: npm run lint --workspace contract
-      - run: npm run contract
+      - run: npm ci
+      - run: npm run typecheck

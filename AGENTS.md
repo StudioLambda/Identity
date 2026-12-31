@@ -53,7 +53,7 @@ say so to change one.
 | Migrations        | At start, through the Raft log, once for the cluster      | An embedded store has no database for a separate command to connect to        |
 | TLS               | Terminated by the proxy. Identity listens on plain HTTP   | Fewer dependencies and a smaller image                                        |
 | HTTP client       | reqwest with rustls and ring, in the Rust client only     | The most used, and ring is already built. aws-lc would be a second one        |
-| OpenAPI           | A hand-written file, served as it is with a setting       | The contract leads, and nothing is generated from code or committed           |
+| OpenAPI           | Made from the handlers with utoipa, served with a setting | Erik chose it over a file to keep up. Three small crates                      |
 
 Defaults with no specification behind them, free to change: access tokens of 5 minutes, codes of 60 seconds,
 sessions of 14 days that end after 1 idle day, key rotation every 90 days, the `/oauth` and `/api/v1` paths,
@@ -76,16 +76,18 @@ the root `Cargo.toml`.
 - People without a picture have their initials, from the `Avatar` of Design. Pictures are milestone M9.
 - `ui/login`: the public pages, a React app of Design components in the browser. The server answers with a
   document that holds the name and the data of the page as JSON, see `page::show`, and the forms post back to it, so
-  every check stays in Rust. The props of a page are the fields of its struct. `npm ci && npm run build` in `ui` writes
-  them to `ui/login/dist`, and the server puts them in its binary, so run it before the first `cargo build` and after
-  a change to a page.
+  every check stays in Rust. The props of a page are the fields of its struct. `crates/identity/build.rs`
+  has npm build them into `ui/login/dist` whenever their source changed, and the console with its feature, and the
+  server puts them in its binary. With `IDENTITY_PAGES_BUILT` set it takes the built files as they are, as the
+  `Dockerfile` does.
 - Nothing generated is committed, and we write no JavaScript, only Rust and TypeScript. The `Dockerfile` and CI build
   the frontend, so a pull request never has a local build to keep up. The scripts of
   the `impeccable` skill are the only exception, because they are not ours.
 
-- `api/openapi.yaml`: the contract of the management API, and the source of it. Change it before a handler.
-  The server serves that very file when `IDENTITY_OPENAPI` is `true`. `npm run lint` in `ui` checks it, and
-  `npm run typecheck` and `npm run dev` write the types of the console from it. Those are never committed.
+- The contract of the management API is made from the handlers: `#[utoipa::path]`, and the documentation of a
+  handler and of the fields it reads and answers. `api/contract.rs` adds what they share, and the server serves it
+  when `IDENTITY_OPENAPI` is `true`. In `ui`, `npm run typecheck` and `npm run dev` have Cargo write it, check it, and
+  write the types of the console from it. Those are never committed.
 
 - `crates/identity/src/api.rs`: what every API handler shares. A handler takes `Administrator` or `Person` as
   an argument to be allowed in, reads its body with `Body` and answers errors with `Problem`. One file in `api/`
@@ -104,7 +106,7 @@ the root `Cargo.toml`.
   `identity_client`. A new operation in the contract needs a method here: `tests/suite/rust_client.rs` of the server
   fails without one.
 
-Paths in the issues are relative to `crates/identity`, except `api/` and `ui/`, which sit at the root.
+Paths in the issues are relative to `crates/identity`, except `ui/`, which sits at the root.
 
 A crate that others depend on becomes its own crate here, and never pulls in the server's dependencies.
 
@@ -129,7 +131,7 @@ pull request.
 
 ## Commands
 
-Cargo needs the pages, so run `npm ci && npm run build` in `ui` first.
+Cargo builds the pages, so it needs Node 26 too.
 
 - `cargo run -- serve`, with `IDENTITY_ISSUER` and `IDENTITY_MASTER_KEY` set
 - `cargo test --workspace`, or `cargo test -p identity --test suite consent::` for one file of the suite

@@ -9,7 +9,7 @@ export type Method = 'get' | 'post' | 'put' | 'patch' | 'delete'
 type Operation<Path extends keyof paths, Verb extends Method> = NonNullable<paths[Path][Verb]>
 
 /**
- * The paths that take a method, as `api/openapi.yaml` writes them.
+ * The paths that take a method, as the contract writes them.
  *
  * @example
  * const path: PathOf<'delete'> = '/users/{user_id}'
