@@ -339,7 +339,7 @@ pub fn router(state: State) -> axum::Router {
         .merge(introspect::routes())
         .merge(logout::routes())
         .merge(console_routes(&settings))
-        .merge(api::routes())
+        .merge(api::routes(&settings))
         .layer(shared)
         .layer(limited)
         .with_state(state);

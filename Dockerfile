@@ -49,31 +49,40 @@ xx-verify --static /identity
 mkdir /data
 SCRIPT
 
-FROM toolchain AS build
-
-COPY crates crates
-
-RUN /compile
-
-# The console is static files, the same for every architecture.
+# The pages and the console are static files, the same for every architecture.
 FROM --platform=$BUILDPLATFORM node:26-alpine AS ui
 
 WORKDIR /ui
 
 COPY ui/package.json ui/package-lock.json ./
+COPY ui/contract/package.json contract/
 COPY ui/console/package.json console/
 COPY ui/login/package.json login/
 
-RUN --mount=type=cache,target=/root/.npm npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci --workspace login --workspace console
 
 COPY ui ./
 
+RUN npm run build --workspace login
+
+FROM ui AS ui-console
+
 RUN npm run build --workspace console
+
+FROM toolchain AS build
+
+COPY api api
+COPY crates crates
+COPY --from=ui /ui/login/dist ui/login/dist
+
+RUN /compile
 
 FROM toolchain AS build-console
 
+COPY api api
 COPY crates crates
-COPY --from=ui /ui/console/dist/client ui/console/dist/client
+COPY --from=ui /ui/login/dist ui/login/dist
+COPY --from=ui-console /ui/console/dist/client ui/console/dist/client
 
 RUN /compile --features identity/console
 

@@ -1,8 +1,8 @@
 # The contract of the management API. This file is the source: the handlers, the contract
 # tests, the console and the Rust client all follow it. Change it first.
 #
-# `npm run build` in this folder checks it, and writes the JSON that the server serves
-# and the types of the console.
+# The server serves this very file, and the types of the console are made from it whenever
+# they are checked, so nothing has to be generated after a change.
 openapi: 3.1.0
 info:
   title: Identity management API
@@ -884,16 +884,18 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '429': { $ref: '#/components/responses/Throttled' }
 
-  /openapi.json:
+  /openapi.yaml:
     get:
       operationId: getContract
       tags: [Contract]
       summary: Read this contract
+      description: Only there when the deployment has `IDENTITY_OPENAPI=true`.
       security: []
       responses:
         '200':
-          description: This document, as JSON.
-          content: { application/json: { schema: { type: object } } }
+          description: This document.
+          content: { application/yaml: { schema: { type: string } } }
+        '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/Throttled' }
 
 components:

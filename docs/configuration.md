@@ -23,6 +23,7 @@ Two are required: `IDENTITY_ISSUER` and `IDENTITY_MASTER_KEY`.
 | `IDENTITY_BOOTSTRAP_EMAIL`         | none    | Creates the first administrator, and logs a link that sets the password. It does nothing once there is an administrator |
 | `IDENTITY_BOOTSTRAP_CLIENT_SECRET` | none    | Registers a first client of the management API with this secret, of 32 characters or more            |
 | `IDENTITY_CONSOLE`                 | `false` | `true` registers the client of the management console, and serves the console at `/console/` in the image that has it |
+| `IDENTITY_OPENAPI`                 | `false` | `true` serves the contract of the management API at `/api/v1/openapi.yaml`, to anyone who can reach it |
 
 ## Administrators
 

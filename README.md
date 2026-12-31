@@ -17,9 +17,10 @@ a passkey or an authenticator app. Users, groups and apps are managed through an
 
 ## Development
 
-It needs a stable [Rust](https://rustup.rs) toolchain.
+It needs a stable [Rust](https://rustup.rs) toolchain, and Node 26 to build the pages that go in the binary.
 
 ```sh
+(cd ui && npm ci && npm run build)
 IDENTITY_ISSUER=http://localhost:8080 IDENTITY_MASTER_KEY=$(openssl rand -hex 32) cargo run -- serve
 ```
 
@@ -27,14 +28,14 @@ Set `IDENTITY_BOOTSTRAP_EMAIL` at the first start to get the first administrator
 then carries a link that sets their password. It works once, for seven days.
 
 The management console is opt-in. The image tagged `<version>-console` has it inside the same binary, and
-`IDENTITY_CONSOLE=true` turns it on at `/console/`. From source, run `npm ci && npm run build` in `ui/` and
-then `cargo run --features identity/console -- serve`. The plain image has no trace of it.
+`IDENTITY_CONSOLE=true` turns it on at `/console/`. From source, it is
+`cargo run --features identity/console -- serve`. The plain image has no trace of it.
 
 The setting also registers `identity-console`, the client the console signs in with. So the plain image works
 with a console served as static files: put `ui/console/dist/client` at `/console/` of the same address.
 
 To work on the console, run Identity with `IDENTITY_ISSUER=http://localhost:5173`, and
-then `npm ci && npm run dev` in `ui/`, with Node 26. It opens at `http://localhost:5173/console/`.
+then `npm run dev` in `ui/`. It opens at `http://localhost:5173/console/`.
 
 ## Container
 
@@ -69,8 +70,8 @@ three as a StatefulSet.
 
 ## Management API
 
-Everything can be managed over `/api/v1`. The contract is [`api/openapi.yaml`](api/openapi.yaml), and every instance
-serves it at `/api/v1/openapi.json`.
+Everything can be managed over `/api/v1`. The contract is [`api/openapi.yaml`](api/openapi.yaml), and an
+instance with `IDENTITY_OPENAPI=true` serves it at `/api/v1/openapi.yaml`.
 
 A Rust app can use the client in [`crates/identity-client`](crates/identity-client/src/lib.rs). It is not on crates.io, so
 add it with `cargo add --git https://github.com/StudioLambda/Identity studiolambda-identity-client`. Register a client

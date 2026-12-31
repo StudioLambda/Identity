@@ -89,6 +89,9 @@ pub const BOOTSTRAP_CLIENT_SECRET: &str = "IDENTITY_BOOTSTRAP_CLIENT_SECRET";
 /// The variable that turns the management console on, with `true`.
 pub const CONSOLE: &str = "IDENTITY_CONSOLE";
 
+/// The variable that serves the contract of the management API, with `true`.
+pub const OPENAPI: &str = "IDENTITY_OPENAPI";
+
 /// The variable that lets administrators manage without a second factor, with `false`.
 pub const ADMIN_SECOND_FACTOR: &str = "IDENTITY_ADMIN_SECOND_FACTOR";
 
@@ -853,6 +856,9 @@ pub struct Settings {
     /// console signs in with, at its start.
     pub console: bool,
 
+    /// Whether the contract of the management API is served, at `/api/v1/openapi.yaml`.
+    pub openapi: bool,
+
     /// Whether an administrator needs a login with a second factor to manage Identity.
     pub admin_second_factor: bool,
 
@@ -923,6 +929,7 @@ impl Settings {
             bootstrap_email: None,
             bootstrap_client_secret: None,
             console: false,
+            openapi: false,
             admin_second_factor: DEFAULT_ADMIN_SECOND_FACTOR,
             key_rotation_interval: DEFAULT_KEY_ROTATION_INTERVAL,
             key_promotion_delay: DEFAULT_KEY_PROMOTION_DELAY,
@@ -1056,6 +1063,10 @@ impl Settings {
 
         if let Some(enabled) = variables.parsed(CONSOLE, "must be true or false")? {
             builder = builder.console(enabled);
+        }
+
+        if let Some(enabled) = variables.parsed(OPENAPI, "must be true or false")? {
+            builder = builder.openapi(enabled);
         }
 
         if let Some(required) = variables.parsed(ADMIN_SECOND_FACTOR, "must be true or false")? {
@@ -1293,6 +1304,9 @@ pub struct Builder {
 
     /// See [`Settings::console`].
     console: bool,
+
+    /// See [`Settings::openapi`].
+    openapi: bool,
 
     /// See [`Settings::admin_second_factor`].
     admin_second_factor: bool,
@@ -1695,6 +1709,28 @@ impl Builder {
         self
     }
 
+    /// Sets whether the contract of the management API is served. The default is off.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let settings = config::Settings::builder("data", "https://id.example.com")
+    ///     .master_key(config::MasterKey::new([7; 32]))
+    ///     .openapi(true)
+    ///     .build()?;
+    ///
+    /// assert!(settings.openapi);
+    /// # Ok::<(), config::Error>(())
+    /// ```
+    #[must_use]
+    pub fn openapi(mut self, enabled: bool) -> Self {
+        self.openapi = enabled;
+
+        self
+    }
+
     /// Sets whether an administrator needs a login with a second factor to manage Identity.
     /// The default is [`DEFAULT_ADMIN_SECOND_FACTOR`].
     ///
@@ -1972,6 +2008,7 @@ impl Builder {
                 .as_deref()
                 .map(secret::Digest::of),
             console: self.console,
+            openapi: self.openapi,
             admin_second_factor: self.admin_second_factor,
             key_rotation_interval: self.key_rotation_interval,
             key_promotion_delay: self.key_promotion_delay,

@@ -2,15 +2,17 @@
   "name": "identity-ui",
   "private": true,
   "workspaces": [
+    "contract",
     "login",
     "console"
   ],
   "type": "module",
   "scripts": {
-    "dev": "npm run dev --workspace console",
+    "dev": "npm run contract && npm run dev --workspace console",
     "test": "npm run test --workspace console",
-    "typecheck": "npm run typecheck --workspaces",
-    "lint": "oxlint --deny-warnings",
+    "contract": "npm run build --workspace contract",
+    "typecheck": "npm run contract && npm run typecheck --workspaces --if-present",
+    "lint": "oxlint --deny-warnings && npm run lint --workspace contract",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
     "build": "npm run build --workspaces"

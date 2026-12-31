@@ -41,6 +41,7 @@ pub fn settings(data_dir: impl Into<std::path::PathBuf>) -> config::Builder {
     builder
         .master_key(config::MasterKey::new([7; 32]))
         .password_cost(cheap_password_cost())
+        .openapi(true)
 }
 
 /// The least work Argon2 accepts, so that a test that signs in takes no time.

@@ -235,15 +235,17 @@ impl Client {
         Account { client: self }
     }
 
-    /// Reads the contract of the API, as `OpenAPI`. It needs no token.
+    /// Reads the contract of the API, as `OpenAPI` in YAML. It needs no token, and is only
+    /// there when the deployment has `IDENTITY_OPENAPI=true`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Http`] when the call fails.
-    pub async fn contract(&self) -> Result<serde_json::Value, Error> {
-        let Call(request) = self.call(reqwest::Method::GET, &["openapi.json"])?;
+    pub async fn contract(&self) -> Result<String, Error> {
+        let Call(request) = self.call(reqwest::Method::GET, &["openapi.yaml"])?;
+        let answer = checked(request.send().await?).await?;
 
-        read(checked(request.send().await?).await?).await
+        Ok(answer.text().await?)
     }
 
     /// Starts a call to the path made of `segments`, ids among them.

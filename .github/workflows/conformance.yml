@@ -7,6 +7,8 @@ on:
       - Cargo.lock
       - conformance/**
       - crates/identity/**
+      - ui/login/**
+      - ui/package-lock.json
       - .github/workflows/conformance.yml
   pull_request:
     paths: *paths
@@ -56,6 +58,14 @@ jobs:
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ui/.nvmrc
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build the pages
+        working-directory: ui
+        run: npm ci && npm run build --workspace login
       - name: Run the Config OP and Basic OP plans
         # What is tested is behaviour, so the slow link-time optimization is left out.
         env:

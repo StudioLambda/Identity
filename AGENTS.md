@@ -53,7 +53,7 @@ say so to change one.
 | Migrations        | At start, through the Raft log, once for the cluster      | An embedded store has no database for a separate command to connect to        |
 | TLS               | Terminated by the proxy. Identity listens on plain HTTP   | Fewer dependencies and a smaller image                                        |
 | HTTP client       | reqwest with rustls and ring, in the Rust client only     | The most used, and ring is already built. aws-lc would be a second one        |
-| OpenAPI           | A hand-written file, written first                        | The contract leads, and no macro crate is added                               |
+| OpenAPI           | A hand-written file, served as it is with a setting       | The contract leads, and nothing is generated from code or committed           |
 
 Defaults with no specification behind them, free to change: access tokens of 5 minutes, codes of 60 seconds,
 sessions of 14 days that end after 1 idle day, key rotation every 90 days, the `/oauth` and `/api/v1` paths,
@@ -77,12 +77,15 @@ the root `Cargo.toml`.
 - `ui/login`: the public pages, a React app of Design components in the browser. The server answers with a
   document that holds the name and the data of the page as JSON, see `page::show`, and the forms post back to it, so
   every check stays in Rust. The props of a page are the fields of its struct. `npm ci && npm run build` in `ui` writes
-  `login.js` and `login.css` into `crates/identity/assets/`. Both are committed, so `cargo build` never needs
-  Node, and CI fails when they differ from their source.
+  them to `ui/login/dist`, and the server puts them in its binary, so run it before the first `cargo build` and after
+  a change to a page.
+- Nothing generated is committed, and we write no JavaScript, only Rust and TypeScript. The `Dockerfile` and CI build
+  the frontend, so a pull request never has a local build to keep up. The scripts of
+  the `impeccable` skill are the only exception, because they are not ours.
 
 - `api/openapi.yaml`: the contract of the management API, and the source of it. Change it before a handler.
-  `npm ci && npm run build` there checks it and writes `crates/identity/assets/openapi.json`, which the server
-  serves and CI compares.
+  The server serves that very file when `IDENTITY_OPENAPI` is `true`. `npm run lint` in `ui` checks it, and
+  `npm run typecheck` and `npm run dev` write the types of the console from it. Those are never committed.
 
 - `crates/identity/src/api.rs`: what every API handler shares. A handler takes `Administrator` or `Person` as
   an argument to be allowed in, reads its body with `Body` and answers errors with `Problem`. One file in `api/`
@@ -126,9 +129,11 @@ pull request.
 
 ## Commands
 
+Cargo needs the pages, so run `npm ci && npm run build` in `ui` first.
+
 - `cargo run -- serve`, with `IDENTITY_ISSUER` and `IDENTITY_MASTER_KEY` set
 - `cargo test --workspace`, or `cargo test -p identity --test suite consent::` for one file of the suite
-- `cargo test -p identity --features console --test suite console::`, after `npm run build` in `ui`
+- `cargo test -p identity --features console --test suite console::`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo fmt --all`
 - In `ui`: `npm run dev`, `format:check`, `lint`, `typecheck`, `test`, and `build`. For `dev`, run Identity
