@@ -11,6 +11,7 @@ use crate::groups::Group;
 use crate::page::List;
 use crate::page::Page;
 use crate::problem::Error;
+use crate::providers::Connection;
 
 /// A person who can sign in.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -435,6 +436,23 @@ impl Users<'_> {
     /// Removes a factor of a user who lost it.
     pub async fn remove_factor(&self, id: &str, factor_id: &str) -> Result<(), Error> {
         let path = ["users", id, "factors", factor_id];
+        let call = self.client.call(Method::DELETE, &path)?;
+
+        self.client.run(call).await
+    }
+
+    /// Lists the accounts at providers that sign a user in.
+    pub async fn connections(&self, id: &str) -> Result<List<Connection>, Error> {
+        let call = self
+            .client
+            .call(Method::GET, &["users", id, "connections"])?;
+
+        self.client.fetch(call).await
+    }
+
+    /// Removes such an account of a user, also when it is the last way in.
+    pub async fn remove_connection(&self, id: &str, connection_id: &str) -> Result<(), Error> {
+        let path = ["users", id, "connections", connection_id];
         let call = self.client.call(Method::DELETE, &path)?;
 
         self.client.run(call).await

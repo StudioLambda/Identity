@@ -10,6 +10,7 @@ use axum::response::IntoResponse;
 use crate::attribute;
 use crate::brand;
 use crate::client;
+use crate::connection;
 use crate::consent;
 use crate::event;
 use crate::key;
@@ -19,6 +20,7 @@ use crate::mailbox;
 use crate::page;
 use crate::passkey;
 use crate::password;
+use crate::provider;
 use crate::quota;
 use crate::resource;
 use crate::session;
@@ -44,6 +46,9 @@ pub(crate) enum Kind {
 
     /// The login has no second factor, and this needs one.
     SecondFactorRequired,
+
+    /// The account has no password to ask for, and its login is not recent.
+    LoginRequired,
 
     /// Nothing has this id, or there is no such route.
     NotFound,
@@ -79,11 +84,12 @@ pub(crate) enum Kind {
 /// Provides what each kind is on the wire.
 impl Kind {
     /// Every kind, in the order of the contract.
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Malformed,
         Self::Unauthenticated,
         Self::Forbidden,
         Self::SecondFactorRequired,
+        Self::LoginRequired,
         Self::NotFound,
         Self::MethodNotAllowed,
         Self::Conflict,
@@ -108,6 +114,7 @@ impl Kind {
             Self::Unauthenticated => "unauthenticated",
             Self::Forbidden => "forbidden",
             Self::SecondFactorRequired => "second-factor-required",
+            Self::LoginRequired => "login-required",
             Self::NotFound => "not-found",
             Self::MethodNotAllowed => "method-not-allowed",
             Self::Conflict => "conflict",
@@ -128,6 +135,7 @@ impl Kind {
             Self::Unauthenticated => "The access token is missing or not good",
             Self::Forbidden => "The access token does not allow this",
             Self::SecondFactorRequired => "This needs a login with a second factor",
+            Self::LoginRequired => "This needs a new login",
             Self::NotFound => "There is nothing here",
             Self::MethodNotAllowed => "The method is not allowed here",
             Self::Conflict => "What is stored does not allow this",
@@ -146,7 +154,9 @@ impl Kind {
         match self {
             Self::Malformed => http::StatusCode::BAD_REQUEST,
             Self::Unauthenticated => http::StatusCode::UNAUTHORIZED,
-            Self::Forbidden | Self::SecondFactorRequired => http::StatusCode::FORBIDDEN,
+            Self::Forbidden | Self::SecondFactorRequired | Self::LoginRequired => {
+                http::StatusCode::FORBIDDEN
+            }
             Self::NotFound => http::StatusCode::NOT_FOUND,
             Self::MethodNotAllowed => http::StatusCode::METHOD_NOT_ALLOWED,
             Self::Conflict => http::StatusCode::CONFLICT,
@@ -316,6 +326,12 @@ impl Problem {
         )
     }
 
+    /// The account has no password to ask for, so a recent login has to do.
+    pub(crate) fn login_required() -> Self {
+        Self::new(Kind::LoginRequired)
+            .with_detail("sign out and in again, the account has no password to ask for")
+    }
+
     /// Nothing has the id of the request.
     pub(crate) fn not_found() -> Self {
         Self::new(Kind::NotFound)
@@ -456,6 +472,23 @@ impl From<mailbox::Error> for Problem {
 /// Hides a failure to read or change who can make an account.
 impl From<sign_up::Error> for Problem {
     fn from(error: sign_up::Error) -> Self {
+        Self::fault(&error)
+    }
+}
+
+/// Names the field that is not valid, and hides every other failure.
+impl From<provider::Error> for Problem {
+    fn from(error: provider::Error) -> Self {
+        match error {
+            provider::Error::Invalid(invalid) => Self::invalid(invalid.field, invalid.reason),
+            error => Self::fault(&error),
+        }
+    }
+}
+
+/// Hides a failure to read or write a connection.
+impl From<connection::Error> for Problem {
+    fn from(error: connection::Error) -> Self {
         Self::fault(&error)
     }
 }

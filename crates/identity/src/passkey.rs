@@ -240,7 +240,7 @@ pub enum Removal {
     /// The user has no passkey with this id.
     NotFound,
 
-    /// It is the last passkey of a user without a password, who could not sign in again.
+    /// It is the last passkey of a user with no password and no account at a provider.
     LastWayIn,
 }
 
@@ -833,6 +833,7 @@ pub async fn remove(store: &store::Store, user_id: &str, id: &str) -> Result<Rem
     let delete = sql!(
         "DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2 AND (
             (SELECT COUNT(*) FROM passkeys WHERE user_id = ?2) > 1
+            OR EXISTS (SELECT 1 FROM connections WHERE user_id = ?2)
             OR EXISTS (SELECT 1 FROM users WHERE id = ?2 AND password_hash IS NOT NULL)
         )"
     );

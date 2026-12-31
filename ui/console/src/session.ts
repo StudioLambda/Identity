@@ -80,9 +80,10 @@ export interface Session {
 
   /**
    * Sends the browser to the login page, and back to this page afterwards.
-   * The promise never settles.
+   * The promise never settles. With `isFresh` it asks who they are again,
+   * even while they are signed in.
    */
-  readonly signIn: () => Promise<never>
+  readonly signIn: (options?: { readonly isFresh: boolean }) => Promise<never>
 
   /**
    * Ends the login, for every app that was opened with it, and leaves the
@@ -137,9 +138,10 @@ async function findProvider() {
 }
 
 /**
- * Sends the browser to the login page.
+ * Sends the browser to the login page. It asks somebody who is signed in
+ * again only with `isFresh`.
  */
-async function signIn(provider: Provider): Promise<never> {
+async function signIn(provider: Provider, isFresh = false): Promise<never> {
   const login: Login = { state: createSecret(), verifier: createSecret(), hash: location.hash }
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(login.verifier))
   const address = new URL(provider.authorization_endpoint)
@@ -152,6 +154,7 @@ async function signIn(provider: Provider): Promise<never> {
     state: login.state,
     code_challenge: encode(new Uint8Array(digest)),
     code_challenge_method: 'S256',
+    ...(isFresh && { prompt: 'login' }),
   }).toString()
 
   sessionStorage.setItem(loginKey, JSON.stringify(login))
@@ -301,7 +304,7 @@ export async function startSession(): Promise<Session> {
     issuer: provider.issuer,
     isAdmin: tokens.scopes.includes('identity:manage'),
     getToken,
-    signIn: () => signIn(provider),
+    signIn: (options) => signIn(provider, options?.isFresh),
     signOut,
   }
 }

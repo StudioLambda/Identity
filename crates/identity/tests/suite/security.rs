@@ -779,7 +779,9 @@ async fn failed_login(
     (status, headers, body)
 }
 
-async fn failed_logins_all_look_the_same(app: common::App) {
+async fn failed_logins_all_look_the_same(_: common::App) {
+    // The page has a button for each provider, and other tests add some while this one compares.
+    let (app, _directory) = common::App::private().await;
     let known = common::person(&app.store).await;
     let disabled = common::person(&app.store).await;
     let locked = common::person(&app.store).await;

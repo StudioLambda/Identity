@@ -52,7 +52,7 @@ const ABOUT: &str = include_str!("about.md");
 const SCHEME: &str = "identity";
 
 /// The tags, with what each is about. The first segment of a path is its tag.
-const TAGS: [(&str, &str); 12] = [
+const TAGS: [(&str, &str); 13] = [
     ("Users", "The people who sign in."),
     (
         "Groups",
@@ -77,13 +77,17 @@ const TAGS: [(&str, &str); 12] = [
         "The primary color and the logo of the public pages and the console.",
     ),
     ("Sign-up", "Who can make an account without an invitation."),
+    (
+        "Providers",
+        "The places that people can sign in with, such as Google.",
+    ),
     ("Account", "What signed-in users do for themselves."),
     ("Instance", "What the deployment is set up to do."),
     ("Contract", "This document."),
 ];
 
 /// What the ids in the paths are.
-const IDS: [(&str, &str); 8] = [
+const IDS: [(&str, &str); 10] = [
     ("user_id", "The id of a user."),
     (
         "session_id",
@@ -98,6 +102,8 @@ const IDS: [(&str, &str); 8] = [
     ("attribute_name", "The name of an attribute."),
     ("factor_id", "The id of a factor, of any kind."),
     ("passkey_id", "The id of a passkey."),
+    ("provider_id", "The id of a provider."),
+    ("connection_id", "The id of a connection."),
 ];
 
 /// The contract as JSON, made at the first request for it.

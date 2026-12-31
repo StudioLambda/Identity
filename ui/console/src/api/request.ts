@@ -139,8 +139,8 @@ export function toAddress(
 
 /**
  * Sends a request to the API as the person who is signed in. When their
- * login has ended the browser goes to the login page, and the promise never
- * settles.
+ * login has ended, or is too old for what they do, the browser goes to the
+ * login page, and the promise never settles.
  *
  * @param session - The session of the person.
  * @param method - The HTTP method.
@@ -172,7 +172,14 @@ export async function request<Verb extends Method, Path extends PathOf<Verb>>(
   }
 
   if (response.headers.get('content-type')?.startsWith('application/problem+json')) {
-    throw new ApiError(await response.json())
+    const problem: Problem = await response.json()
+
+    // Somebody without a password proves who they are with a new login, and then does it again.
+    if (problem.type === 'urn:identity:problem:login-required') {
+      return session.signIn({ isFresh: true })
+    }
+
+    throw new ApiError(problem)
   }
 
   if (!response.ok) {

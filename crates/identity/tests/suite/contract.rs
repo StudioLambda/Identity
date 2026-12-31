@@ -34,6 +34,7 @@ crate::harness![
     answers_about_the_brand_follow_their_schemas,
     answers_to_a_user_follow_their_schemas,
     answers_about_second_factors_follow_their_schemas,
+    answers_about_providers_follow_their_schemas,
     problems_follow_their_schema,
 ];
 
@@ -293,6 +294,7 @@ async fn answers_to_an_administrator_follow_their_schemas(app: common::App) {
         !path.starts_with("/account")
             && !is_about_the_deployment(path)
             && !is_about_factors(path)
+            && !is_about_providers(path)
             && !is_about_clients(path)
             && !path.starts_with("/apis")
             && !path.starts_with("/attributes")
@@ -495,7 +497,10 @@ async fn answers_to_a_user_follow_their_schemas(app: common::App) {
     ];
 
     let covered = |path: &str| {
-        path.starts_with("/account") && !is_about_factors(path) && !is_about_consents(path)
+        path.starts_with("/account")
+            && !is_about_factors(path)
+            && !is_about_consents(path)
+            && !is_about_providers(path)
     };
 
     follow_all(&person, steps, covered).await;
@@ -596,4 +601,87 @@ async fn problems_follow_their_schema(app: common::App) {
     let (_, problem) = stranger.problem("GET", "/users", Value::Null).await;
 
     contract::check(&contract, schema, &problem, "a token that is not good");
+}
+
+/// Tells whether a path is about providers or the accounts at them.
+fn is_about_providers(path: &str) -> bool {
+    path.contains("/providers") || path.contains("/connections")
+}
+
+/// Connects an account at a provider to a user, and returns the id of the connection.
+async fn connected(app: &common::App, provider_id: &str, user_id: &str) -> String {
+    let id = common::unique();
+    let insert = "INSERT INTO connections (id, provider_id, subject, user_id, label, created_at)
+        VALUES (?1, ?2, ?1, ?3, 'ada', 1)";
+    let parameters = hiqlite::params!(id.clone(), provider_id.to_owned(), user_id.to_owned());
+
+    app.store
+        .client()
+        .execute(insert, parameters)
+        .await
+        .unwrap();
+
+    id
+}
+
+async fn answers_about_providers_follow_their_schemas(app: common::App) {
+    let api = common::manager(&app).await;
+    let (person, scene) = common::signed_in_api(&app, false).await;
+    let user = scene.person.user.id.as_str();
+
+    // GitHub is asked for nothing when it is added.
+    let new = json!({
+        "name": "GitHub",
+        "kind": "github",
+        "client_id": "id",
+        "client_secret": "secret",
+    });
+    let provider = post(&api, "/providers", new.clone()).await;
+    let provider = id_of(&provider);
+    let first = connected(&app, provider, user).await;
+    let second = connected(&app, provider, user).await;
+    let start = json!({ "provider_id": provider, "current_password": scene.person.password });
+
+    let is_own = |path: &str| path.starts_with("/account");
+    let steps: Vec<(&str, &str, Vec<&str>, Value)> = vec![
+        ("get", "/account/providers", vec![], Value::Null),
+        ("get", "/account/connections", vec![], Value::Null),
+        ("post", "/account/connections", vec![], start),
+        (
+            "delete",
+            "/account/connections/{}",
+            vec![&first],
+            Value::Null,
+        ),
+    ];
+
+    follow_all(&person, steps, |path| {
+        is_about_providers(path) && is_own(path)
+    })
+    .await;
+
+    let steps: Vec<(&str, &str, Vec<&str>, Value)> = vec![
+        ("get", "/providers", vec![], Value::Null),
+        ("post", "/providers", vec![], new),
+        ("get", "/providers/{}", vec![provider], Value::Null),
+        (
+            "patch",
+            "/providers/{}",
+            vec![provider],
+            json!({ "name": "Code" }),
+        ),
+        ("get", "/users/{}/connections", vec![user], Value::Null),
+        (
+            "delete",
+            "/users/{}/connections/{}",
+            vec![user, &second],
+            Value::Null,
+        ),
+        ("delete", "/providers/{}", vec![provider], Value::Null),
+    ];
+
+    follow_all(&api, steps, |path| {
+        is_about_providers(path) && !is_own(path)
+    })
+    .await;
 }

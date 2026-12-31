@@ -43,6 +43,7 @@ mod metric;
 mod oauth;
 mod passkey;
 mod passkey_login;
+mod provider;
 mod refresh;
 mod reseal;
 mod resource;
@@ -104,6 +105,7 @@ fn main() -> std::process::ExitCode {
         oauth::cases(),
         passkey::cases(),
         passkey_login::cases(),
+        provider::cases(),
         refresh::cases(),
         reseal::cases(),
         resource::cases(),

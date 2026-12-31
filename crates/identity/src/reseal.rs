@@ -16,6 +16,7 @@ use hiqlite::macros::sql;
 use crate::config;
 use crate::event;
 use crate::key;
+use crate::provider;
 use crate::secret;
 use crate::store;
 use crate::totp;
@@ -67,7 +68,7 @@ struct Column {
 
 /// Every column that holds sealed values. A test fails when the schema has one that is not
 /// here, because a value that is left out is lost with the old key.
-const COLUMNS: [Column; 2] = [
+const COLUMNS: [Column; 3] = [
     Column {
         name: "signing_keys.sealed_private_key",
         select: sql!(
@@ -90,6 +91,18 @@ const COLUMNS: [Column; 2] = [
             "UPDATE totp_factors SET sealed_secret = ?3 WHERE user_id = ?1 AND sealed_secret = ?2"
         ),
         context: totp::context,
+    },
+    Column {
+        name: "providers.sealed_client_secret",
+        select: sql!(
+            "SELECT id, sealed_client_secret AS sealed FROM providers
+            WHERE id > ?1 ORDER BY id LIMIT ?2"
+        ),
+        update: sql!(
+            "UPDATE providers SET sealed_client_secret = ?3
+            WHERE id = ?1 AND sealed_client_secret = ?2"
+        ),
+        context: provider::seal_context,
     },
 ];
 

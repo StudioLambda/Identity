@@ -36,6 +36,9 @@
   that address. The one before gets a message, every other session ends, and an address that somebody has gives no hint.
 - **Accounts for anyone.** Only invited people have an account, unless you open sign-up. Even then there is no user until
   someone opens the link that went to the address, and the page gives an address that has an account the same answer.
+- **Somebody else's account at a provider.** An account at Google, GitHub or another [provider](providers.md) is known by its id
+  there. An address only finds a user when an administrator trusts the provider with addresses, both sides have it
+  verified, and the user is not an administrator. An answer counts once, in the browser that it was started in, for the provider it was started with.
 - **A listener between instances.** Their traffic is encrypted with TLS, and no instance joins without two shared secrets.
 
 `crates/identity/tests/suite/security.rs` attacks the server the way RFC 9700 describes, and the conformance suite of the OpenID
@@ -62,6 +65,8 @@ Foundation runs in CI.
 - **Someone who approves the code of a stranger.** Whoever gets a person to type a code of theirs at `/device` is signed in as
   that person, in one app and with what the page lists. The page warns of it every time. End it by ending the session of the
   device on the account page or on the page of the user. Give the grant for [devices](devices.md) only to apps that need it.
+- **A provider that you trust too much.** One that is trusted with addresses can sign in as any user who is not an
+  administrator, and one that makes accounts decides who gets them.
 - **An open instance port.** Identity speaks plain HTTP and relies on a proxy for TLS. Never publish its port, nor the two
   ports the instances talk over.
 - **`/metrics` asks for no credentials.** It names no user, client or address, but do not let the proxy pass it on.

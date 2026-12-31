@@ -21,6 +21,7 @@ use crate::attribute;
 use crate::brand;
 use crate::client;
 use crate::config;
+use crate::connection;
 use crate::consent;
 use crate::device;
 use crate::grant;
@@ -28,6 +29,7 @@ use crate::link;
 use crate::mailbox;
 use crate::passkey;
 use crate::password;
+use crate::provider;
 use crate::quota;
 use crate::resource;
 use crate::secret;
@@ -135,6 +137,14 @@ pub enum Error {
     /// The link of an address could not be read or used.
     #[error(transparent)]
     Mailbox(#[from] mailbox::Error),
+
+    /// A provider could not be read.
+    #[error(transparent)]
+    Provider(#[from] provider::Error),
+
+    /// Who has an account at a provider could not be read or written.
+    #[error(transparent)]
+    Connection(#[from] connection::Error),
 
     /// A client could not be read.
     #[error(transparent)]

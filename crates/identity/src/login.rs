@@ -3,6 +3,8 @@
 //! `GET /login` shows the form, and `POST /login` checks it and starts a session. The
 //! page works without JavaScript: it is a plain form.
 //!
+//! [`federated`] is the login with an account at a provider.
+//!
 //! A passkey is the exception, because a browser hands one only to a script. The script asks
 //! `POST /login/passkey/options` for a challenge and posts the answer to `POST /login/passkey`
 //! in a form that stays hidden without it. A passkey is two factors, the device and what
@@ -26,6 +28,7 @@ use axum::response::IntoResponse;
 use axum::routing;
 
 use crate::config;
+use crate::connection;
 use crate::event;
 use crate::limiter;
 use crate::metric;
@@ -40,6 +43,8 @@ use crate::store;
 use crate::throttle;
 use crate::totp;
 use crate::user;
+
+pub mod federated;
 
 /// The path of the login page.
 pub const PATH: &str = "/login";
@@ -81,8 +86,20 @@ const PASSWORD_ONLY: &[&str] = &["pwd"];
 /// How the user of a password and a code signed in.
 const PASSWORD_AND_CODE: &[&str] = &["pwd", "otp", "mfa"];
 
+/// How somebody signed in whom a provider vouches for. RFC 8176 has no value for it, and `fed`
+/// is what others say.
+const PROVIDER_ONLY: &[&str] = &["fed"];
+
+/// How the user of a provider and a code signed in. What the provider says about its own second
+/// factor does not count.
+const PROVIDER_AND_CODE: &[&str] = &["fed", "otp", "mfa"];
+
 /// The login form.
 #[derive(serde::Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each one shows a part of the page, and none excludes another"
+)]
 struct LoginPage<'a> {
     /// The message above the form, when the last try failed.
     error: Option<&'a str>,
@@ -104,6 +121,12 @@ struct LoginPage<'a> {
 
     /// Whether people make accounts on their own here.
     can_sign_up: bool,
+
+    /// Whether somebody who is signed in has to do it again.
+    reauth: bool,
+
+    /// The other ways in.
+    providers: Vec<federated::Button>,
 }
 
 /// The form that asks for a code of the authenticator app.
@@ -163,6 +186,10 @@ struct Form {
     #[serde(default)]
     password: String,
 
+    /// Set when the page asked for a new login, so that it still does after a mistake.
+    #[serde(default)]
+    reauth: String,
+
     /// Where to send the browser after the login.
     #[serde(default)]
     return_to: String,
@@ -207,6 +234,10 @@ struct PasskeyForm {
     #[serde(default)]
     credential: String,
 
+    /// Set when the page asked for a new login, so that it still does after a mistake.
+    #[serde(default)]
+    reauth: String,
+
     /// Where to send the browser after the login.
     #[serde(default)]
     return_to: String,
@@ -222,17 +253,17 @@ struct Challenge {
     options: serde_json::Value,
 }
 
-/// A login whose password was right and whose second factor is missing.
+/// A login whose first step was right and whose second factor is missing.
 #[derive(Debug, PartialEq, Eq)]
 struct Pending {
-    /// The user the password belongs to.
+    /// The user who signs in.
     user_id: String,
 
-    /// When the password was checked, in Unix seconds.
+    /// When the first step was checked, in Unix seconds.
     checked_at: i64,
 
-    /// The digest of the password hash that matched, in hex.
-    password_digest: String,
+    /// What the first step was, as [`Proof::mark`] writes it.
+    mark: String,
 }
 
 /// Turns a pending login into its cookie and back.
@@ -249,10 +280,7 @@ impl Pending {
     /// Builds the `Set-Cookie` value that carries this login, sealed under the master key,
     /// so the browser can neither read nor change it and any instance can finish it.
     fn cookie(&self, settings: &config::Settings) -> secret::Result<String> {
-        let plain = format!(
-            "{} {} {}",
-            self.checked_at, self.user_id, self.password_digest
-        );
+        let plain = format!("{} {} {}", self.checked_at, self.user_id, self.mark);
         let sealed = secret::seal(&settings.master_key, PENDING_CONTEXT, plain.as_bytes())?;
         let value = secret::encode(&sealed);
 
@@ -270,53 +298,104 @@ impl Pending {
         let opened = secret::open(&settings.master_key, PENDING_CONTEXT, &sealed).ok()?;
         let plain = std::str::from_utf8(opened.expose()).ok()?;
         let (checked_at, rest) = plain.split_once(' ')?;
-        let (user_id, password_digest) = rest.split_once(' ')?;
+        let (user_id, mark) = rest.split_once(' ')?;
         let checked_at: i64 = checked_at.parse().ok()?;
         let age = u64::try_from(now.saturating_sub(checked_at)).unwrap_or_default();
 
         (age < PENDING_TTL.as_secs()).then(|| Self {
             user_id: user_id.to_owned(),
             checked_at,
-            password_digest: password_digest.to_owned(),
+            mark: mark.to_owned(),
         })
     }
 
-    /// Returns the account of this login, or `None` when it was disabled or has another
-    /// password by now: one that was just replaced must not count.
-    async fn account(&self, store: &store::Store) -> user::Result<Option<Account>> {
-        let found = user::find_credentials_by_id(store, &self.user_id).await?;
-        let account = found.and_then(Account::of);
+    /// Returns the account of this login, or `None` when it was disabled, or when what the
+    /// first step proved is worth nothing by now: a password that was just replaced, or an
+    /// account at a provider that was just disconnected.
+    async fn account(&self, store: &store::Store) -> Result<Option<Account>, page::Error> {
+        let Some(credentials) = user::find_credentials_by_id(store, &self.user_id).await? else {
+            return Ok(None);
+        };
 
-        Ok(account.filter(|account| account.password_digest() == self.password_digest))
+        let connections = connection::list(store, &self.user_id).await?;
+        let connected = connections.into_iter().map(Proof::Connection);
+        let password = credentials.password_hash.map(Proof::Password);
+        let proof = password
+            .into_iter()
+            .chain(connected)
+            .find(|proof| proof.mark() == self.mark);
+        let user = credentials.user;
+
+        Ok(proof
+            .filter(|_| !user.is_disabled())
+            .map(|proof| Account { user, proof }))
     }
 }
 
-/// An account that may sign in with its password.
+/// What the first step of a login proved.
+enum Proof {
+    /// The password that has this hash. The session starts only while the user still has it.
+    Password(String),
+
+    /// An account at a provider.
+    Connection(connection::Connection),
+}
+
+/// Provides what the rest of the login makes of the first step.
+impl Proof {
+    /// Returns what the pending login keeps of it. It says nothing about the password.
+    fn mark(&self) -> String {
+        match self {
+            Self::Password(hash) => secret::Digest::of(hash).to_hex(),
+            Self::Connection(connection) => format!("connection:{}", connection.id),
+        }
+    }
+
+    /// Describes the login that this proof starts, with a second factor or without.
+    fn login(self, user_id: String, has_code: bool) -> session::Login {
+        match (self, has_code) {
+            (Self::Password(hash), false) => {
+                session::Login::new(user_id, PASSWORD_ONLY.iter().copied()).password_hash(hash)
+            }
+            (Self::Password(hash), true) => {
+                session::Login::new(user_id, PASSWORD_AND_CODE.iter().copied()).password_hash(hash)
+            }
+            (Self::Connection(_), false) => {
+                session::Login::new(user_id, PROVIDER_ONLY.iter().copied())
+            }
+            (Self::Connection(_), true) => {
+                session::Login::new(user_id, PROVIDER_AND_CODE.iter().copied())
+            }
+        }
+    }
+
+    /// Returns the id of the provider, for the audit log.
+    fn provider_id(&self) -> Option<String> {
+        match self {
+            Self::Password(_) => None,
+            Self::Connection(connection) => Some(connection.provider_id.clone()),
+        }
+    }
+}
+
+/// An account that passed the first step.
 pub(crate) struct Account {
     /// Whose account it is.
     user: user::User,
 
-    /// The hash of the password. The session starts only while the user still has it.
-    password_hash: String,
+    /// What the first step proved.
+    proof: Proof,
 }
 
-/// Provides the way in from the store, and what the pending login keeps of the password.
+/// Provides the way in with a password.
 impl Account {
     /// Takes the account of these credentials, or `None` when it is disabled or has no
     /// password.
     fn of(credentials: user::Credentials) -> Option<Self> {
         let user = credentials.user;
-        let password_hash = credentials.password_hash?;
+        let proof = Proof::Password(credentials.password_hash?);
 
-        (!user.is_disabled()).then_some(Self {
-            user,
-            password_hash,
-        })
-    }
-
-    /// Returns the digest of the password hash, in hex.
-    fn password_digest(&self) -> String {
-        secret::Digest::of(&self.password_hash).to_hex()
+        (!user.is_disabled()).then_some(Self { user, proof })
     }
 }
 
@@ -368,6 +447,49 @@ pub fn routes() -> axum::Router<server::State> {
         .route(TOTP_PATH, routing::get(show_totp).post(submit_totp))
         .route(PASSKEY_OPTIONS_PATH, routing::post(passkey_options))
         .route(PASSKEY_PATH, routing::post(submit_passkey))
+        .merge(federated::routes())
+}
+
+/// What the login page shows again after a try that failed.
+#[derive(Default)]
+struct Retry<'a> {
+    /// The message above the form.
+    error: Option<&'a str>,
+
+    /// The address typed at the last try.
+    email: &'a str,
+
+    /// Where the browser goes after the login, checked by [`page::local_destination`].
+    return_to: &'a str,
+
+    /// Whether somebody who is signed in has to do it again.
+    reauth: bool,
+}
+
+/// Builds the login page.
+async fn login_page(
+    state: &server::State,
+    status: http::StatusCode,
+    csrf: &str,
+    retry: Retry<'_>,
+) -> Result<axum::response::Response, page::Error> {
+    let after = federated::After {
+        return_to: retry.return_to,
+        reauth: retry.reauth,
+    };
+    let page = LoginPage {
+        error: retry.error,
+        csrf,
+        email: retry.email,
+        return_to: retry.return_to,
+        has_passkeys: passkey::is_available(state.settings()),
+        can_recover: state.mailer().is_on(),
+        can_sign_up: sign_up::is_possible(state).await?,
+        reauth: retry.reauth,
+        providers: federated::buttons(state.store(), &after).await?,
+    };
+
+    page::show(status, "login", &page)
 }
 
 /// Answers `GET /login`: the form, or for a browser that is signed in already, the place
@@ -386,17 +508,14 @@ async fn show(
 
     let csrf = page::Csrf::issue(settings, &headers)?;
     let return_to = page::local_destination(&query.return_to).unwrap_or_default();
-    let form = LoginPage {
-        error: None,
-        csrf: csrf.field(),
-        email: "",
+    let retry = Retry {
         return_to,
-        has_passkeys: passkey::is_available(settings),
-        can_recover: state.mailer().is_on(),
-        can_sign_up: sign_up::is_possible(&state).await?,
+        reauth: !query.reauth.is_empty(),
+        ..Retry::default()
     };
+    let page = login_page(&state, http::StatusCode::OK, csrf.field(), retry).await?;
 
-    Ok(csrf.attach(page::show(http::StatusCode::OK, "login", &form)?))
+    Ok(csrf.attach(page))
 }
 
 /// Sends a signed-in browser on to its destination, or shows who is signed in.
@@ -436,17 +555,14 @@ async fn submit(
 
     let Some(passed) = attempt(&state, &form.email, &form.password, &address).await? else {
         let return_to = page::local_destination(&form.return_to).unwrap_or_default();
-        let page = LoginPage {
+        let retry = Retry {
             error: Some(FAILED),
-            csrf: &form.csrf,
             email: &form.email,
             return_to,
-            has_passkeys: passkey::is_available(settings),
-            can_recover: state.mailer().is_on(),
-            can_sign_up: sign_up::is_possible(&state).await?,
+            reauth: !form.reauth.is_empty(),
         };
 
-        return page::show(http::StatusCode::UNAUTHORIZED, "login", &page);
+        return login_page(&state, http::StatusCode::UNAUTHORIZED, &form.csrf, retry).await;
     };
 
     let Passed { account, ticket } = passed;
@@ -463,13 +579,8 @@ async fn submit(
 
     throttle::clear(state.store(), email).await?;
 
-    let browser = Browser {
-        headers: &headers,
-        address: &address,
-    };
-
-    let login = session::Login::new(account.user.id, PASSWORD_ONLY.iter().copied())
-        .password_hash(account.password_hash);
+    let browser = Browser::new(&headers, &address);
+    let login = account.proof.login(account.user.id, false);
 
     finish(&state, &browser, login, &form.return_to).await
 }
@@ -483,7 +594,7 @@ fn ask_for_code(
     let pending = Pending {
         user_id: account.user.id.clone(),
         checked_at: store::now(),
-        password_digest: account.password_digest(),
+        mark: account.proof.mark(),
     };
     let cookie = pending.cookie(settings)?;
     let mut response = page::see_other(&with_destination(TOTP_PATH, return_to));
@@ -500,6 +611,28 @@ struct Browser<'a> {
 
     /// The address it came from, empty when it is not known.
     address: &'a str,
+
+    /// The provider that vouches for the person, for the audit log.
+    provider_id: Option<String>,
+}
+
+/// Provides the constructor.
+impl<'a> Browser<'a> {
+    /// Describes the browser of a request.
+    fn new(headers: &'a http::HeaderMap, address: &'a str) -> Self {
+        Self {
+            headers,
+            address,
+            provider_id: None,
+        }
+    }
+
+    /// Names the provider that vouches for the person, when one does.
+    fn vouched_for_by(mut self, provider_id: Option<String>) -> Self {
+        self.provider_id = provider_id;
+
+        self
+    }
 }
 
 /// Someone who made an account a moment ago, in this request.
@@ -520,7 +653,7 @@ pub(crate) async fn welcome(
     newcomer: Newcomer,
     return_to: &str,
 ) -> Result<axum::response::Response, page::Error> {
-    let browser = Browser { headers, address };
+    let browser = Browser::new(headers, address);
     let login = session::Login::new(newcomer.user_id, PASSWORD_ONLY.iter().copied())
         .password_hash(newcomer.password_hash);
 
@@ -565,11 +698,15 @@ async fn finish(
     };
 
     let user_id = started.session.user_id.as_str();
-    let entry = event::Entry::new(event::Kind::LoginSucceeded)
+    let mut entry = event::Entry::new(event::Kind::LoginSucceeded)
         .actor(user_id)
         .subject(user_id)
         .address(browser.address)
         .detail("session_id", started.session.id.as_str());
+
+    if let Some(provider_id) = &browser.provider_id {
+        entry = entry.detail("provider_id", provider_id.as_str());
+    }
 
     event::record(state.store(), entry).await;
 
@@ -634,11 +771,7 @@ async fn submit_totp(
         None => None,
     };
 
-    let Some(Account {
-        user,
-        password_hash,
-    }) = account
-    else {
+    let Some(Account { user, proof }) = account else {
         return Ok(page::see_other(&with_destination(PATH, &form.return_to)));
     };
 
@@ -654,12 +787,8 @@ async fn submit_totp(
         return page::show(http::StatusCode::UNAUTHORIZED, "totp", &page);
     }
 
-    let browser = Browser {
-        headers: &headers,
-        address: &address,
-    };
-    let login = session::Login::new(user.id, PASSWORD_AND_CODE.iter().copied())
-        .password_hash(password_hash);
+    let browser = Browser::new(&headers, &address).vouched_for_by(proof.provider_id());
+    let login = proof.login(user.id, true);
     let mut response = finish(&state, &browser, login, &form.return_to).await?;
 
     append_cookie(&mut response, &set_cookie(settings, "", 0));
@@ -721,26 +850,20 @@ async fn submit_passkey(
 
     let Some(login) = check_passkey(&state, &form).await? else {
         let entry = event::Entry::new(event::Kind::LoginFailed).address(address);
-        let page = LoginPage {
+        let retry = Retry {
             error: Some(PASSKEY_FAILED),
-            csrf: &form.csrf,
             email: "",
             return_to: page::local_destination(&form.return_to).unwrap_or_default(),
-            has_passkeys: true,
-            can_recover: state.mailer().is_on(),
-            can_sign_up: sign_up::is_possible(&state).await?,
+            reauth: !form.reauth.is_empty(),
         };
 
         state.metrics().count_login(metric::Login::Failed);
         event::record(state.store(), entry).await;
 
-        return page::show(http::StatusCode::UNAUTHORIZED, "login", &page);
+        return login_page(&state, http::StatusCode::UNAUTHORIZED, &form.csrf, retry).await;
     };
 
-    let browser = Browser {
-        headers: &headers,
-        address: &address,
-    };
+    let browser = Browser::new(&headers, &address);
     let methods = login.methods();
     let login = session::Login::new(login.user_id, methods);
 
@@ -944,12 +1067,17 @@ async fn upgrade_hash(state: &server::State, account: Account, password: &str) -
         }
     };
 
-    let (id, old) = (&account.user.id, &account.password_hash);
+    // Only a password brings somebody here.
+    let Proof::Password(old) = &account.proof else {
+        return account;
+    };
+
+    let id = &account.user.id;
     let stored = user::upgrade_password_hash(state.store(), id, old, &hash, store::now()).await;
 
     match stored {
         Ok(true) => Account {
-            password_hash: hash,
+            proof: Proof::Password(hash),
             ..account
         },
         Ok(false) => account,

@@ -14,11 +14,13 @@
 //! - [`client`]: the registered applications, their secrets and their redirect rules.
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
 //! - `console`: the management console, only with the Cargo feature `console`.
+//! - [`connection`]: the accounts at providers that sign users in.
 //! - [`consent`]: what each user allowed each client to see, and the page that asks.
 //! - `cors`: which web applications may read answers from a browser.
 //! - [`device`]: logins on devices without a browser, which a person approves on another one.
 //! - `event`: the audit log, which records who did what.
 //! - [`exchange`]: the token endpoint, where a client trades a code for tokens.
+//! - [`federation`]: speaking to a provider that says who somebody is.
 //! - [`forgot`]: the page that has a recovery link sent to someone.
 //! - [`grant`]: what a login grants a client, and the authorization code that carries it.
 //! - [`introspect`]: ending a token, and asking whether one is still good.
@@ -35,6 +37,7 @@
 //! - [`page`]: what the HTML pages share: their policy, CSRF protection and stylesheet.
 //! - [`passkey`]: signing in with a key that a device keeps (WebAuthn).
 //! - [`password`]: the password policy, and Argon2id hashing behind a limit.
+//! - [`provider`]: the providers that people can sign in with.
 //! - [`quota`]: how often something may be done, counted for the whole cluster.
 //! - [`reseal`]: changing the master key.
 //! - [`resource`]: the APIs that accept our tokens, and the scopes they define.
@@ -60,6 +63,7 @@ pub mod change;
 pub mod cleanup;
 pub mod client;
 pub mod config;
+pub mod connection;
 pub mod consent;
 #[cfg(feature = "console")]
 pub mod console;
@@ -68,6 +72,7 @@ pub mod device;
 mod event;
 pub mod exchange;
 pub mod factor;
+pub mod federation;
 pub mod forgot;
 pub mod grant;
 pub mod introspect;
@@ -84,6 +89,7 @@ pub mod outbound;
 pub mod page;
 pub mod passkey;
 pub mod password;
+pub mod provider;
 pub mod quota;
 pub mod reseal;
 pub mod resource;

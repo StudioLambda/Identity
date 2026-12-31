@@ -22,8 +22,10 @@ use hiqlite::macros::sql;
 use crate::config;
 use crate::event;
 use crate::limiter;
+use crate::login;
 use crate::page;
 use crate::password;
+use crate::provider;
 use crate::secret;
 use crate::server;
 use crate::store;
@@ -493,6 +495,9 @@ struct SetPasswordPage<'a> {
 
     /// The address of the user, so that the person sees whose password this is.
     email: &'a str,
+
+    /// The providers that can take the place of a password. Only an invite has them.
+    providers: Vec<login::federated::Button>,
 }
 
 /// The fields of the set-password form.
@@ -521,7 +526,7 @@ pub fn routes() -> axum::Router<server::State> {
 
 /// Builds the page for a link that cannot be used. It says the same for a link that never
 /// existed, one that was used and one that expired.
-fn gone() -> axum::response::Response {
+pub(crate) fn gone() -> axum::response::Response {
     let message = "It was used or has expired. Ask for a new one.";
 
     page::notice(
@@ -531,16 +536,30 @@ fn gone() -> axum::response::Response {
     )
 }
 
-/// Returns the user of a link, when the link can be used.
+/// Returns the user of a link and what it is for, when the link can be used.
 async fn user_of(
     state: &server::State,
     token: &str,
-) -> std::result::Result<Option<user::User>, page::Error> {
+) -> std::result::Result<Option<(user::User, Purpose)>, page::Error> {
     let Some(link) = find(state.store(), token, store::now()).await? else {
         return Ok(None);
     };
 
-    Ok(user::find(state.store(), &link.user_id).await?)
+    let user = user::find(state.store(), &link.user_id).await?;
+
+    Ok(user.map(|user| (user, link.purpose)))
+}
+
+/// Returns the buttons of the page. Whoever recovers an account has a way in already.
+async fn buttons_of(
+    store: &store::Store,
+    purpose: Purpose,
+    token: &str,
+) -> provider::Result<Vec<login::federated::Button>> {
+    match purpose {
+        Purpose::Invite => login::federated::invite_buttons(store, token).await,
+        Purpose::Recovery => Ok(Vec::new()),
+    }
 }
 
 /// Answers `GET /link/{token}`: the form, or the page that says the link does not work.
@@ -549,7 +568,7 @@ async fn show(
     extract::Path(token): extract::Path<String>,
     headers: http::HeaderMap,
 ) -> std::result::Result<axum::response::Response, page::Error> {
-    let Some(user) = user_of(&state, &token).await? else {
+    let Some((user, purpose)) = user_of(&state, &token).await? else {
         return Ok(gone());
     };
 
@@ -563,6 +582,7 @@ async fn show(
         action: &action,
         minimum: password::min_length(has_factor),
         email: &user.email,
+        providers: buttons_of(state.store(), purpose, &token).await?,
     };
 
     Ok(csrf.attach(page::show(http::StatusCode::OK, "set-password", &form)?))
@@ -583,7 +603,7 @@ async fn submit(
 
     // The link is looked at before the password is hashed, so a link that does not work
     // costs no hash.
-    let Some(user) = user_of(&state, &token).await? else {
+    let Some((user, purpose)) = user_of(&state, &token).await? else {
         return Ok(gone());
     };
 
@@ -599,6 +619,7 @@ async fn submit(
             action: &action,
             minimum: password::min_length(has_factor),
             email: &user.email,
+            providers: buttons_of(state.store(), purpose, &token).await?,
         };
 
         return page::show(
