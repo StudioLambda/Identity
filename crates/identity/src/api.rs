@@ -39,6 +39,7 @@ use crate::userinfo;
 pub(crate) use problem::Problem;
 
 pub(crate) mod account;
+mod brand;
 mod clients;
 pub mod contract;
 mod events;
@@ -86,6 +87,7 @@ pub fn routes(settings: &config::Settings) -> axum::Router<server::State> {
 fn resources() -> OpenApiRouter<server::State> {
     OpenApiRouter::new()
         .merge(account::routes())
+        .merge(brand::routes())
         .merge(clients::routes())
         .merge(events::routes())
         .merge(factors::routes())

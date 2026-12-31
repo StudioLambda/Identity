@@ -1,3 +1,13 @@
+/*
+ * The server sets both variables in `/assets/brand.css`. Without a logo it sets none, and this takes no room.
+ */
+.logo {
+  display: var(--identity-logo-display, none);
+  width: min(100%, 240px);
+  height: 48px;
+  background: var(--identity-logo) center / contain no-repeat;
+}
+
 .pop {
   /* A spring of 0.6 seconds with a bounce of 0.3, one step for each 30 milliseconds. */
   --_spring: linear(

@@ -12,6 +12,7 @@ mod api;
 mod authorize;
 mod backup;
 mod bootstrap;
+mod brand;
 mod cleanup;
 mod client;
 mod cluster;
@@ -62,6 +63,7 @@ fn main() -> std::process::ExitCode {
         authorize::cases(),
         backup::cases(),
         bootstrap::cases(),
+        brand::cases(),
         cleanup::cases(),
         client::cases(),
         consent::cases(),

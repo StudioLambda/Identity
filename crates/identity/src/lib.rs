@@ -7,6 +7,7 @@
 //! - [`api`]: the management API and its contract.
 //! - [`authorize`]: the authorization endpoint, where a client sends a browser to sign in.
 //! - [`bootstrap`]: the first administrator, made at the first start.
+//! - [`brand`]: the primary color and the logo of the public pages and the console.
 //! - [`cleanup`]: removing the rows that have expired.
 //! - [`client`]: the registered applications, their secrets and their redirect rules.
 //! - [`config`]: the validated [`config::Settings`] every other module receives by reference.
@@ -41,6 +42,7 @@ pub mod api;
 pub mod authorize;
 pub mod backup;
 pub mod bootstrap;
+pub mod brand;
 pub mod cleanup;
 pub mod client;
 pub mod config;

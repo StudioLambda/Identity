@@ -1,6 +1,7 @@
 import { type ComponentType, type ReactNode } from 'react'
-import { AppWindow, CircleUser, KeyRound, ScrollText, User, Users } from 'lucide-react'
+import { AppWindow, CircleUser, KeyRound, Palette, ScrollText, User, Users } from 'lucide-react'
 import { AccountPage } from 'console:pages/AccountPage'
+import { BrandPage } from 'console:pages/BrandPage'
 import { ClientPage } from 'console:pages/ClientPage'
 import { ClientsPage } from 'console:pages/ClientsPage'
 import { EventsPage } from 'console:pages/EventsPage'
@@ -107,6 +108,13 @@ export const pages: readonly Page[] = [
     icon: <ScrollText size={18} />,
     isForAdmins: true,
     List: EventsPage,
+  },
+  {
+    name: 'brand',
+    title: 'Brand',
+    icon: <Palette size={18} />,
+    isForAdmins: true,
+    List: BrandPage,
   },
   accountPage,
 ]

@@ -52,7 +52,7 @@ const ABOUT: &str = include_str!("about.md");
 const SCHEME: &str = "identity";
 
 /// The tags, with what each is about. The first segment of a path is its tag.
-const TAGS: [(&str, &str); 7] = [
+const TAGS: [(&str, &str); 8] = [
     ("Users", "The people who sign in."),
     (
         "Groups",
@@ -64,6 +64,10 @@ const TAGS: [(&str, &str); 7] = [
     ),
     ("Keys", "The keys that sign tokens."),
     ("Events", "The record of who did what."),
+    (
+        "Brand",
+        "The primary color and the logo of the public pages and the console.",
+    ),
     ("Account", "What signed-in users do for themselves."),
     ("Contract", "This document."),
 ];
@@ -267,12 +271,13 @@ fn complete(path: &str, operation: &mut Operation) {
         .iter()
         .find(|(tag, _)| tag.eq_ignore_ascii_case(resource));
 
-    operation.tags = tag.map(|(tag, _)| vec![(*tag).to_owned()]);
+    // The contract is the one route whose path does not start with its tag.
+    let tag = tag.map_or("Contract", |(tag, _)| *tag);
 
-    // The contract itself says that it needs no token.
+    operation.tags = Some(vec![tag.to_owned()]);
+
+    // A handler that needs no token says so itself, and how it fails.
     if operation.security.is_some() {
-        operation.tags = Some(vec!["Contract".to_owned()]);
-
         return;
     }
 

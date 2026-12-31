@@ -1,9 +1,30 @@
 # Configuration
 
-Identity reads its settings from environment variables once, at the start. A value that breaks a rule stops the start
-with a message that names the variable. Times are whole seconds. An empty variable counts as not set.
+Identity reads its settings once, at the start, from environment variables, a file, or both. A value that breaks a
+rule stops the start with a message that names the variable. Times are whole seconds. An empty variable counts as not
+set.
 
 Two are required: `IDENTITY_ISSUER` and `IDENTITY_MASTER_KEY`.
+
+## Settings file
+
+`IDENTITY_CONFIG` is the path of a TOML file with any of the settings below. Their names are those of the variables, in
+lower case and without `IDENTITY_`. A variable wins over the file, so secrets can stay out of it, and a name that is no
+setting stops the start.
+
+```toml
+issuer = "https://id.example.com"
+trusted_proxies = ["10.0.0.0/8"]
+console = true
+primary_color = "#4f46e5"
+logo = "/etc/identity/logo.svg"
+```
+
+```sh
+docker run -v ./identity:/etc/identity:ro -e IDENTITY_CONFIG=/etc/identity/identity.toml ...
+```
+
+Give every instance the same file. It is read at the start, so a change needs a restart.
 
 ## Basics
 
@@ -24,6 +45,20 @@ Two are required: `IDENTITY_ISSUER` and `IDENTITY_MASTER_KEY`.
 | `IDENTITY_BOOTSTRAP_CLIENT_SECRET` | none    | Registers a first client of the management API with this secret, of 32 characters or more            |
 | `IDENTITY_CONSOLE`                 | `false` | `true` registers the client of the management console, and serves the console at `/console/` in the image that has it |
 | `IDENTITY_OPENAPI`                 | `false` | `true` serves the contract of the management API at `/api/v1/openapi.json`, to anyone who can reach it |
+
+## Brand
+
+| Variable                 | Default                | What it is                                                                                |
+| ------------------------ | ---------------------- | ----------------------------------------------------------------------------------------- |
+| `IDENTITY_PRIMARY_COLOR` | chosen in the console  | The color of the main button and of what is chosen, such as `#4f46e5`, on the public pages and in the console |
+| `IDENTITY_LOGO`          | chosen in the console  | The path of an SVG or a PNG of at most 40 KB, which shows above the login and in the console |
+
+What is set here is fixed: the console shows it and cannot change it. What is not set is changed under **Brand** in the
+console, or with `PATCH /api/v1/brand`. Every page has the change from its next request on, on every instance, with no
+restart. Without either, the pages are black and white and have no logo.
+
+One color is enough for light and dark. It turns darker or lighter where its text could not be read, so a bright yellow
+is a dark one on a light page. A logo has to show on both, and an SVG can change itself with `prefers-color-scheme`.
 
 ## Administrators
 

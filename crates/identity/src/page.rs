@@ -17,6 +17,7 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use axum::routing;
 
+use crate::brand;
 use crate::client;
 use crate::config;
 use crate::consent;
@@ -31,10 +32,10 @@ use crate::throttle;
 use crate::totp;
 use crate::user;
 
-/// The content security policy of every page: our script, our stylesheet, the icons written
-/// into it, and forms and requests that go back to us. Nothing inline applies, and nothing
+/// The content security policy of every page: our script, our stylesheets, the logo, the
+/// icons written into them, and forms and requests that go back to us. Nothing inline applies, and nothing
 /// comes from elsewhere.
-pub const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+pub const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /// The path of the script that draws the pages.
 pub const SCRIPT_PATH: &str = "/assets/login.js";
@@ -49,10 +50,12 @@ const SCRIPT: &str = include_str!("../../../ui/login/dist/login.js");
 const STYLESHEET: &str = include_str!("../../../ui/login/dist/login.css");
 
 /// The document of every page up to its data. The addresses carry a digest of the content,
-/// so a browser can keep both files.
+/// so a browser can keep both files. The brand is a stylesheet of its own, which no browser
+/// keeps, so every page has it, also one that is made where nothing can be read.
 static HEAD: sync::LazyLock<String> = sync::LazyLock::new(|| {
     let script = secret::Digest::of(SCRIPT).to_hex();
     let stylesheet = secret::Digest::of(STYLESHEET).to_hex();
+    let brand = brand::STYLESHEET_PATH;
 
     format!(
         r#"<!doctype html>
@@ -62,6 +65,7 @@ static HEAD: sync::LazyLock<String> = sync::LazyLock::new(|| {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <link rel="stylesheet" href="{STYLESHEET_PATH}?v={stylesheet}">
+<link rel="stylesheet" href="{brand}">
 <script defer src="{SCRIPT_PATH}?v={script}"></script>
 </head>
 <body>

@@ -21,7 +21,7 @@ interface PageProps {
 }
 
 /**
- * Renders a page: a box in the middle of the window, which pops into place. A
+ * Renders a page: the logo, when there is one, over a box in the middle of the window, which pops into place. A
  * form that comes back with an error is already there, so it does not move.
  */
 export function Page({ media, title, description, error = null, children }: PageProps) {
@@ -29,7 +29,8 @@ export function Page({ media, title, description, error = null, children }: Page
     <>
       <title>{title}</title>
       <Container as="main" size="reading" placement="center">
-        <Stack align="center">
+        <Stack align="center" gap="large">
+          <div className={styles.logo} />
           <Box
             surface="card"
             size="medium"
