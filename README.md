@@ -42,15 +42,14 @@ The image is one static binary on an empty file system. It runs as a non-root us
 one volume at `/data`, and works with a read-only root file system.
 
 ```sh
-docker build -t identity .
-
 cat >identity.env <<END
 IDENTITY_ISSUER=http://localhost:8080
 IDENTITY_MASTER_KEY=$(openssl rand -hex 32)
 IDENTITY_BOOTSTRAP_EMAIL=you@example.com
 END
 
-docker run --rm --read-only -v identity:/data -p 8080:8080 --env-file identity.env identity
+docker run --rm --read-only -v identity:/data -p 8080:8080 --env-file identity.env \
+  ghcr.io/studiolambda/identity
 ```
 
 The log has a link that sets the password of the first administrator. Open it, and sign in at
@@ -58,6 +57,17 @@ The log has a link that sets the password of the first administrator. Open it, a
 
 [`deploy/kubernetes/identity.yaml`](deploy/kubernetes/identity.yaml) runs a cluster of
 three as a StatefulSet.
+
+Each [release](https://github.com/StudioLambda/Identity/releases) has its changelog, and its images for x86-64 and arm64.
+They are signed by the workflow that built them, which [cosign](https://github.com/sigstore/cosign) can check:
+
+```sh
+cosign verify ghcr.io/studiolambda/identity:latest \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/StudioLambda/Identity/.github/workflows/release.yml@refs/heads/main
+```
+
+To build one yourself, run `docker build -t identity .`
 
 ## Running it for others
 

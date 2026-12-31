@@ -14,13 +14,17 @@ when a machine fails. [Configuration](configuration.md) lists every setting.
 Every instance takes any request, so a proxy can spread them freely. Password hashing and reads grow with the number of
 instances. Writes do not, because one of them, the leader, puts them in order. An even number gains nothing.
 
-The number is fixed when you start. Identity is not meant for an autoscaler.
+The tag `0.1` gets the fixes of that version and nothing else. Before 1.0, the next one, such as `0.2`, can break things.
+Its changelog says what.
+
+The number of instances is fixed when you start. Identity is not meant for an autoscaler.
 
 ## One instance
 
 ```sh
 docker run -d --name identity --read-only --restart unless-stopped \
-  -v identity:/data -p 127.0.0.1:8080:8080 --env-file identity.env --stop-timeout 30 identity
+  -v identity:/data -p 127.0.0.1:8080:8080 --env-file identity.env --stop-timeout 30 \
+  ghcr.io/studiolambda/identity:0.1
 ```
 
 ```sh
@@ -45,7 +49,7 @@ docker run -d --name identity --read-only --restart unless-stopped --network hos
   -v identity:/data --env-file identity.env --stop-timeout 30 \
   -e IDENTITY_NODE_ID=1 \
   -e IDENTITY_NODES="1 10.0.0.1:8100 10.0.0.1:8200;2 10.0.0.2:8100 10.0.0.2:8200;3 10.0.0.3:8100 10.0.0.3:8200" \
-  identity
+  ghcr.io/studiolambda/identity:0.1
 ```
 
 Add two different secrets to `identity.env`, the same on every machine: `IDENTITY_SECRET_RAFT` and
@@ -64,7 +68,7 @@ The pages people sign in on need JavaScript in the browser.
 
 ## The management console
 
-Use the image with `-console` at the end of its tag, or build it with `docker build --target console -t identity .`, and
+Use the image with `-console` at the end of its tag, such as `0.1-console`, and
 set `IDENTITY_CONSOLE=true` on every instance. It opens at `/console/`, and an administrator signs in there like in any
 other app. At the first login they add a passkey or an authenticator app, which managing needs unless
 `IDENTITY_ADMIN_SECOND_FACTOR=false`. Everything it does is also in the API, so the plain image lacks nothing but the pages.
