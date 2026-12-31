@@ -876,6 +876,29 @@ pub async fn load_keys(store: &store::Store) -> key::Cache {
     keys
 }
 
+/// The networks of this machine, for a server that calls [`listen`].
+pub const LOOPBACK: &str = "127.0.0.0/8";
+
+/// Returns a client for calls to other servers that may reach this machine.
+pub fn outbound_client() -> identity::outbound::Client {
+    let networks = [LOOPBACK.parse().unwrap(), "::1".parse().unwrap()];
+
+    identity::outbound::Client::new(&networks)
+}
+
+/// Serves `router` on this machine until the test ends, and returns its address. It plays
+/// the part of a server that Identity calls.
+pub async fn listen(router: axum::Router) -> String {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", free_port()))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+
+    tokio::spawn(async move { axum::serve(listener, router).await });
+
+    format!("http://{address}")
+}
+
 /// Returns a loopback port that no other test takes.
 ///
 /// A port the system picks can be handed out again before the store binds it, to any

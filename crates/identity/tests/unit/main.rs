@@ -6,5 +6,6 @@ mod common;
 mod binary;
 mod config;
 mod layout;
+mod outbound;
 mod password;
 mod secret;

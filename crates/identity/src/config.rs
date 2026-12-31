@@ -65,6 +65,9 @@ pub const SESSION_IDLE_TTL: &str = "IDENTITY_SESSION_IDLE_TTL";
 /// The variable that holds the networks whose `X-Forwarded-For` header is believed.
 pub const TRUSTED_PROXIES: &str = "IDENTITY_TRUSTED_PROXIES";
 
+/// The variable that holds the private networks that calls to other servers may reach.
+pub const OUTBOUND_NETWORKS: &str = "IDENTITY_OUTBOUND_NETWORKS";
+
 /// The variable that holds the origins of web applications that may read answers of the API
 /// and the token endpoint from a browser, besides the origins of registered clients.
 pub const CORS_ORIGINS: &str = "IDENTITY_CORS_ORIGINS";
@@ -151,7 +154,7 @@ pub const RESTORE: &str = "IDENTITY_RESTORE";
 
 /// Every setting that a variable or the settings file can hold: all but [`CONFIG`], which says
 /// where that file is.
-pub const NAMES: [&str; 37] = [
+pub const NAMES: [&str; 38] = [
     DATA_DIR,
     ISSUER,
     LISTEN,
@@ -161,6 +164,7 @@ pub const NAMES: [&str; 37] = [
     SESSION_TTL,
     SESSION_IDLE_TTL,
     TRUSTED_PROXIES,
+    OUTBOUND_NETWORKS,
     CORS_ORIGINS,
     REQUEST_BODY_LIMIT,
     REQUEST_TIMEOUT,
@@ -872,6 +876,10 @@ pub struct Settings {
     /// means the header is never believed.
     pub trusted_proxies: Vec<Network>,
 
+    /// The private networks that a call to another server may reach, when an administrator
+    /// chose its address. Empty means public addresses alone. See [`crate::outbound`].
+    pub outbound_networks: Vec<Network>,
+
     /// The origins, such as `https://admin.example.com`, that may read answers from a
     /// browser, besides the ones of registered clients.
     pub cors_origins: Vec<String>,
@@ -981,6 +989,7 @@ impl Settings {
             session_ttl: DEFAULT_SESSION_TTL,
             session_idle_ttl: DEFAULT_SESSION_IDLE_TTL,
             trusted_proxies: Vec::new(),
+            outbound_networks: Vec::new(),
             cors_origins: Vec::new(),
             request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
@@ -1158,8 +1167,12 @@ impl Settings {
             builder = builder.logo(logo);
         }
 
-        for network in variables.list(TRUSTED_PROXIES) {
-            builder = builder.trusted_proxy(network.parse()?);
+        for network in variables.networks(TRUSTED_PROXIES)? {
+            builder = builder.trusted_proxy(network);
+        }
+
+        for network in variables.networks(OUTBOUND_NETWORKS)? {
+            builder = builder.outbound_network(network);
         }
 
         for origin in variables.list(CORS_ORIGINS) {
@@ -1231,6 +1244,17 @@ impl Variables<'_> {
             .filter(|item| !item.is_empty())
             .map(str::to_owned)
             .collect()
+    }
+
+    /// Reads a list of networks, and names this variable when one of them is not valid.
+    fn networks(&self, name: &'static str) -> Result<Vec<Network>> {
+        let networks = self.list(name).into_iter().map(|text| {
+            let parsed = text.parse::<Network>();
+
+            parsed.map_err(|error| InvalidError::new(name, error.reason).into())
+        });
+
+        networks.collect()
     }
 
     /// Reads the file of the logo, or `None` when [`LOGO`] is not set.
@@ -1367,6 +1391,9 @@ pub struct Builder {
 
     /// See [`Settings::trusted_proxies`].
     trusted_proxies: Vec<Network>,
+
+    /// See [`Settings::outbound_networks`].
+    outbound_networks: Vec<Network>,
 
     /// See [`Settings::cors_origins`].
     cors_origins: Vec<String>,
@@ -1573,6 +1600,25 @@ impl Builder {
     #[must_use]
     pub fn trusted_proxy(mut self, network: Network) -> Self {
         self.trusted_proxies.push(network);
+
+        self
+    }
+
+    /// Adds one private network that calls to other servers may reach. Call it once per
+    /// network.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::config;
+    ///
+    /// let builder = config::Settings::builder("data", "https://id.example.com")
+    ///     .outbound_network("10.0.0.0/8".parse().unwrap());
+    /// # let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn outbound_network(mut self, network: Network) -> Self {
+        self.outbound_networks.push(network);
 
         self
     }
@@ -2143,6 +2189,7 @@ impl Builder {
             session_ttl: self.session_ttl,
             session_idle_ttl: self.session_idle_ttl,
             trusted_proxies: self.trusted_proxies,
+            outbound_networks: self.outbound_networks,
             cors_origins: self.cors_origins,
             request_body_limit: self.request_body_limit,
             request_timeout: self.request_timeout,
