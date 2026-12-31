@@ -60,7 +60,7 @@ pub enum Error {
     #[error(transparent)]
     InvalidUri(#[from] UriError),
 
-    /// A scope is not one Identity knows.
+    /// A scope is neither built in nor defined by an API.
     #[error("`{0}` is not a scope")]
     UnknownScope(String),
 
@@ -904,10 +904,6 @@ fn check(kind: Kind, settings: &Settings) -> Result<()> {
         check_redirect_uri(uri)?;
     }
 
-    if let Some(unknown) = settings.scopes.iter().find(|scope| !oauth::is_scope(scope)) {
-        return Err(Error::UnknownScope(unknown.clone()));
-    }
-
     if settings.grants.is_empty() {
         return Err(Error::InvalidGrants(
             "a client needs at least one grant type",
@@ -948,8 +944,46 @@ fn unique<T: PartialEq + Clone>(items: &[T]) -> Vec<T> {
     kept
 }
 
+/// Returns ids in order, without their repeats.
+pub(crate) fn in_order(ids: &[String]) -> Vec<String> {
+    let mut ids = unique(ids);
+
+    ids.sort_unstable();
+
+    ids
+}
+
+/// Checks that every scope is built in, or is one that an API defines, as the leader knows
+/// them.
+async fn check_scopes(store: &store::Store, scopes: &[String]) -> Result<()> {
+    if scopes.iter().all(|scope| oauth::is_scope(scope)) {
+        return Ok(());
+    }
+
+    let defined: Vec<&String> = scopes
+        .iter()
+        .filter(|scope| !oauth::is_scope(scope))
+        .collect();
+    let query = sql!(
+        "SELECT value FROM json_each(?1)
+        WHERE value NOT IN (SELECT name FROM api_scopes) ORDER BY key LIMIT 1"
+    );
+    let parameters = params!(serde_json::json!(defined).to_string());
+    let policy = hiqlite::ReadPolicy::ReadIndex;
+    let read = store
+        .client()
+        .query_consistent_map(query, parameters, policy)
+        .await;
+    let unknown: Vec<ValueRow> = read.map_err(Error::Store)?;
+
+    match unknown.into_iter().next() {
+        Some(row) => Err(Error::UnknownScope(row.value)),
+        None => Ok(()),
+    }
+}
+
 /// Checks that every group a client is limited to exists, as the leader knows them.
-async fn check_groups(store: &store::Store, groups: Option<&[String]>) -> Result<()> {
+pub(crate) async fn check_groups(store: &store::Store, groups: Option<&[String]>) -> Result<()> {
     let Some(asked) = groups.filter(|asked| !asked.is_empty()) else {
         return Ok(());
     };
@@ -994,12 +1028,6 @@ fn group_text(groups: Option<&Vec<String>>) -> String {
 
 /// Returns settings with no repeats in any list, and the groups in order.
 fn tidy(settings: &Settings) -> Settings {
-    let mut groups = settings.groups.as_deref().map(unique);
-
-    if let Some(groups) = &mut groups {
-        groups.sort_unstable();
-    }
-
     Settings {
         redirect_uris: unique(&settings.redirect_uris),
         post_logout_redirect_uris: unique(&settings.post_logout_redirect_uris),
@@ -1007,7 +1035,7 @@ fn tidy(settings: &Settings) -> Settings {
         grants: unique(&settings.grants),
         signing_algorithm: settings.signing_algorithm,
         trusted: settings.trusted,
-        groups,
+        groups: settings.groups.as_deref().map(in_order),
     }
 }
 
@@ -1054,6 +1082,7 @@ pub async fn create(store: &store::Store, draft: &Draft, now: i64) -> Result<Cre
     }
 
     check(draft.kind, &settings)?;
+    check_scopes(store, &settings.scopes).await?;
     check_groups(store, settings.groups.as_deref()).await?;
 
     let id = draft
@@ -1414,6 +1443,7 @@ pub async fn update(
     });
 
     check(client.kind, &settings)?;
+    check_scopes(store, &settings.scopes).await?;
 
     // A group that was deleted since is no fault of a change that does not name it.
     if changes.groups.is_change() {

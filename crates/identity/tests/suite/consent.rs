@@ -396,9 +396,9 @@ async fn recorded_scopes_add_up(app: common::App) {
             .await
             .unwrap()
     );
-    // A request for nothing is covered by nothing.
+    // Even a request for nothing is a login the person has to agree to once.
     assert!(
-        consent::covers(&app.store, user_id, client_id, &[])
+        !consent::covers(&app.store, user_id, client_id, &[])
             .await
             .unwrap()
     );

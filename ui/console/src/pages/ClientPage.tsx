@@ -20,7 +20,7 @@ import { useApi } from 'console:api/ApiContext'
 import { ClientAccess } from 'console:clients/ClientAccess'
 import { ClientFields } from 'console:clients/ClientFields'
 import { readClient } from 'console:clients/readClient'
-import { grants, kinds, scopes } from 'console:clients/terms'
+import { describeScope, grants, kinds } from 'console:clients/terms'
 import { ConfirmDialog } from 'console:components/ConfirmDialog'
 import { FormDialog } from 'console:components/FormDialog'
 import { openDialog } from 'console:components/openDialog'
@@ -95,7 +95,9 @@ export function ClientPage({ id }: PageProps) {
   // Started together, so that they do not wait for each other.
   get('/groups', { query: { limit: 200 } })
 
+  const readingApis = get('/apis', { query: { limit: 200 } })
   const client = use(reading)
+  const { data: apis } = use(readingApis)
 
   async function save(data: FormData) {
     await send('patch', '/clients/{client_id}', { path, body: readClient(data) })
@@ -165,7 +167,7 @@ export function ClientPage({ id }: PageProps) {
           <AbilityList title="It can" abilities={client.grants.map((grant) => grants[grant])} />
           <AbilityList
             title="It may ask for"
-            abilities={client.scopes.map((scope) => scopes[scope])}
+            abilities={client.scopes.map((scope) => describeScope(scope, apis))}
           />
         </Grid>
       </Panel>

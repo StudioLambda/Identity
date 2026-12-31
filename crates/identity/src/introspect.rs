@@ -25,9 +25,11 @@ use crate::exchange;
 use crate::grant;
 use crate::oauth;
 use crate::oauth::Failure;
+use crate::resource;
 use crate::server;
 use crate::store;
 use crate::token;
+use crate::user;
 use crate::userinfo;
 
 /// Returns the routes of both endpoints, for [`server::router`] to merge.
@@ -157,12 +159,13 @@ fn answer(result: Result<axum::response::Response, Failure>) -> axum::response::
     response
 }
 
-/// Verifies an access token of ours: its signature, issuer, audience and expiry.
+/// Verifies an access token of ours, for whichever API it is: its signature, issuer and
+/// expiry.
 fn verify(state: &server::State, presented: &str, now: i64) -> Option<token::AccessClaims> {
     let issuer = state.settings().issuer.as_str();
     let expected = token::Expected {
         issuer,
-        audience: issuer,
+        audience: None,
         now,
     };
 
@@ -263,46 +266,77 @@ async fn login_is_good(
     Ok(found.map_err(|error| Failure::fault(&error))?.is_some())
 }
 
-/// Tells whether a client is still registered and still lets a person in.
-async fn lets_in(state: &server::State, client_id: &str, user_id: &str) -> Result<bool, Failure> {
-    let found = client::find(state.store(), client_id).await;
-
-    let Some(client) = found.map_err(|error| Failure::fault(&error))? else {
-        return Ok(false);
-    };
-
-    let admitted = client::admits(state.store(), &client, user_id).await;
+/// Tells whether a client still lets a person in.
+async fn lets_in(
+    state: &server::State,
+    client: &client::Client,
+    user_id: &str,
+) -> Result<bool, Failure> {
+    let admitted = client::admits(state.store(), client, user_id).await;
 
     admitted.map_err(|error| Failure::fault(&error))
 }
 
-/// Tells whether a client that acts for itself is still registered.
-async fn machine_exists(state: &server::State, client_id: &str) -> Result<bool, Failure> {
-    let found = client::find(state.store(), client_id).await;
+/// Tells whether the API that a token is for is still there. Identity itself always is.
+async fn audience_exists(state: &server::State, audience: &str) -> Result<bool, Failure> {
+    if audience == state.settings().issuer {
+        return Ok(true);
+    }
 
-    Ok(found.map_err(|error| Failure::fault(&error))?.is_some())
+    let found = resource::exists(state.store(), audience).await;
+
+    found.map_err(|error| Failure::fault(&error))
+}
+
+/// Returns the scopes of a token that still hold: the client is registered for them, and the
+/// person, when it is about one, may have them.
+async fn held_scope(
+    state: &server::State,
+    client: &client::Client,
+    claims: &token::AccessClaims,
+) -> Result<String, Failure> {
+    let scopes = claims.scope.split(' ');
+    let registered = scopes.filter(|scope| client.allows_scope(scope));
+    let registered: Vec<String> = registered.map(str::to_owned).collect();
+
+    if claims.sid.is_none() {
+        return Ok(registered.join(" "));
+    }
+
+    let allowed = user::allowed_scopes(state.store(), &claims.sub, registered).await;
+
+    Ok(allowed.map_err(|error| Failure::fault(&error))?.join(" "))
 }
 
 /// Judges an access token whose signature and expiry are good. A token of a person is
-/// active while their login is and the client lets them in. A token of a machine is active while the machine exists.
+/// active while their login is and the client lets them in, and a token of a machine while the
+/// machine exists. The verdict has the scopes that still hold.
 async fn access_verdict(
     state: &server::State,
-    claims: token::AccessClaims,
+    mut claims: token::AccessClaims,
     now: i64,
 ) -> Result<Verdict, Failure> {
-    let good = match claims.sid.as_deref() {
-        Some(session_id) => {
-            lets_in(state, &claims.client_id, &claims.sub).await?
-                && login_is_good(state, session_id, &claims.sub, now).await?
-        }
-        None => machine_exists(state, &claims.client_id).await?,
+    let found = client::find(state.store(), &claims.client_id).await;
+
+    let Some(client) = found.map_err(|error| Failure::fault(&error))? else {
+        return Ok(Verdict::default());
     };
 
-    Ok(if good {
-        Verdict::access(claims)
-    } else {
-        Verdict::default()
-    })
+    let is_good = match claims.sid.as_deref() {
+        Some(session_id) => {
+            lets_in(state, &client, &claims.sub).await?
+                && login_is_good(state, session_id, &claims.sub, now).await?
+        }
+        None => true,
+    };
+
+    if !is_good || !audience_exists(state, &claims.aud).await? {
+        return Ok(Verdict::default());
+    }
+
+    claims.scope = held_scope(state, &client, &claims).await?;
+
+    Ok(Verdict::access(claims))
 }
 
 /// Judges anything that is not an access token of ours: a refresh token of the client
@@ -323,7 +357,7 @@ async fn refresh_verdict(
         return Ok(Verdict::default());
     };
 
-    let good = lets_in(state, &client.id, &held.user_id).await?
+    let good = lets_in(state, client, &held.user_id).await?
         && login_is_good(state, &held.session_id, &held.user_id, now).await?;
 
     if !good {

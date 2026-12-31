@@ -108,6 +108,15 @@ pub(crate) enum Kind {
     /// A client got a new secret.
     ClientSecretRotated,
 
+    /// An API was registered.
+    ApiCreated,
+
+    /// An API or its scopes changed.
+    ApiUpdated,
+
+    /// An API was deleted.
+    ApiDeleted,
+
     /// A signing key was published to take over later.
     KeyPrepared,
 
@@ -157,6 +166,9 @@ impl Kind {
             Self::ClientUpdated => "client_updated",
             Self::ClientDeleted => "client_deleted",
             Self::ClientSecretRotated => "client_secret_rotated",
+            Self::ApiCreated => "api_created",
+            Self::ApiUpdated => "api_updated",
+            Self::ApiDeleted => "api_deleted",
             Self::KeyPrepared => "key_prepared",
             Self::KeyPromoted => "key_promoted",
             Self::KeyDropped => "key_dropped",

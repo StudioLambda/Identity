@@ -73,6 +73,7 @@ fn signed(app: &common::App, change: impl FnOnce(&mut token::AccessClaims)) -> S
         exp: now + 300,
         jti: common::unique(),
         sid: None,
+        groups: None,
     };
 
     change(&mut claims);

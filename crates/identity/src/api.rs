@@ -39,6 +39,7 @@ use crate::userinfo;
 pub(crate) use problem::Problem;
 
 pub(crate) mod account;
+mod apis;
 mod brand;
 mod clients;
 pub mod contract;
@@ -94,6 +95,7 @@ fn resources() -> OpenApiRouter<server::State> {
         .merge(factors::routes())
         .merge(groups::routes())
         .merge(instance::routes())
+        .merge(apis::routes())
         .merge(keys::routes())
         .merge(users::routes())
 }
@@ -109,7 +111,7 @@ fn authorize(
     let issuer = state.settings().issuer.as_str();
     let expected = token::Expected {
         issuer,
-        audience: issuer,
+        audience: Some(issuer),
         now: store::now(),
     };
     let keys = state.keys().snapshot();

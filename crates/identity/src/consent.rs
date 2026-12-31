@@ -24,6 +24,7 @@ use crate::event;
 use crate::limiter;
 use crate::oauth;
 use crate::page;
+use crate::resource;
 use crate::server;
 use crate::store;
 use crate::user;
@@ -133,7 +134,9 @@ pub async fn covers(
         return Ok(true);
     }
 
-    Ok(within(&approved(store, user_id, client_id).await?))
+    let approved = approved(store, user_id, client_id).await?;
+
+    Ok(approved.is_some_and(|scopes| within(&scopes)))
 }
 
 /// Splits stored scopes into a list.
@@ -143,8 +146,14 @@ fn split(scopes: &str) -> Vec<String> {
     items.map(str::to_owned).collect()
 }
 
-/// Returns the scopes the user approved for the client, as the leader holds them.
-async fn approved(store: &store::Store, user_id: &str, client_id: &str) -> Result<Vec<String>> {
+/// Returns the scopes the user approved for the client, as the leader holds them, or `None`
+/// when the user was never asked. An approval can hold no scope: the person may hold none of
+/// the ones the client wants, and still lets it know who they are.
+async fn approved(
+    store: &store::Store,
+    user_id: &str,
+    client_id: &str,
+) -> Result<Option<Vec<String>>> {
     let query = sql!("SELECT scopes FROM consents WHERE user_id = ?1 AND client_id = ?2");
     let parameters = params!(user_id.to_owned(), client_id.to_owned());
     let policy = hiqlite::ReadPolicy::ReadIndex;
@@ -154,7 +163,7 @@ async fn approved(store: &store::Store, user_id: &str, client_id: &str) -> Resul
         .await
         .map_err(Error::Store)?;
 
-    Ok(rows.first().map_or_default(|row| split(&row.scopes)))
+    Ok(rows.first().map(|row| split(&row.scopes)))
 }
 
 /// Records that the user approved `scopes` for the client, on top of what they approved
@@ -181,7 +190,9 @@ pub async fn record(
     scopes: &[String],
     now: i64,
 ) -> Result<()> {
-    let mut all = approved(store, user_id, client_id).await?;
+    let mut all = approved(store, user_id, client_id)
+        .await?
+        .unwrap_or_default();
 
     for scope in scopes {
         if !all.contains(scope) {
@@ -217,8 +228,14 @@ struct ConsentPage<'a> {
     /// The address of the person who is signed in.
     email: &'a str,
 
-    /// What the client will be able to do, one line per scope.
+    /// What the client will be able to do here, one line per scope.
     scopes: Vec<&'static str>,
+
+    /// The name of the API the client wants to use for the person, if there is one.
+    api: Option<&'a str>,
+
+    /// What the client will be able to do there, one line per scope.
+    api_scopes: Vec<String>,
 
     /// The value of the hidden CSRF field.
     csrf: &'a str,
@@ -342,11 +359,19 @@ async fn show(
 
     let csrf = page::Csrf::issue(state.settings(), &headers)?;
     let scopes = question.pending.scopes();
+    let api = question.pending.api();
+    let api_scopes = match api {
+        Some(api) => resource::describe(state.store(), &api.id, scopes).await?,
+        None => Vec::new(),
+    };
+    let built_in = scopes.iter().filter(|scope| oauth::is_scope(scope));
     let form = ConsentPage {
         name: &question.user.name,
         client: &question.pending.client().name,
         email: &question.user.email,
-        scopes: scopes.iter().map(|scope| describe(scope)).collect(),
+        scopes: built_in.map(|scope| describe(scope)).collect(),
+        api: api.map(|api| api.name.as_str()),
+        api_scopes,
         csrf: csrf.field(),
         return_to: &query.return_to,
     };

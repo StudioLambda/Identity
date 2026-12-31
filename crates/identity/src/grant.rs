@@ -75,6 +75,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///     scope: "openid email".to_owned(),
 ///     nonce: None,
 ///     code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".to_owned(),
+///     api_id: None,
 /// };
 /// # let _ = approval;
 /// ```
@@ -100,6 +101,9 @@ pub struct Approval {
 
     /// The PKCE challenge of the request.
     pub code_challenge: String,
+
+    /// The id of the API the tokens will be for, or `None` for Identity itself.
+    pub api_id: Option<String>,
 }
 
 /// What a code stands for, as the store holds it.
@@ -144,6 +148,12 @@ pub struct Grant {
 
     /// See [`Approval::code_challenge`].
     pub code_challenge: String,
+
+    /// See [`Approval::api_id`].
+    pub api_id: Option<String>,
+
+    /// The identifier of that API, which its tokens carry as their audience.
+    pub audience: Option<String>,
 
     /// When the code was issued, in Unix seconds.
     pub created_at: i64,
@@ -196,6 +206,8 @@ impl From<&mut hiqlite::Row<'_>> for Grant {
             scope: row.get("scope"),
             nonce: row.get("nonce"),
             code_challenge: row.get("code_challenge"),
+            api_id: row.get("api_id"),
+            audience: row.get("audience"),
             created_at: row.get("created_at"),
             expires_at: row.get("expires_at"),
             used_at: row.get("used_at"),
@@ -304,8 +316,8 @@ pub async fn issue_code(
     let insert = sql!(
         "INSERT INTO authorization_codes
             (code_digest, grant_id, client_id, user_id, session_id, redirect_uri, scope, nonce,
-            code_challenge, created_at, expires_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+            code_challenge, created_at, expires_at, api_id)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
     );
 
     let parameters = params!(
@@ -319,7 +331,8 @@ pub async fn issue_code(
         approval.nonce.clone(),
         approval.code_challenge.clone(),
         now,
-        expires_at
+        expires_at,
+        approval.api_id.clone()
     );
 
     store
@@ -373,7 +386,8 @@ pub async fn redeem_code(
         "UPDATE authorization_codes SET used_at = ?1
         WHERE code_digest = ?2 AND client_id = ?3 AND used_at IS NULL AND expires_at > ?1
         RETURNING grant_id, client_id, user_id, session_id, redirect_uri, scope, nonce,
-            code_challenge, created_at, expires_at, used_at"
+            code_challenge, created_at, expires_at, used_at, api_id,
+            (SELECT identifier FROM apis WHERE id = api_id) AS audience"
     );
 
     let parameters = params!(now, digest.clone(), client_id.to_owned());
@@ -390,7 +404,8 @@ pub async fn redeem_code(
     // No row changed. The leader says why: only a code that was used is a reuse.
     let query = sql!(
         "SELECT grant_id, client_id, user_id, session_id, redirect_uri, scope, nonce,
-            code_challenge, created_at, expires_at, used_at
+            code_challenge, created_at, expires_at, used_at, api_id,
+            (SELECT identifier FROM apis WHERE id = api_id) AS audience
         FROM authorization_codes
         WHERE code_digest = ?1 AND client_id = ?2 AND used_at IS NOT NULL"
     );
@@ -439,6 +454,9 @@ pub struct Refresh {
     /// The scopes of the login, separated by a space.
     pub scope: String,
 
+    /// The identifier of the API its access tokens are for, or `None` for Identity itself.
+    pub audience: Option<String>,
+
     /// When the token was issued, in Unix seconds.
     pub created_at: i64,
 
@@ -458,6 +476,7 @@ impl From<&mut hiqlite::Row<'_>> for Refresh {
             user_id: row.get("user_id"),
             session_id: row.get("session_id"),
             scope: row.get("scope"),
+            audience: row.get("audience"),
             created_at: row.get("created_at"),
             expires_at: row.get("expires_at"),
             rotated_at: row.get("rotated_at"),
@@ -498,8 +517,9 @@ pub async fn issue_refresh(
 
     let insert = sql!(
         "INSERT INTO refresh_tokens
-            (token_digest, family_id, client_id, user_id, session_id, scope, created_at, expires_at)
-        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+            (token_digest, family_id, client_id, user_id, session_id, scope, created_at, expires_at,
+            api_id)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
         WHERE EXISTS (SELECT 1 FROM authorization_codes WHERE grant_id = ?2)"
     );
 
@@ -511,7 +531,8 @@ pub async fn issue_refresh(
         granted.session_id.clone(),
         granted.scope.clone(),
         now,
-        expires_at
+        expires_at,
+        granted.api_id.clone()
     );
 
     let inserted = store
@@ -556,7 +577,8 @@ pub async fn find_refresh(
     let digest = secret::Digest::of(token).to_hex();
 
     let query = sql!(
-        "SELECT family_id, client_id, user_id, session_id, scope, created_at, expires_at, rotated_at
+        "SELECT family_id, client_id, user_id, session_id, scope, created_at, expires_at, rotated_at,
+            (SELECT identifier FROM apis WHERE id = api_id) AS audience
         FROM refresh_tokens WHERE token_digest = ?1 AND client_id = ?2"
     );
 
@@ -571,7 +593,8 @@ pub async fn find_refresh(
     }
 
     let query = sql!(
-        "SELECT family_id, client_id, user_id, session_id, scope, created_at, expires_at, rotated_at
+        "SELECT family_id, client_id, user_id, session_id, scope, created_at, expires_at, rotated_at,
+            (SELECT identifier FROM apis WHERE id = api_id) AS audience
         FROM refresh_tokens WHERE token_digest = ?1 AND client_id = ?2"
     );
 
@@ -631,8 +654,9 @@ pub async fn rotate_refresh(
 
     let insert = sql!(
         "INSERT INTO refresh_tokens
-            (token_digest, family_id, client_id, user_id, session_id, scope, created_at, expires_at)
-        SELECT ?1, family_id, client_id, user_id, session_id, scope, ?2, ?3
+            (token_digest, family_id, client_id, user_id, session_id, scope, created_at, expires_at,
+            api_id)
+        SELECT ?1, family_id, client_id, user_id, session_id, scope, ?2, ?3, api_id
         FROM refresh_tokens WHERE token_digest = ?4 AND successor = ?1"
     );
 

@@ -49,6 +49,7 @@ fn access_claims() -> token::AccessClaims {
         exp: NOW + 300,
         jti: common::unique(),
         sid: Some("a-session".to_owned()),
+        groups: None,
     }
 }
 
@@ -56,7 +57,7 @@ fn access_claims() -> token::AccessClaims {
 fn expected() -> token::Expected<'static> {
     token::Expected {
         issuer: ISSUER,
-        audience: ISSUER,
+        audience: Some(ISSUER),
         now: NOW,
     }
 }

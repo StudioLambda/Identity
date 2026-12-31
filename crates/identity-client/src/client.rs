@@ -12,6 +12,7 @@ use std::time::Instant;
 use rustls_platform_verifier::BuilderVerifierExt;
 
 use crate::account::Account;
+use crate::apis::Apis;
 use crate::brand::Branding;
 use crate::clients::Clients;
 use crate::events::Events;
@@ -228,6 +229,11 @@ impl Client {
     /// Leads to the audit log.
     pub fn events(&self) -> Events<'_> {
         Events { client: self }
+    }
+
+    /// Leads to the APIs that accept the access tokens of the deployment.
+    pub fn apis(&self) -> Apis<'_> {
+        Apis { client: self }
     }
 
     /// Leads to the brand of the pages.

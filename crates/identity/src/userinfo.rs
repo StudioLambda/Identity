@@ -259,7 +259,7 @@ async fn answer(
     let now = store::now();
     let expected = token::Expected {
         issuer,
-        audience: issuer,
+        audience: Some(issuer),
         now,
     };
     let keys = state.keys().snapshot();

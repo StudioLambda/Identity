@@ -5,7 +5,8 @@ to use.
 
 **Status:** early. It signs people in and speaks OpenID Connect to apps: the authorization code flow
 with PKCE, refresh tokens, client credentials, UserInfo, revocation, introspection and logout. People can add
-a passkey or an authenticator app. Users, groups and apps are managed through an API.
+a passkey or an authenticator app. Your own services can take tokens that are for
+them alone, with permissions by group. Users, groups, apps and services are managed through an API.
 
 ## Goals
 
@@ -64,6 +65,7 @@ three as a StatefulSet.
 
 - [Deployment](docs/deployment.md): one instance, three machines, Kubernetes, the proxy, updates and failures.
 - [Configuration](docs/configuration.md): every setting, the settings file, and your own color and logo.
+- [Tokens for your own APIs](docs/apis.md): register a service, and what it must check in a token.
 - [Backups and recovery](docs/backup.md): what is taken every night, and how to bring a cluster back.
 - [Security](docs/security.md): what Identity protects against, and what it does not.
 - [Load test](load/README.md): what one instance and three can take.

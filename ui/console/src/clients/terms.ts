@@ -1,9 +1,4 @@
-import { type Client, type ClientKind, type GrantType } from 'console:api/schema'
-
-/**
- * A scope of the API.
- */
-type Scope = Client['scopes'][number]
+import { type Api, type ClientKind, type GrantType } from 'console:api/schema'
 
 /**
  * What each kind of client is, in words.
@@ -23,9 +18,9 @@ export const grants: Readonly<Record<GrantType, string>> = {
 }
 
 /**
- * What each scope gives a client.
+ * What each scope of Identity itself gives a client.
  */
-export const scopes: Readonly<Record<Scope, string>> = {
+export const scopes: Readonly<Record<string, string>> = {
   'openid': 'Know who signed in',
   'profile': 'Their name',
   'email': 'Their email address',
@@ -33,4 +28,25 @@ export const scopes: Readonly<Record<Scope, string>> = {
   'offline_access': 'Access while they are away',
   'identity:account': 'Manage their own account',
   'identity:manage': 'Manage this Identity',
+}
+
+/**
+ * Says what a scope gives a client.
+ *
+ * @param scope - A scope of Identity or of an API.
+ * @param apis - The APIs that are registered.
+ * @returns What it means, or its name when no API here has it.
+ *
+ * @example
+ * describeScope('orders:read', apis) // 'See your orders (Orders)'
+ */
+export function describeScope(scope: string, apis: readonly Api[]) {
+  const api = apis.find((api) => api.scopes.some(({ name }) => name === scope))
+  const description = api?.scopes.find(({ name }) => name === scope)?.description
+
+  if (description === undefined) {
+    return scopes[scope] ?? scope
+  }
+
+  return `${description} (${api?.name})`
 }
