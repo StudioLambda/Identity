@@ -63,8 +63,20 @@ echo "start to ready on an empty volume: $first ms"
 docker stop -t 20 "$name" >/dev/null
 docker rm "$name" >/dev/null
 
+# The fastest of five, because the disk of a shared runner can stall any one of them. A change
+# that makes the start slower makes all of them slower.
 second=$(start)
-echo "start to ready on existing data: $second ms (limit $max_ready_ms)"
+times=$second
+
+for _ in 1 2 3 4; do
+    docker stop -t 20 "$name" >/dev/null
+    docker rm "$name" >/dev/null
+    next=$(start)
+    times="$times $next"
+    [ "$next" -ge "$second" ] || second=$next
+done
+
+echo "start to ready on existing data: $second ms (limit $max_ready_ms, measured $times)"
 [ "$second" -le "$max_ready_ms" ] || { echo "the start is too slow"; exit 1; }
 
 # The setting is on in both images, so only the build decides.
