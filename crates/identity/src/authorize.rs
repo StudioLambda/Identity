@@ -12,7 +12,9 @@
 //!    the request and our `iss` (RFC 9207).
 //! 3. A browser without a session, or with one that is too old for the request, goes to
 //!    the login page and comes back to the same request.
-//! 4. A client that is not trusted gets only what the person approved. When the request
+//! 4. A person whom the client does not let in gets a page that says so, with a way back
+//!    to the client.
+//! 5. A client that is not trusted gets only what the person approved. When the request
 //!    asks for more than that, the browser goes to the consent page and comes back.
 //!
 //! Only the code flow exists: `response_type=code`, with PKCE and the `S256` method for
@@ -26,7 +28,9 @@ use axum::routing;
 
 use crate::client;
 use crate::consent;
+use crate::event;
 use crate::grant;
+use crate::limiter;
 use crate::login;
 use crate::oauth;
 use crate::page;
@@ -94,12 +98,7 @@ impl Target {
 
     /// Builds the redirect that tells the client why the request was refused.
     fn refuse(&self, issuer: &str, refusal: &Refusal) -> axum::response::Response {
-        let answer = [
-            ("error", refusal.error),
-            ("error_description", refusal.description),
-        ];
-
-        self.back(issuer, &answer)
+        self.back(issuer, &refusal.answer())
     }
 }
 
@@ -130,6 +129,22 @@ impl Refusal {
             error: "invalid_scope",
             description,
         }
+    }
+
+    /// The person said no, or may not use the client.
+    fn access_denied(description: &'static str) -> Self {
+        Self {
+            error: "access_denied",
+            description,
+        }
+    }
+
+    /// Returns the parameters that carry the refusal to the client.
+    fn answer(&self) -> [(&'static str, &'static str); 2] {
+        [
+            ("error", self.error),
+            ("error_description", self.description),
+        ]
     }
 }
 
@@ -444,15 +459,9 @@ impl Pending {
 
     /// Builds the address that tells the client that the person said no.
     pub(crate) fn denied(&self, issuer: &str) -> Option<String> {
-        let answer = [
-            ("error", "access_denied"),
-            (
-                "error_description",
-                "the person did not approve the request",
-            ),
-        ];
+        let refusal = Refusal::access_denied("the person did not approve the request");
 
-        self.target.location(issuer, &answer)
+        self.target.location(issuer, &refusal.answer())
     }
 
     /// Drops the scopes the person who is signed in may not grant.
@@ -510,6 +519,7 @@ pub(crate) async fn check(
 /// Answers `GET` and `POST /oauth/authorize`.
 async fn authorize(
     extract::State(state): extract::State<server::State>,
+    limiter::Address(address): limiter::Address,
     headers: http::HeaderMap,
     extract::RawForm(encoded): extract::RawForm,
 ) -> Result<axum::response::Response, page::Error> {
@@ -530,6 +540,12 @@ async fn authorize(
 
         return Ok(ask_to_sign_in(&parameters, &pending.target, issuer, prompt));
     };
+
+    if !client::admits(state.store(), &pending.client, &current.user_id).await? {
+        record_denial(&state, &pending.client, &current.user_id, address).await;
+
+        return turn_away(&state, &parameters, &pending, &current.user_id).await;
+    }
 
     pending.limit_scopes(&state, &current.user_id).await?;
 
@@ -561,6 +577,73 @@ async fn authorize(
     let code = grant::issue_code(state.store(), state.settings(), &approval, now).await?;
 
     Ok(target.back(issuer, &[("code", code.expose())]))
+}
+
+/// Logs that a client did not let a person in.
+pub(crate) async fn record_denial(
+    state: &server::State,
+    client: &client::Client,
+    user_id: &str,
+    address: impl Into<String>,
+) {
+    let entry = event::Entry::new(event::Kind::AccessDenied)
+        .actor(user_id)
+        .subject(client.id.as_str())
+        .address(address);
+
+    event::record(state.store(), entry).await;
+}
+
+/// The page for a person who may not use the client.
+#[derive(serde::Serialize)]
+struct NoAccessPage<'a> {
+    /// The name of the person, or nothing.
+    name: &'a str,
+
+    /// The address of the person who is signed in.
+    email: &'a str,
+
+    /// The name of the client.
+    client: &'a str,
+
+    /// The address that takes the person back to the client, with the refusal.
+    back: &'a str,
+
+    /// The address of the login page, for somebody else who comes back to the request.
+    switch: &'a str,
+}
+
+/// Answers a person whom the client does not let in: with a page that says so, or with the
+/// refusal alone when the request may not show one.
+async fn turn_away(
+    state: &server::State,
+    parameters: &oauth::Parameters,
+    pending: &Pending,
+    user_id: &str,
+) -> Result<axum::response::Response, page::Error> {
+    let issuer = state.settings().issuer.as_str();
+    let refusal = Refusal::access_denied("the person may not use this application");
+
+    if pending.request.prompt.none {
+        return Ok(pending.target.refuse(issuer, &refusal));
+    }
+
+    let back = pending.target.location(issuer, &refusal.answer());
+    let owner = user::find(state.store(), user_id).await?;
+
+    let (Some(back), Some(owner)) = (back, owner) else {
+        return Ok(invalid());
+    };
+
+    let form = NoAccessPage {
+        name: &owner.name,
+        email: &owner.email,
+        client: &pending.client.name,
+        back: &back,
+        switch: &login_location(parameters),
+    };
+
+    page::show(http::StatusCode::FORBIDDEN, "no-access", &form)
 }
 
 /// Tells whether the person has to approve the request first. A trusted client never
@@ -626,11 +709,17 @@ fn ask_to_sign_in(
         return target.refuse(issuer, &refusal);
     }
 
+    let location = login_location(parameters);
+
+    (http::StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
+}
+
+/// Builds the address of the login page that comes back to the same request.
+fn login_location(parameters: &oauth::Parameters) -> String {
     let query = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("reauth", "1")
         .append_pair("return_to", &way_back(parameters, &SPENT_BY_LOGIN))
         .finish();
-    let location = format!("{}?{query}", login::PATH);
 
-    (http::StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
+    format!("{}?{query}", login::PATH)
 }

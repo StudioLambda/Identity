@@ -43,7 +43,8 @@ struct View {
     ///
     /// - Logins: `login_succeeded`, `login_failed`, `account_locked`, `logged_out`
     /// - Tokens: `tokens_granted` for a login or a client that acts for itself, not for a
-    ///   refresh, `refresh_reused`, `consent_granted`
+    ///   refresh, `refresh_reused`, `consent_granted`, `access_denied` for a user whom a
+    ///   client does not let in
     /// - Users: `user_created`, `user_updated`, `user_deleted`, `link_issued`, `password_set`,
     ///   `session_revoked`, `factor_added`, `factor_removed`
     /// - Groups: `group_created`, `group_updated`, `group_deleted`, `member_added`,

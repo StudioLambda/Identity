@@ -290,6 +290,7 @@ async fn call_people(identity: &Client) -> Vec<Value> {
         wire(groups.rename("1", "staff").await),
         wire(groups.delete("1").await),
         wire(groups.members("1", &page).await),
+        wire(groups.clients("1", &page).await),
         wire(groups.add_member("1", "2").await),
         wire(groups.remove_member("1", "2").await),
     ]
@@ -307,7 +308,8 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
         .scope("openid")
         .grant(clients::Grant::AuthorizationCode)
         .signing_algorithm(clients::Algorithm::Rs256)
-        .trusted(true);
+        .trusted(true)
+        .groups(vec!["1".to_owned()]);
     let changes = clients::Update::new()
         .name("Wiki")
         .redirect_uris(vec![address.to_owned()])
@@ -315,7 +317,8 @@ async fn call_applications(identity: &Client) -> Vec<Value> {
         .scopes(vec!["openid".to_owned()])
         .grants(vec![clients::Grant::RefreshToken])
         .signing_algorithm(clients::Algorithm::Es256)
-        .trusted(false);
+        .trusted(false)
+        .groups(vec!["1".to_owned()]);
     let brand = brand::Update::new().primary_color("#4f46e5").logo("data:");
     let filter = events::Filter::new()
         .kind("login")
@@ -611,6 +614,15 @@ async fn manage_applications(identity: &Client) {
 
     assert!(clients.update(id, &changes).await.unwrap().trusted);
     assert_eq!(clients.get(id).await.unwrap().name, "Wiki");
+
+    let closed = clients::Update::new().groups(Vec::new());
+    let open = clients::Update::new().for_everyone();
+
+    assert_eq!(
+        clients.update(id, &closed).await.unwrap().groups,
+        Some(vec![])
+    );
+    assert_eq!(clients.update(id, &open).await.unwrap().groups, None);
     assert_ne!(clients.list(&Page::first()).await.unwrap().data.len(), 0);
 
     let rotated = clients.rotate_secret(id).await.unwrap();

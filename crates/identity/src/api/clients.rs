@@ -12,8 +12,10 @@ use super::Paging;
 use super::Problem;
 use super::Time;
 use super::contract::Conflict;
+use super::contract::Id;
 use super::contract::Scope;
 use super::contract::Uri;
+use crate::change;
 use crate::client;
 use crate::event;
 use crate::key;
@@ -42,14 +44,15 @@ pub(super) fn routes() -> OpenApiRouter<server::State> {
         "grants": ["authorization_code", "refresh_token"],
         "signing_algorithm": "ES256",
         "trusted": true,
+        "groups": ["019b6f3e-8c1a-7d52-9a40-3f6f0a1b2c40"],
         "created_at": "2026-12-30T10:00:00Z",
         "updated_at": "2026-12-30T10:00:00Z"
     }),
 )]
-struct View {
+pub(super) struct View {
     /// 1 to 64 letters, digits, `-`, `_` or `.`.
     #[schema(pattern = r"^[A-Za-z0-9._-]{1,64}$", examples("wiki"))]
-    id: String,
+    pub(super) id: String,
 
     /// What the consent page shows.
     name: String,
@@ -83,6 +86,11 @@ struct View {
     /// Whether users are signed in without being asked for consent.
     trusted: bool,
 
+    /// The groups whose members may use it, or `null` when everyone may. An empty list lets in
+    /// nobody, which is also what is left when its last group is deleted.
+    #[schema(value_type = Option<Vec<Id>>, required)]
+    groups: Option<Vec<String>>,
+
     /// When it was registered.
     created_at: Time,
 
@@ -103,6 +111,7 @@ impl From<client::Client> for View {
             grants: client.grants.iter().map(|grant| grant.as_str()).collect(),
             signing_algorithm: client.signing_algorithm.as_str(),
             trusted: client.trusted,
+            groups: client.groups,
             created_at: Time(client.created_at),
             updated_at: Time(client.updated_at),
         }
@@ -137,6 +146,9 @@ struct Lists {
 
     /// The scopes.
     scopes: Vec<String>,
+
+    /// The ids of the groups.
+    groups: Vec<String>,
 }
 
 /// Provides naming the field at fault.
@@ -152,6 +164,9 @@ impl Lists {
             client::Error::InvalidUri(cause) => Problem::invalid(self.uri(&cause.uri), words),
             client::Error::UnknownScope(scope) => {
                 Problem::invalid(entry("scopes", &self.scopes, scope), words)
+            }
+            client::Error::UnknownGroup(id) => {
+                Problem::invalid(entry("groups", &self.groups, id), words)
             }
             client::Error::InvalidGrants(_) => Problem::invalid("grants", words),
             _ => Problem::fault(error),
@@ -267,6 +282,12 @@ struct Create {
     #[schema(default = false)]
     #[serde(default)]
     trusted: bool,
+
+    /// The groups whose members may use it. Everyone may when it is `null` or left out, and
+    /// nobody when it is empty. An administrator may always use the console.
+    #[schema(value_type = Option<Vec<Id>>)]
+    #[serde(default)]
+    groups: Option<Vec<String>>,
 }
 
 /// A client that was just registered, with its secret.
@@ -284,6 +305,7 @@ struct Create {
             "grants": ["authorization_code", "refresh_token"],
             "signing_algorithm": "ES256",
             "trusted": true,
+            "groups": null,
             "created_at": "2026-12-30T10:00:00Z",
             "updated_at": "2026-12-30T10:00:00Z"
         },
@@ -313,10 +335,15 @@ fn draft_of(body: Create) -> Result<(client::Draft, Lists), Problem> {
         redirect_uris: body.redirect_uris,
         post_logout_redirect_uris: body.post_logout_redirect_uris,
         scopes: body.scopes,
+        groups: body.groups.clone().unwrap_or_default(),
     };
 
     if let Some(id) = body.id {
         draft = draft.id(id);
+    }
+
+    if let Some(groups) = body.groups {
+        draft = draft.groups(groups);
     }
 
     draft = read_grants(&body.grants)?
@@ -439,6 +466,13 @@ struct Update {
     #[schema(value_type = bool)]
     #[serde(default, deserialize_with = "super::present")]
     trusted: Option<bool>,
+
+    /// The groups whose members may use it, or `null` to let everyone in. An empty list lets
+    /// in nobody. Whoever loses access gets no new tokens, and the ones they have expire
+    /// within minutes.
+    #[schema(value_type = Option<Vec<Id>>)]
+    #[serde(default)]
+    groups: change::Field<Vec<String>>,
 }
 
 /// Change a client
@@ -461,6 +495,7 @@ async fn update(
         redirect_uris: body.redirect_uris.clone().unwrap_or_default(),
         post_logout_redirect_uris: body.post_logout_redirect_uris.clone().unwrap_or_default(),
         scopes: body.scopes.clone().unwrap_or_default(),
+        groups: body.groups.clone().into_value().unwrap_or_default(),
     };
     let fields = super::fields(&[
         ("name", body.name.is_some()),
@@ -473,6 +508,7 @@ async fn update(
         ("grants", body.grants.is_some()),
         ("signing_algorithm", body.signing_algorithm.is_some()),
         ("trusted", body.trusted.is_some()),
+        ("groups", body.groups.is_change()),
     ]);
     let algorithm = body.signing_algorithm.as_deref().map(read_algorithm);
     let changes = client::Changes {
@@ -483,6 +519,7 @@ async fn update(
         grants: body.grants.as_deref().map(read_grants).transpose()?,
         signing_algorithm: algorithm.transpose()?,
         trusted: body.trusted,
+        groups: body.groups,
     };
     let updated = client::update(state.store(), &id, &changes, store::now()).await;
     let client = updated

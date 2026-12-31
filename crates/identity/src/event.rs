@@ -54,6 +54,9 @@ pub(crate) enum Kind {
     /// A user approved what a client asks for.
     ConsentGranted,
 
+    /// A user was turned away from a client that is limited to groups they are not in.
+    AccessDenied,
+
     /// A user was created.
     UserCreated,
 
@@ -130,6 +133,7 @@ impl Kind {
             Self::TokensGranted => "tokens_granted",
             Self::RefreshReused => "refresh_reused",
             Self::ConsentGranted => "consent_granted",
+            Self::AccessDenied => "access_denied",
             Self::UserCreated => "user_created",
             Self::UserUpdated => "user_updated",
             Self::UserDeleted => "user_deleted",

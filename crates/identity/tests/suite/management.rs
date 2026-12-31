@@ -455,6 +455,7 @@ async fn client_is_created_read_changed_and_deleted(app: common::App) {
     let path = format!("/clients/{id}");
     let mut expected = wiki(&id);
 
+    expected["groups"] = Value::Null;
     expected["created_at"] = created["client"]["created_at"].clone();
     expected["updated_at"] = created["client"]["updated_at"].clone();
 

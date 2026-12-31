@@ -27,6 +27,7 @@ use axum::response::IntoResponse;
 use axum::routing;
 use base64::Engine;
 
+use crate::authorize;
 use crate::client;
 use crate::event;
 use crate::grant;
@@ -331,7 +332,7 @@ async fn authorization_code(
         ));
     }
 
-    let login = Login::load(state, &granted.session_id, now).await?;
+    let login = Login::load(state, sender, &granted.session_id, now).await?;
     let mut tokens = login
         .tokens(state, client, &granted.scope, granted.nonce.clone(), now)
         .await?;
@@ -430,7 +431,7 @@ async fn refresh_token(
     }
 
     let scope = narrowed_scope(parameters, &held.scope)?;
-    let login = Login::load(state, &held.session_id, now).await?;
+    let login = Login::load(state, sender, &held.session_id, now).await?;
     let expires_at = login.refresh_expiry(state, now);
     let rotated = grant::rotate_refresh(state.store(), presented, expires_at, now).await;
 
@@ -460,8 +461,15 @@ struct Login {
 /// Provides loading a login and signing its tokens.
 impl Login {
     /// Reads the session and its user, and refuses when either has ended: the session
-    /// was revoked or has expired, or the user was removed or disabled.
-    async fn load(state: &server::State, session_id: &str, now: i64) -> Result<Self, Failure> {
+    /// was revoked or has expired, or the user was removed or disabled. It refuses a user
+    /// whom the client does not let in as well, so leaving a group counts from the next
+    /// refresh on.
+    async fn load(
+        state: &server::State,
+        sender: &Sender<'_>,
+        session_id: &str,
+        now: i64,
+    ) -> Result<Self, Failure> {
         let ended = || Failure::invalid_grant("the login this belongs to has ended");
         let found = session::get(state.store(), state.settings(), session_id, now).await;
         let session = found
@@ -474,6 +482,16 @@ impl Login {
 
         if user.is_disabled() {
             return Err(ended());
+        }
+
+        let admitted = client::admits(state.store(), sender.client, &user.id).await;
+
+        if !admitted.map_err(|error| Failure::fault(&error))? {
+            authorize::record_denial(state, sender.client, &user.id, sender.address).await;
+
+            return Err(Failure::invalid_grant(
+                "the person may not use this application",
+            ));
         }
 
         Ok(Self { session, user })

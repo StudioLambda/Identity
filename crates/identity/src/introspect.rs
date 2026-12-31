@@ -263,6 +263,19 @@ async fn login_is_good(
     Ok(found.map_err(|error| Failure::fault(&error))?.is_some())
 }
 
+/// Tells whether a client is still registered and still lets a person in.
+async fn lets_in(state: &server::State, client_id: &str, user_id: &str) -> Result<bool, Failure> {
+    let found = client::find(state.store(), client_id).await;
+
+    let Some(client) = found.map_err(|error| Failure::fault(&error))? else {
+        return Ok(false);
+    };
+
+    let admitted = client::admits(state.store(), &client, user_id).await;
+
+    admitted.map_err(|error| Failure::fault(&error))
+}
+
 /// Tells whether a client that acts for itself is still registered.
 async fn machine_exists(state: &server::State, client_id: &str) -> Result<bool, Failure> {
     let found = client::find(state.store(), client_id).await;
@@ -271,14 +284,17 @@ async fn machine_exists(state: &server::State, client_id: &str) -> Result<bool, 
 }
 
 /// Judges an access token whose signature and expiry are good. A token of a person is
-/// active while their login is. A token of a machine is active while the machine exists.
+/// active while their login is and the client lets them in. A token of a machine is active while the machine exists.
 async fn access_verdict(
     state: &server::State,
     claims: token::AccessClaims,
     now: i64,
 ) -> Result<Verdict, Failure> {
     let good = match claims.sid.as_deref() {
-        Some(session_id) => login_is_good(state, session_id, &claims.sub, now).await?,
+        Some(session_id) => {
+            lets_in(state, &claims.client_id, &claims.sub).await?
+                && login_is_good(state, session_id, &claims.sub, now).await?
+        }
         None => machine_exists(state, &claims.client_id).await?,
     };
 
@@ -307,7 +323,10 @@ async fn refresh_verdict(
         return Ok(Verdict::default());
     };
 
-    if !login_is_good(state, &held.session_id, &held.user_id, now).await? {
+    let good = lets_in(state, &client.id, &held.user_id).await?
+        && login_is_good(state, &held.session_id, &held.user_id, now).await?;
+
+    if !good {
         return Ok(Verdict::default());
     }
 

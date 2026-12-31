@@ -44,6 +44,7 @@ pub mod authorize;
 pub mod backup;
 pub mod bootstrap;
 pub mod brand;
+pub mod change;
 pub mod cleanup;
 pub mod client;
 pub mod config;

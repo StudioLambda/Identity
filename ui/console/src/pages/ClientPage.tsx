@@ -17,6 +17,7 @@ import {
   toast,
 } from '@studiolambda/design'
 import { useApi } from 'console:api/ApiContext'
+import { ClientAccess } from 'console:clients/ClientAccess'
 import { ClientFields } from 'console:clients/ClientFields'
 import { readClient } from 'console:clients/readClient'
 import { grants, kinds, scopes } from 'console:clients/terms'
@@ -89,7 +90,12 @@ export function ClientPage({ id }: PageProps) {
   const { get, send, refresh } = useApi()
   const [secret, setSecret] = useState<string>()
   const path = { client_id: id }
-  const client = use(get('/clients/{client_id}', { path }))
+  const reading = get('/clients/{client_id}', { path })
+
+  // Started together, so that they do not wait for each other.
+  get('/groups', { query: { limit: 200 } })
+
+  const client = use(reading)
 
   async function save(data: FormData) {
     await send('patch', '/clients/{client_id}', { path, body: readClient(data) })
@@ -147,6 +153,7 @@ export function ClientPage({ id }: PageProps) {
         <AddressList title="After they sign in" addresses={client.redirect_uris} />
         <AddressList title="After they sign out" addresses={client.post_logout_redirect_uris} />
       </Panel>
+      <ClientAccess client={client} />
       <Panel
         title="Permissions"
         description={
